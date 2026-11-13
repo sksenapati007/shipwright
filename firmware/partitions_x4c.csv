@@ -1,0 +1,9 @@
+# Mirror of the device's dual-OTA table (plan 2.7). Used only so that `pio run`
+# enforces the 0x640000 bank size. NEVER flashed: upload is disabled (S2).
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x009000, 0x005000,
+otadata,  data, ota,     0x00E000, 0x002000,
+app0,     app,  ota_0,   0x010000, 0x640000,
+app1,     app,  ota_1,   0x650000, 0x640000,
+spiffs,   data, spiffs,  0xC90000, 0x360000,
+coredump, data, coredump,0xFF0000, 0x010000,

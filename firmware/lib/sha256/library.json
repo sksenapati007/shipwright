@@ -1,0 +1,12 @@
+{
+  "name": "sha256",
+  "version": "cfbde48414baacf51fc7c74f275190881f037d32",
+  "description": "SHA-256, Brad Conte crypto-algorithms. License: public domain.",
+  "homepage": "https://github.com/B-Con/crypto-algorithms",
+  "license": "Public-Domain",
+  "authors": [{"name": "Brad Conte"}],
+  "x-source-url": "https://github.com/B-Con/crypto-algorithms/archive/refs/heads/cfbde48414baacf51fc7c74f275190881f037d32.tar.gz (sha256.c, sha256.h)",
+  "platforms": "*",
+  "frameworks": "*",
+  "build": {"flags": ["-include string.h"]}
+}

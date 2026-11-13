@@ -1,0 +1,147 @@
+// Host net: serves responses from a fixtures.json ({"<url>": {"status": 200, "file": "x.json"}}); unknown URL
+// is "offline" (-1) unless live mode shells out to curl.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <map>
+#include <string>
+
+#include "hal/host/hooks.h"
+#include "hal/host/minijson.h"
+
+namespace {
+struct Fixture {
+  int status;
+  std::string path;
+};
+std::map<std::string, Fixture> g_fx;
+bool g_live = false, g_on = false, g_joined = false, g_join_ok = true;
+std::vector<hal::net::Ap> g_aps;
+int64_t g_ntp = 0;
+std::vector<hal::host::NetCall> g_calls;
+
+bool read_file(const std::string& path, std::string& out) {
+  FILE* f = fopen(path.c_str(), "rb");
+  if (!f) return false;
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+  fclose(f);
+  return true;
+}
+
+// Deliver `body` in 512 byte chunks, like a socket would. Returns status or a negative host error.
+int deliver(int status, const std::string& body, hal::net::Sink sink, void* ctx, size_t max_bytes) {
+  if (body.size() > max_bytes) return -3;
+  for (size_t off = 0; off < body.size(); off += 512) {
+    size_t n = body.size() - off < 512 ? body.size() - off : 512;
+    if (sink && !sink(ctx, (const uint8_t*)body.data() + off, n)) return -2;
+  }
+  return status;
+}
+
+int g_popens = 0;
+
+bool safe_url(const char* u) {
+  // ponytail: live mode only; http(s) scheme only (no option or file:// injection), nothing that could break out of single quotes; replace curl with a socket client if live use grows.
+  if (strncmp(u, "http://", 7) != 0 && strncmp(u, "https://", 8) != 0) return false;
+  for (; *u; u++)
+    if (*u == '\'' || *u == '\\' || (unsigned char)*u < 0x21) return false;
+  return true;
+}
+}  // namespace
+
+namespace hal::host {
+void net_reset() {
+  g_fx.clear();
+  g_live = g_on = g_joined = false;
+  g_join_ok = true;
+  g_aps.clear();
+  g_ntp = 0;
+  g_calls.clear();
+  g_popens = 0;
+}
+int net_popen_count() { return g_popens; }
+bool net_load_fixtures(const char* json_path) {
+  std::string text;
+  if (!read_file(json_path, text)) return false;
+  minijson::Value v;
+  if (!minijson::parse(text, v) || v.t != minijson::Value::Obj) return false;
+  std::string dir = json_path;
+  size_t slash = dir.rfind('/');
+  dir = slash == std::string::npos ? "" : dir.substr(0, slash + 1);
+  for (size_t i = 0; i < v.keys.size(); i++) {
+    const minijson::Value* st = v.a[i].get("status");
+    const minijson::Value* fl = v.a[i].get("file");
+    Fixture fx;
+    fx.status = st && st->t == minijson::Value::Num ? (int)st->n : 200;
+    fx.path = fl && fl->t == minijson::Value::Str ? dir + fl->s : "";
+    g_fx[v.keys[i]] = fx;
+  }
+  return true;
+}
+void net_set_live(bool v) { g_live = v; }
+void net_set_aps(const std::vector<net::Ap>& aps) { g_aps = aps; }
+void net_set_join_result(bool ok) { g_join_ok = ok; }
+void net_set_ntp_time(int64_t unix) { g_ntp = unix; }
+const std::vector<NetCall>& net_calls() { return g_calls; }
+}  // namespace hal::host
+
+namespace hal::net {
+bool wifi_on() {
+  g_on = true;
+  return true;
+}
+void wifi_off() {
+  g_on = false;
+  g_joined = false;
+}
+int scan(Ap* out, int max) {
+  int n = 0;
+  for (auto& ap : g_aps) {
+    if (n >= max) break;
+    out[n++] = ap;
+  }
+  return n;
+}
+bool join(const char* ssid, const char*, uint32_t) {
+  if (!g_on || !ssid) return false;
+  g_joined = g_join_ok;
+  return g_joined;
+}
+bool joined() { return g_joined; }
+
+int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
+  if (!r.url) return -1;
+  g_calls.push_back({r.method ? r.method : "GET", r.url});
+  auto it = g_fx.find(r.url);
+  if (it != g_fx.end()) {
+    std::string body;
+    if (!it->second.path.empty() && !read_file(it->second.path, body)) return -1;
+    return deliver(it->second.status, body, sink, ctx, max_bytes);
+  }
+  if (!g_live || !safe_url(r.url)) return -1;
+  const char* m = r.method ? r.method : "GET";
+  if (strcmp(m, "GET") != 0 && strcmp(m, "POST") != 0) return -1;
+  std::string cmd = std::string("curl -sS -L --proto =http,https --proto-redir =http,https -m 20 -X ") + m + " -w '\\n%{http_code}' -- '" + r.url + "' 2>/dev/null";
+  g_popens++;
+  FILE* p = popen(cmd.c_str(), "r");
+  if (!p) return -1;
+  std::string all;
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, p)) > 0 && all.size() <= max_bytes + 16) all.append(buf, n);
+  pclose(p);
+  size_t nl = all.rfind('\n');
+  if (nl == std::string::npos) return -1;
+  int status = atoi(all.c_str() + nl + 1);
+  if (status <= 0) return -1;
+  return deliver(status, all.substr(0, nl), sink, ctx, max_bytes);
+}
+
+bool ntp(uint32_t) {
+  if (g_ntp == 0) return false;
+  return hal::clock::set(g_ntp);
+}
+}  // namespace hal::net

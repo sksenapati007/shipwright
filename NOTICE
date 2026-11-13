@@ -1,0 +1,25 @@
+Shipwright OS
+Copyright (c) 2026 Shipwright contributors. MIT licensed (see LICENSE).
+
+This project includes or builds on third-party work:
+
+- FreeInk SDK (MIT), https://github.com/Free-Ink/freeink-sdk, vendored as a
+  git submodule at firmware/vendor/freeink-sdk.
+- OpenX4 lineage: the display, input and power drivers in the FreeInk SDK
+  derive from the OpenX4 project (MIT).
+- CrossPoint Reader (MIT), https://github.com/crosspoint-reader/crosspoint-reader.
+  Copyright (c) 2025 CrossPoint Reader organization. The full MIT permission
+  notice is in licenses/crosspoint-reader-LICENSE. Copied excerpts:
+    firmware/src/hal/esp32/nimble_psram.h (now);
+    the otadata slot selection, handoffUsbOtgToSerialJtag and the deep-sleep
+    rail-hold code (added in later phases, in firmware/src/hal/esp32/).
+  The Noto font sources come from its EpdFont builtinFonts.
+- Lua 5.4.9 (MIT), Copyright (C) 1994-2026 Lua.org, PUC-Rio. Unmodified sources from
+  https://www.lua.org/ftp/lua-5.4.9.tar.gz (sha256 2335b6c5...b8e6), firmware/lib/lua.
+- QR Code generator library, C version 1.8.0 (MIT), Copyright (c) Project Nayuki.
+  https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c, firmware/lib/qrcodegen.
+- sha256 (public domain), Brad Conte's crypto-algorithms, commit
+  cfbde48414baacf51fc7c74f275190881f037d32,
+  https://github.com/B-Con/crypto-algorithms, firmware/lib/sha256.
+- Noto Serif and Noto Sans fonts (SIL Open Font License 1.1), Copyright The
+  Noto Project Authors. See firmware/assets/fonts/OFL.txt.

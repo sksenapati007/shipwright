@@ -1,0 +1,11 @@
+backups/
+.pio/
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+platformio.local.ini
+*.bin
+!dist/
+!dist/**
