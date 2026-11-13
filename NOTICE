@@ -17,7 +17,7 @@ This project includes or builds on third-party work:
     rail-hold code (added in later phases, in firmware/src/hal/esp32/).
   The Noto font sources come from its EpdFont builtinFonts.
 - Lua 5.4.9 (MIT), Copyright (C) 1994-2026 Lua.org, PUC-Rio. Unmodified sources from
-  https://www.lua.org/ftp/lua-5.4.9.tar.gz (sha256 2335b6c5...b8e6), firmware/lib/lua.
+  https://www.lua.org/ftp/lua-5.4.9.tar.gz (sha256 2335b6c5...b8e6), firmware/lib/lua. src/lua/ship_strlib.c compiles lib/lua/src/lstrlib.c.
 - QR Code generator library, C version 1.8.0 (MIT), Copyright (c) Project Nayuki.
   https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c, firmware/lib/qrcodegen.
 - sha256 (public domain), Brad Conte's crypto-algorithms, commit
@@ -25,3 +25,13 @@ This project includes or builds on third-party work:
   https://github.com/B-Con/crypto-algorithms, firmware/lib/sha256.
 - Noto Serif and Noto Sans fonts (SIL Open Font License 1.1), Copyright The
   Noto Project Authors. See firmware/assets/fonts/OFL.txt.
+- JetBrains Mono v2.304 (SIL Open Font License 1.1), Copyright 2020 The JetBrains Mono Project Authors
+  (https://github.com/JetBrains/JetBrainsMono). Source:
+  https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip,
+  sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf. License text:
+  firmware/assets/fonts/JetBrainsMono/OFL.txt. TTFs are kept in assets so the reader can embed them;
+  rasterized bitmaps are in firmware/src/gfx/fonts/JetBrains*.
+- pixelarticons v2.4.2 (MIT), Copyright (c) 2019 Gerrit Halfmann. https://github.com/halfmage/pixelarticons
+  (release tag v2.4.2, archive sha256 c33e5b14a11607718bb80ff76a553f68ba8ed94472b0aac827fcf8125a75b68e).
+  Selected SVGs vendored unmodified in firmware/assets/icons (license text: firmware/assets/icons/LICENSE);
+  rasterised into firmware/src/gfx/icons.cpp by scripts/gen_icons.py.

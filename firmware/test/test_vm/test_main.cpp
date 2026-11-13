@@ -1,5 +1,6 @@
 // test_vm (Phase 4, task 4A): allocator cap and "not enough memory", instruction budget, sandbox, print routing,
 // streaming lua_load, exact peak counter, allocations through hal::power::psram_alloc (host counting stub).
+#include <time.h>
 #include <climits>
 #include <stdio.h>
 #include <stdlib.h>
@@ -140,6 +141,33 @@ void test_infinite_loop_stopped_by_budget() {
   // the next call gets a fresh budget
   TEST_ASSERT_TRUE(run(vm, "local n = 0 for i = 1, 1000 do n = n + i end"));
   TEST_ASSERT_FALSE(vm.budget_exceeded);
+  lua::vm::close(vm);
+}
+
+void test_catastrophic_pattern_errors_within_budget() {
+  Vm vm;
+  TEST_ASSERT_TRUE(lua::vm::open(vm));
+  const char* bad[] = {
+      "string.find(string.rep('a',40), string.rep('a*',40)..'b')",
+      "string.match(string.rep('a',40), string.rep('a*',40)..'b')",
+      "for w in string.gmatch(string.rep('a',40), string.rep('a*',40)..'b') do end",
+      "string.gsub(string.rep('a',40), string.rep('a*',40)..'b', 'x')",
+  };
+  for (const char* src : bad) {
+    const uint32_t t0 = (uint32_t)clock();
+    TEST_ASSERT_FALSE(run(vm, src));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(vm.err, "pattern too complex"), vm.err);
+    TEST_ASSERT_TRUE((clock() - t0) < 5 * CLOCKS_PER_SEC);
+  }
+  // a pcall in the ship cannot turn it into an unbounded loop
+  TEST_ASSERT_FALSE(run(vm, "while true do pcall(string.find, string.rep('a',40), string.rep('a*',40)..'b') end"));
+  // normal patterns still work, and the next call gets fresh steps
+  TEST_ASSERT_TRUE(run(vm,
+      "assert(string.find('hello world', 'o w') == 5)"
+      "assert(string.match('key=val', '(%w+)=(%w+)') == 'key')"
+      "assert(string.gsub('a,b,c', ',', ';') == 'a;b;c')"
+      "local n=0 for w in string.gmatch('one two three', '%a+') do n=n+1 end assert(n==3)"
+      "assert(string.find(string.rep('a',5000), 'b') == nil)"));
   lua::vm::close(vm);
 }
 
@@ -290,6 +318,7 @@ int main() {
   RUN_TEST(test_default_cap_is_one_mib);
   RUN_TEST(test_cap_gives_not_enough_memory_and_host_survives);
   RUN_TEST(test_infinite_loop_stopped_by_budget);
+  RUN_TEST(test_catastrophic_pattern_errors_within_budget);
   RUN_TEST(test_default_budget_allows_real_work);
   RUN_TEST(test_removed_globals_are_nil);
   RUN_TEST(test_print_routed);

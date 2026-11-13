@@ -1,5 +1,7 @@
-// Settings (plan 2.6, 2.5): the knobs this phase has. Prev/Next (or Left/Right) move, Ok changes the value, Back
-// returns. Every change is saved at once (no card: kept in memory only). "Calibrate fast ink" opens the calibration.
+// Settings (plan 2.6, 2.5): the knobs this phase has, as two-line rows (bold label, value under it) with icons on
+// the Shipwright chrome, grouped General / Reading / System. Prev/Next (or Left/Right) move, Ok changes the value, Back
+// returns. Reading keys (read by the reader): reader.font "mono"|"serif" (default mono), reader.spacing
+// "normal"|"roomy" (default roomy). Every change is saved at once (no card: kept in memory only). "Calibrate fast ink" opens the calibration.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,12 +9,11 @@
 #include "apps/settings.h"
 
 #include "apps/shell.h"
+#include "apps/sysui.h"
 #include "gfx/target.h"
 #include "hal/display.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
-#include "ui/dl.h"
-#include "ui/dl_render.h"
 #include "ui/widgets.h"
 #include "version.h"
 
@@ -49,13 +50,22 @@ namespace {
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTz, kIdle, kUsb, kClean, kFast, kDiag, kAbout, kRows };
+enum Row { kTz, kIdle, kUsb, kClean, kFast, kFont, kSpacing, kDiag, kAbout, kRows };
 
 char g_vals[kRows][32];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
-ui::DisplayList g_dl;
-bool g_dl_ok = false;
-int g_scroll = 0;
+bool g_active = false;
+
+bool serif() {
+  char v[16];
+  sys::settings::get_str("reader.font", v, sizeof v);
+  return !strcmp(v, "serif");
+}
+bool roomy() {
+  char v[16];
+  sys::settings::get_str("reader.spacing", v, sizeof v);
+  return strcmp(v, "normal") != 0;  // default roomy
+}
 
 int next_step(const int* steps, int n, int cur) {
   for (int i = 0; i < n; i++)
@@ -65,7 +75,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time zone", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Diagnostics", "About"};
+                                            "Fast ink", "Font", "Line spacing", "Diagnostics", "About"};
   out->label = labels[i];
   char* v = g_vals[i];
   v[0] = 0;
@@ -79,6 +89,9 @@ void row(void*, int i, ui::ListView::Row* out) {
     case kUsb: snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_int("sleep.usb_awake", 1) ? "on" : "off"); break;
     case kClean: snprintf(v, sizeof g_vals[0], "%d pages", (int)display_config().clean_every); break;
     case kFast: snprintf(v, sizeof g_vals[0], "%s, calibrate", sys::settings::get_bool("disp.fast") ? "on" : "off"); break;
+    case kFont: snprintf(v, sizeof g_vals[0], "%s", serif() ? "Serif" : "Mono"); break;
+    case kSpacing: snprintf(v, sizeof g_vals[0], "%s", roomy() ? "Roomy" : "Normal"); break;
+    case kDiag: snprintf(v, sizeof g_vals[0], "Hardware and storage checks"); break;
     case kAbout: snprintf(v, sizeof g_vals[0], "%s", version::VERSION); break;
     default: break;
   }
@@ -107,6 +120,8 @@ void activate(int i) {
       calibration().begin();
       push(&calibration_screen);
       return;
+    case kFont: sys::settings::set_str("reader.font", serif() ? "mono" : "serif"); break;
+    case kSpacing: sys::settings::set_str("reader.spacing", roomy() ? "normal" : "roomy"); break;
     case kDiag: push(&diagnostics_screen); return;
     default: return;
   }
@@ -115,7 +130,7 @@ void activate(int i) {
 }
 
 void enter() {
-  g_dl_ok = g_dl.alloc();
+  g_active = true;
   g_list.set(kRows, row, nullptr);
   mark_dirty();
 }
@@ -130,31 +145,40 @@ void key(input::Key k, bool held) {
   if (k == input::Key::Ok) activate(g_list.selected());
 }
 
-void leave() {
-  g_dl.release();
-  g_dl_ok = false;
-}
+void leave() { g_active = false; }
 
 void draw() {
-  if (!g_dl_ok) return;  // no PSRAM for the frame: the shell stays usable, Back still works
-  g_dl.clear();
-  g_dl.status("Settings");
+  if (!g_active) return;
+  using ui::chrome::Painter;
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "book", "library", "gear", "anchor"};
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Settings");
+  int y = Painter::content_rect().y;
   for (int i = 0; i < kRows; i++) {
+    if (i == kTz) y += sysui::draw_section(p, y, "General");
+    if (i == kFont) y += sysui::draw_section(p, y, "Reading");
+    if (i == kDiag) y += sysui::draw_section(p, y, "System");
     ui::ListView::Row r;
     row(nullptr, i, &r);
-    g_dl.item(r.label, i == g_list.selected(), r.value);
+    sysui::Row sr;
+    sr.icon = kIcons[i];
+    sr.label = r.label;
+    sr.sub = r.value;
+    sr.two_line = true;
+    sr.selected = i == g_list.selected();
+    sr.chevron = i == kFast || i == kDiag;
+    sr.rule = true;
+    y += sysui::draw_row(p, y, sr);
   }
-  g_dl.footer("Ok change    Back home");
-  g_scroll = ui::render(g_dl, hal::display::fb(), g_scroll).scroll;
+  sysui::hint_bar(p, "back", "change", "up", "down");
 }
 
 }  // namespace
 
 void settings_reset() {
   g_list = ui::ListView();
-  g_dl.release();
-  g_dl_ok = false;
-  g_scroll = 0;
+  g_active = false;
 }
 
 const ui::Screen settings_screen = {enter, key, nullptr, draw, leave};

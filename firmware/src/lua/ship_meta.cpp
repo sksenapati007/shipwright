@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include <algorithm>
+#include <string>
+#include <vector>
 
 #include "hal/fs.h"
 #include "sys/fsutil.h"
@@ -40,19 +42,29 @@ int ci_cmp(const char* a, const char* b) {
   }
 }
 
+// ponytail: remembers at most NAME_SCAN_MAX candidate file names (~120 B each), so a card with more ships than that
+// lists the alphabetically-first 64 of the first NAME_SCAN_MAX in directory order; upgrade: a bounded top-N heap.
+constexpr size_t NAME_SCAN_MAX = 512;
+
 struct ScanCtx {
-  Entry* out;
-  int max, n;
+  std::vector<std::string> names;
+  int n = 0;
 };
 
-bool on_ent(void* p, const hal::fs::Ent& e) {
+bool on_name(void* p, const hal::fs::Ent& e) {
   ScanCtx* c = (ScanCtx*)p;
   if (e.dir || !is_lua(e.name) || e.size > budget::LUA_SOURCE_MAX) return true;
   char path[PATH_CAP + 16];
   const int pl = snprintf(path, sizeof path, "/ships/%s", e.name);
   if (pl < 0 || (size_t)pl >= PATH_CAP || !sys::fsutil::path_ok(path)) return true;
-  if (c->n >= c->max) return false;
-  Entry& en = c->out[c->n];
+  if (c->names.size() >= NAME_SCAN_MAX) return false;
+  c->names.emplace_back(e.name);
+  return true;
+}
+
+void fill(Entry& en, const char* name) {
+  char path[PATH_CAP + 16];
+  const int pl = snprintf(path, sizeof path, "/ships/%s", name);
   memcpy(en.path, path, (size_t)pl + 1);
   char head[1024];
   size_t got = 0;
@@ -62,11 +74,9 @@ bool on_ent(void* p, const hal::fs::Ent& e) {
   }
   en.has_header = parse(head, got, &en.meta);
   if (!en.has_header) {
-    const size_t stem = strlen(e.name) - 4;
-    copy_trim(en.meta.name, sizeof en.meta.name, e.name, stem);
+    const size_t stem = strlen(name) - 4;
+    copy_trim(en.meta.name, sizeof en.meta.name, name, stem);
   }
-  c->n++;
-  return true;
 }
 
 }  // namespace
@@ -113,8 +123,15 @@ bool parse(const char* text, size_t n, Meta* m) {
 int scan(Entry* out, int max) {
   if (max > (int)budget::LAUNCHER_MAX_SHIPS) max = (int)budget::LAUNCHER_MAX_SHIPS;
   if (!out || max <= 0) return 0;
-  ScanCtx c{out, max, 0};
-  hal::fs::list("/ships", on_ent, &c);
+  ScanCtx c;
+  hal::fs::list("/ships", on_name, &c);
+  std::sort(c.names.begin(), c.names.end(), [](const std::string& a, const std::string& b) {
+    const int r = ci_cmp(a.c_str(), b.c_str());
+    return r ? r < 0 : a < b;
+  });
+  if ((int)c.names.size() > max) c.names.resize((size_t)max);
+  c.n = (int)c.names.size();
+  for (int i = 0; i < c.n; i++) fill(out[i], c.names[(size_t)i].c_str());
   std::sort(out, out + c.n, [](const Entry& a, const Entry& b) {
     const int r = ci_cmp(a.meta.name, b.meta.name);
     return r ? r < 0 : strcmp(a.path, b.path) < 0;

@@ -1,0 +1,5 @@
+pixelarticons v2.4.2 by Gerrit Halfmann, MIT
+https://github.com/halfmage/pixelarticons
+release tag v2.4.2, archive https://github.com/halfmage/pixelarticons/archive/refs/tags/v2.4.2.tar.gz
+archive sha256 c33e5b14a11607718bb80ff76a553f68ba8ed94472b0aac827fcf8125a75b68e
+Only the SVGs used (see scripts/gen_icons.py ICONS) are vendored, unmodified. LICENSE is the upstream file verbatim.

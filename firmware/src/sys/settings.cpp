@@ -28,6 +28,9 @@ const Def DEFS[] = {
     {"clock.drift_ppm", 0, nullptr},
     {"clock.last_sync", 0, nullptr},
     {"dock_url", 0, ""},
+    {"reader.font", 0, "mono"},
+    {"reader.spacing", 0, "roomy"},
+    {"clock.24h", 0, nullptr},
 };
 
 struct Item {

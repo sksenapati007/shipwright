@@ -246,25 +246,32 @@ static void check_position_survives(const char* name, uint16_t spine) {
   TEST_ASSERT_TRUE(pos.ch > 0);
   const std::string word = first_word_of_page(at);
   TEST_ASSERT_TRUE(word.size() >= 4);
-  uint32_t counts[NUM_TEXT_SIZES * 2];
-  for (int j = 1; j >= 0; j--)
-    for (int sz = 0; sz < NUM_TEXT_SIZES; sz++) {
-      s.set_layout(sz, j == 1);
-      PagePos np;
-      TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.locate(pos, &np));
-      TEST_ASSERT_EQUAL_UINT16(spine, np.spine);
-      std::string txt = " " + page_text(np);
-      TEST_ASSERT_NOT_NULL_MESSAGE(strstr(txt.c_str(), (" " + word + " ").c_str()) ? txt.c_str() : nullptr,
-                                   "same word must be on the relocated page");
-      counts[(1 - j) * NUM_TEXT_SIZES + sz] = s.chapter_pages(spine);
-      // The relocated page's own start is at or before the position and the next page starts after it.
-      Position back;
-      TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.position_of(np, &back));
-      TEST_ASSERT_TRUE(back.ch <= pos.ch);
-    }
-  // Bigger text, more pages.
-  for (int k = 0; k < 2; k++)
-    for (int sz = 1; sz < NUM_TEXT_SIZES; sz++) TEST_ASSERT_TRUE(counts[k * NUM_TEXT_SIZES + sz] > counts[k * NUM_TEXT_SIZES + sz - 1]);
+  // Every face x spacing x size x justify combination: the position lands on the same word.
+  for (int style = 0; style < 4; style++) {
+    s.set_style((style & 1) != 0, (style & 2) != 0);
+    TEST_ASSERT_EQUAL_INT((style & 1) != 0, s.mono());
+    TEST_ASSERT_EQUAL_INT((style & 2) != 0, s.roomy());
+    uint32_t counts[NUM_TEXT_SIZES * 2];
+    for (int j = 1; j >= 0; j--)
+      for (int sz = 0; sz < NUM_TEXT_SIZES; sz++) {
+        s.set_layout(sz, j == 1);
+        PagePos np;
+        TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.locate(pos, &np));
+        TEST_ASSERT_EQUAL_UINT16(spine, np.spine);
+        std::string txt = " " + page_text(np);
+        TEST_ASSERT_NOT_NULL_MESSAGE(strstr(txt.c_str(), (" " + word + " ").c_str()) ? txt.c_str() : nullptr,
+                                     "same word must be on the relocated page");
+        counts[(1 - j) * NUM_TEXT_SIZES + sz] = s.chapter_pages(spine);
+        // The relocated page's own start is at or before the position and the next page starts after it.
+        Position back;
+        TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.position_of(np, &back));
+        TEST_ASSERT_TRUE(back.ch <= pos.ch);
+      }
+    // Bigger text, more pages.
+    for (int k = 0; k < 2; k++)
+      for (int sz = 1; sz < NUM_TEXT_SIZES; sz++)
+        TEST_ASSERT_TRUE(counts[k * NUM_TEXT_SIZES + sz] > counts[k * NUM_TEXT_SIZES + sz - 1]);
+  }
   s.close();
 }
 
@@ -477,6 +484,49 @@ void test_settings_select_layout() {
   TEST_ASSERT_TRUE(s.justify());
 }
 
+void test_settings_select_face_and_spacing() {
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_TRUE(s.mono());   // unset = built-in defaults (mono / roomy), same as the Settings screen
+  TEST_ASSERT_TRUE(s.roomy());
+  s.close();
+  sys::settings::set_str("reader.font", "Mono");
+  sys::settings::set_str("reader.spacing", "roomy");
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_TRUE(s.mono());
+  TEST_ASSERT_TRUE(s.roomy());
+  s.close();
+  sys::settings::set_str("reader.font", "serif");
+  sys::settings::set_str("reader.spacing", "normal");
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_FALSE(s.mono());
+  TEST_ASSERT_FALSE(s.roomy());
+  s.close();
+  // Numeric form (1 = mono / roomy) is read too.
+  sys::settings::set_int("reader.font", 1);
+  sys::settings::set_int("reader.spacing", 1);
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_TRUE(s.mono());
+  TEST_ASSERT_TRUE(s.roomy());
+}
+
+void test_style_change_uses_its_own_cache_generation() {
+  open_ok("epub3_nav.epub");
+  const uint32_t n_serif = s.chapter_pages(1);
+  TEST_ASSERT_EQUAL_UINT32(1, s.chapters_built());
+  s.set_style(true, false);  // other face: its own pages, rebuilt
+  const uint32_t n_mono = s.chapter_pages(1);
+  TEST_ASSERT_EQUAL_UINT32(2, s.chapters_built());
+  TEST_ASSERT_TRUE(n_mono != n_serif);  // monospace is wider: different page count
+  s.set_style(true, true);
+  const uint32_t n_roomy = s.chapter_pages(1);
+  TEST_ASSERT_EQUAL_UINT32(3, s.chapters_built());
+  TEST_ASSERT_TRUE(n_roomy > n_mono);
+  // A page of the mono layout renders with the mono face (no missing glyphs for plain Latin text).
+  Page pg;
+  TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.page(PagePos{1, 0}, &pg));
+  TEST_ASSERT_TRUE(pg.runCount > 0);
+}
+
 // ------------------------------------------------------------------ book_io
 
 void test_book_io_adapters() {
@@ -541,5 +591,7 @@ int main(int, char**) {
   RUN_TEST(test_arena_exhaustion_is_a_clean_error);
   RUN_TEST(test_arenas_allocated_on_open_and_freed_on_close);
   RUN_TEST(test_settings_select_layout);
+  RUN_TEST(test_settings_select_face_and_spacing);
+  RUN_TEST(test_style_change_uses_its_own_cache_generation);
   return UNITY_END();
 }

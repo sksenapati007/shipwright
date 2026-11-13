@@ -155,7 +155,7 @@ def test_reference_documents_sbm_format():
 def test_reference_documents_every_ui_and_ship_call():
     text = read(os.path.join(SKILL, "reference", "ship-api.md"))
     for name in ("ui.heading", "ui.para", "ui.note", "ui.item", "ui.divider", "ui.space", "ui.picture", "ui.qr",
-                 "ui.align", "ui.grid", "ui.hand", "ui.status", "ui.footer", "ship.save", "ship.restore",
+                 "ui.align", "ui.grid", "ui.hand", "ui.status", "ui.footer", "ui.hints", "ship.save", "ship.restore",
                  "ship.stash", "ship.every", "ship.later", "ship.fetch", "ship.account", "ship.link",
                  "ship.refresh", "ship.now", "ship.date", "ship.log", "ship.exit", "ship.launch", "ship.press",
                  "ship.pulse", "ship.render", "ship.dock"):
@@ -236,6 +236,10 @@ def golden(name, ship, keys):
 
 def test_snake_start_golden():
     golden("snake_start", os.path.join(SHIPS, "snake.lua"), "")
+
+
+def test_snake_midgame_golden():
+    golden("snake_run", os.path.join(SHIPS, "snake.lua"), "ok,wait:1200")
 
 
 def test_blackjack_deal_golden():

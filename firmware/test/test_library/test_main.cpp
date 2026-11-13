@@ -173,6 +173,26 @@ void test_marks_pct_not_taken_from_bookmarks() {
   sh::library_screen.leave();
 }
 
+// A state.json "author" shows on the second line (long ones are cut); a very long title is cut too.
+void test_author_and_long_title_rows() {
+  mount_card();
+  put("/books/a.epub", "x");
+  put("/books/b.epub", "xx");
+  char id[9];
+  sys::fsutil::id8("/books/a.epub", 1, id);
+  put(std::string("/data/books/") + id + "/state.json",
+      "{\"v\":1,\"path\":\"/books/a.epub\",\"title\":\"The Voyage of the Very Patient Surveyor Across The Whole Wide Sea\","
+      "\"author\":\"Ursula Marigold Featherstonehaugh-Cholmondeley the Third\",\"spine\":0,\"char\":0,\"pct\":58,\"updated\":1790000000}");
+  sys::fsutil::id8("/books/b.epub", 2, id);
+  put(std::string("/data/books/") + id + "/state.json",
+      "{\"v\":1,\"path\":\"/books/b.epub\",\"title\":\"Short\",\"author\":\"A. Writer\",\"pct\":3,\"updated\":1780000000}");
+  sh::library_screen.enter();
+  TEST_ASSERT_EQUAL(2, sh::library_count());
+  sh::library_screen.draw();
+  check_golden("library_authors");
+  sh::library_screen.leave();
+}
+
 void test_keys_open_back_wrap() {
   small_card();
   sh::library_set_open_handler(on_open);
@@ -197,6 +217,7 @@ void test_empty_and_no_card() {
   press(Key::Next);
   press(Key::Ok);  // nothing to open, nothing to crash
   sh::library_screen.draw();
+  check_golden("library_empty");
   sh::library_screen.leave();
   hal::host::fs_set_root(nullptr);
   hal::fs::unmount();
@@ -317,6 +338,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_scan_recursive_sorted_recent_first);
   RUN_TEST(test_marks_pct_not_taken_from_bookmarks);
+  RUN_TEST(test_author_and_long_title_rows);
   RUN_TEST(test_keys_open_back_wrap);
   RUN_TEST(test_empty_and_no_card);
   RUN_TEST(test_500_books_never_opened);

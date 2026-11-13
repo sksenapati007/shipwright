@@ -31,6 +31,8 @@ extern "C" {
 typedef std::vector<uint8_t> Bytes;
 namespace apps::shell {
 int home_ship_count();
+int home_selected();
+int home_pin_count();
 }
 namespace H = hal::host;
 namespace sh = apps::shell;
@@ -267,14 +269,12 @@ void test_missing_card_gives_home_nocard() {
   step(3);
   tap(hal::input::Next);  // the list still works without a card
   tap(hal::input::Next);
-  tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
 
 static void open_settings() {
-  tap(hal::input::Next);
-  tap(hal::input::Next);
+  tap(hal::input::Next);  // Library, Transfer, Settings
   tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
@@ -295,12 +295,94 @@ void test_navigation_to_settings_and_back() {
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
 }
 
-void test_unbuilt_home_item_does_nothing() {
+void test_library_without_card_does_nothing() {
+  use_card(false);
   sh::boot();
   step(3);
-  tap(hal::input::Next);  // Ships: not built yet
-  tap(hal::input::Ok);
+  tap(hal::input::Ok);  // Library needs the card
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+}
+
+void test_home_lists_builtins_then_ships_and_right_pins() {
+  sh::boot();
+  step(3);
+  TEST_ASSERT_TRUE(sh::home_ship_count() >= 2);
+  TEST_ASSERT_EQUAL(0, sh::home_selected());
+  TEST_ASSERT_EQUAL(0, sh::home_pin_count());
+  tap(hal::input::Next);  // Transfer
+  TEST_ASSERT_EQUAL(1, sh::home_selected());
+  tap(hal::input::Right);  // pin: it moves to the top and the selection follows
+  TEST_ASSERT_EQUAL(1, sh::home_pin_count());
+  TEST_ASSERT_EQUAL(0, sh::home_selected());
+  char pins[64];
+  sys::settings::get_str("home.pins", pins, sizeof pins);
+  TEST_ASSERT_EQUAL_STRING("Transfer", pins);
+  // Pin a ship too: it goes below Transfer in pin order.
+  for (int i = 0; i < 4; i++) tap(hal::input::Next);  // Library, Settings, Diagnostics, first ship
+  tap(hal::input::Right);
+  TEST_ASSERT_EQUAL(2, sh::home_pin_count());
+  TEST_ASSERT_EQUAL(1, sh::home_selected());
+  check_golden("home_pinned");
+  // The pins are on the card.
+  sys::settings::reset();
+  TEST_ASSERT_TRUE(sys::settings::load());
+  sys::settings::get_str("home.pins", pins, sizeof pins);
+  TEST_ASSERT_NOT_NULL(strstr(pins, "Transfer|"));
+  // Unpin the ship (selected): back to one pin; Ok on Transfer still opens it.
+  tap(hal::input::Right);
+  TEST_ASSERT_EQUAL(1, sh::home_pin_count());
+  TEST_ASSERT_EQUAL(4, sh::home_selected());
+  for (int i = 0; i < 4; i++) tap(hal::input::Prev);
+  tap(hal::input::Ok);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
+}
+
+void test_pins_are_capped_at_eight() {
+  sh::boot();
+  step(3);
+  const std::string dir = g_tmp + "/sd/ships";
+  mkdir(dir.c_str(), 0755);
+  for (int i = 0; i < 6; i++) {  // enough entries (4 built-ins + ships) to pin more than eight
+    const std::string src = "-- @ship Extra" + std::to_string(i) + "\n-- @api 1\nfunction ship.render(ui) end\n";
+    FILE* f = fopen((dir + "/extra" + std::to_string(i) + ".lua").c_str(), "wb");
+    TEST_ASSERT_NOT_NULL(f);
+    fwrite(src.data(), 1, src.size(), f);
+    fclose(f);
+  }
+  sh::home_refresh();
+  step(3);
+  for (int i = 0; i < 12; i++) {
+    tap(hal::input::Right);  // pin the selected entry (it moves up, the selection follows)
+    tap(hal::input::Next);   // the next unpinned entry
+  }
+  TEST_ASSERT_TRUE(sh::home_pin_count() <= 8);
+  TEST_ASSERT_EQUAL(8, sh::home_pin_count());
+}
+
+void test_settings_reader_keys_default_and_cycle() {
+  sh::boot();
+  step(3);
+  char v[16];
+  sys::settings::get_str("reader.font", v, sizeof v);
+  TEST_ASSERT_TRUE(strcmp(v, "serif") != 0);  // default Mono
+  sys::settings::get_str("reader.spacing", v, sizeof v);
+  TEST_ASSERT_TRUE(strcmp(v, "normal") != 0);  // default Roomy
+  open_settings();
+  for (int i = 0; i < 5; i++) tap(hal::input::Next);  // Font
+  tap(hal::input::Ok);
+  sys::settings::get_str("reader.font", v, sizeof v);
+  TEST_ASSERT_EQUAL_STRING("serif", v);
+  tap(hal::input::Next);  // Line spacing
+  tap(hal::input::Ok);
+  sys::settings::get_str("reader.spacing", v, sizeof v);
+  TEST_ASSERT_EQUAL_STRING("normal", v);
+  sys::settings::reset();
+  TEST_ASSERT_TRUE(sys::settings::load());
+  sys::settings::get_str("reader.font", v, sizeof v);
+  TEST_ASSERT_EQUAL_STRING("serif", v);
+  tap(hal::input::Ok);  // Line spacing back to roomy
+  sys::settings::get_str("reader.spacing", v, sizeof v);
+  TEST_ASSERT_EQUAL_STRING("roomy", v);
 }
 
 void test_transfer_usb_drive_is_reachable_from_home() {
@@ -308,14 +390,16 @@ void test_transfer_usb_drive_is_reachable_from_home() {
   step(3);
   hal::net::wifi_on();
   tap(hal::input::Next);
-  tap(hal::input::Next);
   tap(hal::input::Ok);  // Transfer
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
+  check_golden("transfer");
   tap(hal::input::Ok);  // USB drive (confirm screen)
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::usbdrive_screen);
+  check_golden("usbdrive_confirm");
   TEST_ASSERT_EQUAL(0, H::usb_start_count());
   tap(hal::input::Ok);  // confirm
   TEST_ASSERT_EQUAL(1, H::usb_start_count());
+  check_golden("usbdrive_active");
   TEST_ASSERT_FALSE(H::usb_start_saw_fs_mounted());
   TEST_ASSERT_FALSE(H::usb_start_saw_wifi_joined());
   TEST_ASSERT_TRUE(sh::usb_drive_active());
@@ -328,7 +412,6 @@ void test_transfer_needs_a_card() {
   use_card(false);
   sh::boot();
   step(3);
-  tap(hal::input::Next);
   tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
@@ -525,7 +608,6 @@ void test_diagnostics_opens_and_backs_out() {
   tap(hal::input::Next);
   tap(hal::input::Next);
   tap(hal::input::Next);
-  tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
   tap(hal::input::Back);
@@ -552,7 +634,10 @@ int main(int, char**) {
   RUN_TEST(test_sleep_while_a_ship_runs_docks_it_so_it_can_save);
   RUN_TEST(test_missing_card_gives_home_nocard);
   RUN_TEST(test_navigation_to_settings_and_back);
-  RUN_TEST(test_unbuilt_home_item_does_nothing);
+  RUN_TEST(test_library_without_card_does_nothing);
+  RUN_TEST(test_home_lists_builtins_then_ships_and_right_pins);
+  RUN_TEST(test_pins_are_capped_at_eight);
+  RUN_TEST(test_settings_reader_keys_default_and_cycle);
   RUN_TEST(test_transfer_usb_drive_is_reachable_from_home);
   RUN_TEST(test_transfer_needs_a_card);
   RUN_TEST(test_settings_change_persists_to_the_card);

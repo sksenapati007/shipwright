@@ -45,6 +45,9 @@ struct FontSet {
 // NotoSerif Regular/Italic/Bold. Device: the embedded flash copies (platformio.ini embed_files; false until they
 // are linked in). Host: read once from <SHIPWRIGHT_FONT_DIR or "assets/fonts">/NotoSerif/*.ttf, kept for the run.
 bool builtin_fonts(FontSet* out);
+// The "Mono" reader face: embedded JetBrains Mono Regular/Bold (platformio.ini embed_files; host: <fonts>/JetBrainsMono/).
+// There is no mono italic: the italic slot reuses Regular. ponytail: no mono italic, upgrade path: vendor the Italic TTF.
+bool builtin_fonts_mono(FontSet* out);
 
 // Arena sizes; default is budget.h (tests shrink them to force exhaustion).
 struct Sizes {
@@ -103,6 +106,11 @@ class Session {
   // Changes the text size (0..3) and/or justification. Cached pages of the old layout are left on the card (a
   // different generation name) and pruned when the chapter is rebuilt. Positions stay valid.
   void set_layout(int size_idx, bool justify);
+  // Reader face and line spacing (settings reader.font = "mono"|"serif", reader.spacing = "roomy"|"normal", read at
+  // open()). Mono switches the TTFs; Roomy sets the line-height multiplier. Same cache/position rules as set_layout.
+  bool mono() const { return mono_; }
+  bool roomy() const { return roomy_; }
+  void set_style(bool mono, bool roomy);
 
   // ---- pages ----
   // Paginates the chapter on demand (blocking), or reuses the cache. 0 pages with `err` set on failure.
@@ -141,7 +149,9 @@ class Session {
   uint32_t generation() const;
   void layout_params(freeink::book::LayoutParams* p);
 
-  bool open_ = false, txt_ = false, justify_ = true;
+  bool open_ = false, txt_ = false, justify_ = true, mono_ = false, roomy_ = false;
+  FontSet serif_, mono_set_;
+  bool init_fonts();
   int size_idx_ = 1;
   char path_[128] = "";
   char id8_[9] = "";

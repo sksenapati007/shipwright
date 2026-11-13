@@ -6,6 +6,11 @@
   drydock os    --sd ./sdcard --keys "..." --out frames/
   drydock art   in.(jpg|png) out.sbm [--width 480]
   drydock lint  ship.lua ...        (handled by the sim binary)
+  drydock install-skill (--claude | --codex) [--project DIR] [--agents-md] [--force] [--dry-run]
+      Install the ship-writing skill for Claude Code (~/.claude/skills/shipwright-ships, or
+      DIR/.claude/skills/...) and/or Codex (~/.codex/skills/shipwright-ships, or DIR/.codex/skills/...).
+      --agents-md (Codex) also adds a marked section to AGENTS.md (DIR/AGENTS.md, or ~/.codex/AGENTS.md).
+      Never overwrites without --force; --dry-run only prints the actions.
 
 shot/run/os/lint run the firmware `sim` binary, rebuilding it when the sources are newer. Environment:
   DRYDOCK_SIM            path to a prebuilt sim binary (no rebuild check)
@@ -105,11 +110,102 @@ def cmd_art(argv):
     return 0
 
 
+SKILL_SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skill")
+SKILL_NAME = "shipwright-ships"
+AGENTS_BEGIN = "<!-- BEGIN shipwright-ships -->"
+AGENTS_END = "<!-- END shipwright-ships -->"
+INSTALL_USAGE = ("usage: drydock install-skill (--claude | --codex) [--project DIR] [--agents-md] "
+                 "[--force] [--dry-run]")
+
+
+def _install_dir(dest, force, dry):
+    if os.path.exists(dest):
+        if not force:
+            print("drydock: %s exists (use --force to overwrite)" % dest, file=sys.stderr)
+            return False
+        print("remove %s" % dest)
+        if not dry:
+            shutil.rmtree(dest) if os.path.isdir(dest) and not os.path.islink(dest) else os.remove(dest)
+    print("copy %s -> %s" % (SKILL_SRC, dest))
+    if not dry:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.copytree(SKILL_SRC, dest, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+    return True
+
+
+def _install_agents_md(path, force, dry):
+    with open(os.path.join(SKILL_SRC, "AGENTS.md")) as f:
+        body = f.read().strip()
+    section = "%s\n%s\n%s\n" % (AGENTS_BEGIN, body, AGENTS_END)
+    old = ""
+    if os.path.exists(path):
+        with open(path) as f:
+            old = f.read()
+    if AGENTS_BEGIN in old and AGENTS_END in old:
+        if not force:
+            print("drydock: %s already has a shipwright-ships section (use --force to replace)" % path,
+                  file=sys.stderr)
+            return False
+        a, b = old.index(AGENTS_BEGIN), old.index(AGENTS_END) + len(AGENTS_END)
+        new = old[:a] + section.rstrip("\n") + old[b:]
+        print("replace shipwright-ships section in %s" % path)
+    else:
+        new = old + ("\n" if old and not old.endswith("\n\n") else "") + section
+        print("%s shipwright-ships section %s %s" % ("append" if old else "write", "to" if old else "in", path))
+    if not dry:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w") as f:
+            f.write(new)
+    return True
+
+
+def cmd_install_skill(argv):
+    claude = codex = agents_md = force = dry = False
+    project = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--claude":
+            claude = True
+        elif a == "--codex":
+            codex = True
+        elif a == "--agents-md":
+            agents_md = True
+        elif a == "--force":
+            force = True
+        elif a == "--dry-run":
+            dry = True
+        elif a == "--project" and i + 1 < len(argv):
+            project = argv[i + 1]
+            i += 1
+        else:
+            print(INSTALL_USAGE, file=sys.stderr)
+            return 2
+        i += 1
+    if not (claude or codex) or (agents_md and not codex):
+        print(INSTALL_USAGE, file=sys.stderr)
+        return 2
+    home = os.path.expanduser("~")
+    base_claude = os.path.join(project or home, ".claude")
+    base_codex = os.path.join(project or home, ".codex")
+    ok = True
+    if claude:
+        ok &= _install_dir(os.path.join(base_claude, "skills", SKILL_NAME), force, dry)
+    if codex:
+        ok &= _install_dir(os.path.join(base_codex, "skills", SKILL_NAME), force, dry)
+        if agents_md:
+            path = os.path.join(project, "AGENTS.md") if project else os.path.join(base_codex, "AGENTS.md")
+            ok &= _install_agents_md(path, force, dry)
+    return 0 if ok else 1
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(__doc__)
         return 0 if len(argv) >= 2 else 2
     cmd, rest = argv[1], argv[2:]
+    if cmd == "install-skill":
+        return cmd_install_skill(rest)
     if cmd == "art":
         return cmd_art(rest)
     if cmd in ("shot", "run", "os", "lint", "sync"):

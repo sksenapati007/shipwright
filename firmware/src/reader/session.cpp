@@ -110,6 +110,22 @@ extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Italic_ttf_start[]
 extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Italic_ttf_end[] __attribute__((weak));
 extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Bold_ttf_start[] __attribute__((weak));
 extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Bold_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_end[] __attribute__((weak));
+}
+bool builtin_fonts_mono(FontSet* out) {
+  const uint8_t* const volatile a = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_start;
+  const uint8_t* const volatile ae = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_end;
+  const uint8_t* const volatile c = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_start;
+  const uint8_t* const volatile ce = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_end;
+  if (!a || !c) return false;
+  out->regular = out->italic = a;
+  out->regular_n = out->italic_n = (uint32_t)(ae - a);
+  out->bold = c;
+  out->bold_n = (uint32_t)(ce - c);
+  return true;
 }
 bool builtin_fonts(FontSet* out) {
   const uint8_t* const volatile a = _binary_assets_fonts_NotoSerif_NotoSerif_Regular_ttf_start;
@@ -129,9 +145,9 @@ bool builtin_fonts(FontSet* out) {
 }
 #else
 namespace {
-bool load_ttf(const char* dir, const char* file, const uint8_t** data, uint32_t* n) {
+bool load_ttf(const char* dir, const char* sub, const char* file, const uint8_t** data, uint32_t* n) {
   char p[512];
-  snprintf(p, sizeof p, "%s/NotoSerif/%s", dir, file);
+  snprintf(p, sizeof p, "%s/%s/%s", dir, sub, file);
   FILE* f = fopen(p, "rb");
   if (!f) return false;
   fseek(f, 0, SEEK_END);
@@ -156,10 +172,28 @@ bool builtin_fonts(FontSet* out) {
     const char* dir = getenv("SHIPWRIGHT_FONT_DIR");
     if (!dir || !*dir) dir = "assets/fonts";
     FontSet f;
-    if (!load_ttf(dir, "NotoSerif-Regular.ttf", &f.regular, &f.regular_n) ||
-        !load_ttf(dir, "NotoSerif-Italic.ttf", &f.italic, &f.italic_n) ||
-        !load_ttf(dir, "NotoSerif-Bold.ttf", &f.bold, &f.bold_n))
+    if (!load_ttf(dir, "NotoSerif", "NotoSerif-Regular.ttf", &f.regular, &f.regular_n) ||
+        !load_ttf(dir, "NotoSerif", "NotoSerif-Italic.ttf", &f.italic, &f.italic_n) ||
+        !load_ttf(dir, "NotoSerif", "NotoSerif-Bold.ttf", &f.bold, &f.bold_n))
       return false;
+    cached = f;
+    have = true;
+  }
+  *out = cached;
+  return true;
+}
+bool builtin_fonts_mono(FontSet* out) {
+  static FontSet cached;
+  static bool have = false;
+  if (!have) {
+    const char* dir = getenv("SHIPWRIGHT_FONT_DIR");
+    if (!dir || !*dir) dir = "assets/fonts";
+    FontSet f;
+    if (!load_ttf(dir, "JetBrainsMono", "JetBrainsMono-Regular.ttf", &f.regular, &f.regular_n) ||
+        !load_ttf(dir, "JetBrainsMono", "JetBrainsMono-Bold.ttf", &f.bold, &f.bold_n))
+      return false;
+    f.italic = f.regular;
+    f.italic_n = f.regular_n;
     cached = f;
     have = true;
   }
@@ -169,6 +203,31 @@ bool builtin_fonts(FontSet* out) {
 #endif
 
 // ---------------------------------------------------------------------------------------------- open/close
+
+// A two-state setting stored as a string ("mono") or a number (1 = yes). Unset: the built-in default string.
+static bool setting_is(const char* key, const char* yes) {
+  char v[16];
+  const bool stored_str = sys::settings::get_str(key, v, sizeof v);
+  if (!stored_str && sys::settings::has(key)) return sys::settings::get_int(key, 0) == 1;  // stored number
+  for (char* c = v; *c; c++)
+    if (*c >= 'A' && *c <= 'Z') *c = (char)(*c + 32);
+  return !strcmp(v, yes);
+}
+
+// (Re)loads the three faces of the current style into the glyph arenas and the chain.
+bool Session::init_fonts() {
+  const FontSet& fs = mono_ ? mono_set_ : serif_;
+  const uint8_t* data[3] = {fs.regular, fs.italic, fs.bold};
+  const uint32_t len[3] = {fs.regular_n, fs.italic_n, fs.bold_n};
+  const uint8_t flags[3] = {freeink::book::StyleNone, freeink::book::StyleItalic, freeink::book::StyleBold};
+  chain_ = freeink::book::FontChain();
+  for (int i = 0; i < 3; i++) {
+    glyph_[i].reset();
+    ttf_[i] = freeink::font::TtfFont();
+    if (!ttf_[i].init(data[i], len[i], glyph_[i]) || !chain_.add(&ttf_[i], flags[i])) return false;
+  }
+  return true;
+}
 
 void Session::free_arenas() {
   for (void*& b : blocks_) {
@@ -208,10 +267,12 @@ Err Session::open(const char* path, const FontSet* fonts, const Sizes* sizes) {
   built_ = 0;
   if (!path || !*path || strlen(path) >= sizeof path_) return Err::CannotOpen;
   if (!hal::fs::mounted()) return Err::NoCard;
-  FontSet fs;
-  if (fonts) fs = *fonts;
-  else if (!builtin_fonts(&fs)) return Err::NoFont;
-  if (!fs.regular || !fs.italic || !fs.bold) return Err::NoFont;
+  serif_ = FontSet();
+  if (fonts) serif_ = *fonts;
+  else if (!builtin_fonts(&serif_)) return Err::NoFont;
+  if (!serif_.regular || !serif_.italic || !serif_.bold) return Err::NoFont;
+  mono_ = setting_is("reader.font", "mono") && builtin_fonts_mono(&mono_set_);  // no mono TTFs: Serif
+  roomy_ = setting_is("reader.spacing", "roomy");
   Sizes sz = sizes ? *sizes : Sizes();
 
   const size_t want[4] = {sz.book, sz.scratch, sz.glyph, sz.index};
@@ -229,14 +290,9 @@ Err Session::open(const char* path, const FontSet* fonts, const Sizes* sizes) {
   const size_t part = (sz.glyph / 3) & ~(size_t)15;
   for (int i = 0; i < 3; i++) glyph_[i].init((uint8_t*)blocks_[2] + (size_t)i * part, part);
 
-  const uint8_t* data[3] = {fs.regular, fs.italic, fs.bold};
-  const uint32_t len[3] = {fs.regular_n, fs.italic_n, fs.bold_n};
-  const uint8_t flags[3] = {freeink::book::StyleNone, freeink::book::StyleItalic, freeink::book::StyleBold};
-  for (int i = 0; i < 3; i++) {
-    if (!ttf_[i].init(data[i], len[i], glyph_[i]) || !chain_.add(&ttf_[i], flags[i])) {
-      close();
-      return Err::NoFont;
-    }
+  if (!init_fonts()) {
+    close();
+    return Err::NoFont;
   }
 
   strcpy(path_, path);
@@ -316,6 +372,7 @@ Err Session::open(const char* path, const FontSet* fonts, const Sizes* sizes) {
 void Session::layout_params(LayoutParams* p) {
   apply_geometry(*p);
   p->baseSizePx = TEXT_SIZES_PX[size_idx_];
+  p->lineSpacingPct = roomy_ ? SPACING_ROOMY_PCT : SPACING_NORMAL_PCT;
   const char* lang = txt_ ? "" : book_.metadata().language;
   p->language = (lang && *lang) ? lang : "en";
   p->font = &chain_;
@@ -327,12 +384,27 @@ void Session::layout_params(LayoutParams* p) {
 uint32_t Session::generation() const {
   LayoutParams p;
   const_cast<Session*>(this)->layout_params(&p);
-  return freeink::book::layoutGenerationHash(p, FONT_FINGERPRINT ^ chain_.styleCoverage());
+  return freeink::book::layoutGenerationHash(p, FONT_FINGERPRINT ^ (mono_ ? 0x4D4F4E4Fu : 0u) ^ chain_.styleCoverage());
 }
 
 void Session::set_layout(int size_idx, bool justify) {
   size_idx_ = size_idx < 0 ? 0 : size_idx >= NUM_TEXT_SIZES ? NUM_TEXT_SIZES - 1 : size_idx;
   justify_ = justify;
+}
+
+void Session::set_style(bool mono, bool roomy) {
+  roomy_ = roomy;
+  if (mono && !mono_set_.regular && !builtin_fonts_mono(&mono_set_)) mono = false;
+  if (mono == mono_ || !open_) {
+    mono_ = mono;
+    return;
+  }
+  mono_ = mono;
+  // The glyph arenas are rewound: nothing may hold a Page or glyph from before (pages are read again on demand).
+  if (!init_fonts()) {
+    mono_ = !mono;
+    init_fonts();  // the other face loaded a moment ago, it loads again
+  }
 }
 
 // ---------------------------------------------------------------------------------------------- chapters

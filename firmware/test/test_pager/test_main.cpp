@@ -14,6 +14,7 @@
 #include "gfx/png_out.h"
 #include "gfx/target.h"
 #include "reader/pager.h"
+#include "ui/chrome.h"
 
 using namespace freeink::book;
 using freeink::font::TtfFont;
@@ -196,12 +197,16 @@ struct Fonts {
   freeink::font::Arena arena[3];
   TtfFont ttf[3];
   FontChain chain;
-  void load() {
-    const char* paths[3] = {"assets/fonts/NotoSerif/NotoSerif-Regular.ttf", "assets/fonts/NotoSerif/NotoSerif-Bold.ttf",
+  void load(bool mono = false) {
+    const char* serif[3] = {"assets/fonts/NotoSerif/NotoSerif-Regular.ttf", "assets/fonts/NotoSerif/NotoSerif-Bold.ttf",
                             "assets/fonts/NotoSerif/NotoSerif-Italic.ttf"};
+    const char* jb[3] = {"assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf",
+                         "assets/fonts/JetBrainsMono/JetBrainsMono-Bold.ttf",
+                         "assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf"};  // no mono italic: Regular stands in
+    const char** paths = mono ? jb : serif;
     const uint8_t flags[3] = {StyleNone, StyleBold, StyleItalic};
     for (int i = 0; i < 3; i++) {
-      TEST_ASSERT_TRUE_MESSAGE(read_file(paths[i], data[i]), "NotoSerif missing");
+      TEST_ASSERT_TRUE_MESSAGE(read_file(paths[i], data[i]), "reader font missing");
       glyph[i].resize(128 * 1024);
       arena[i].init(glyph[i].data(), glyph[i].size());
       TEST_ASSERT_TRUE(ttf[i].init(data[i].data(), (uint32_t)data[i].size(), arena[i]));
@@ -209,7 +214,8 @@ struct Fonts {
     }
   }
 };
-static Fonts* g_fonts;
+static Fonts* g_fonts;      // the face under test (serif or mono)
+static Fonts g_serif, g_mono;
 
 // ---------- page production ----------
 struct Pick : PageSink {
@@ -244,6 +250,7 @@ struct Case {
   bool txt = false, image = false, justify = false;
   int size = reader::DEFAULT_TEXT_SIZE;
   uint32_t page = 1;
+  bool mono = false, roomy = false;
 };
 
 // Lays out the chapter and renders the chosen page into g_fb. Returns the pick for inspection.
@@ -256,6 +263,8 @@ static Pick produce(const Case& c, const reader::Footer* footer, Bytes* keep) {
   LayoutParams lp;
   reader::apply_geometry(lp);
   lp.baseSizePx = reader::TEXT_SIZES_PX[c.size];
+  lp.lineSpacingPct = c.roomy ? reader::SPACING_ROOMY_PCT : reader::SPACING_NORMAL_PCT;
+  g_fonts = c.mono ? &g_mono : &g_serif;
   lp.font = &g_fonts->chain;
   lp.defaultAlign = c.justify ? TextAlign::Justify : TextAlign::Left;
   static Book bk;
@@ -300,38 +309,84 @@ static const char* size_suffix(int s) {
   return sfx[s];
 }
 
-static void golden_set(const char* base, Case c, const char* chapter) {
+static const char* const BOOK_TITLE = "The Long Swell";
+
+static reader::Footer sample_footer(const char* title, int page, int pages) {
+  reader::Footer f;
+  f.top.title = title;
+  f.top.wifi_bars = 3;
+  f.top.battery_pct = 80;
+  f.top.hour = 10;
+  f.top.minute = 42;
+  f.page = page;
+  f.pages = pages;
+  return f;
+}
+
+static void golden_case(const std::string& name, const Case& c, const char* title) {
+  reader::Footer f = sample_footer(title, (int)c.page + 1, 12);
+  Bytes keep;
+  Pick p = produce(c, &f, &keep);
+  TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)p.result.images);
+  TEST_ASSERT_EQUAL_UINT32(0, p.result.missing_glyphs);
+  TEST_ASSERT_TRUE(ink_in(0, reader::BODY_TOP, reader::PAGE_W, reader::BODY_BOTTOM) > 800);
+  TEST_ASSERT_TRUE(ink_in(0, 0, reader::PAGE_W, reader::BODY_TOP) > 100);                      // top bar present
+  TEST_ASSERT_TRUE(ink_in(0, reader::BODY_BOTTOM, reader::PAGE_W, reader::PAGE_H) > 100);      // hint bar present
+  check_golden(name);
+}
+
+static void golden_set(const char* base, Case c, const char* title) {
   for (int s = 0; s < reader::NUM_TEXT_SIZES; s++) {
     c.size = s;
-    reader::Footer f;
-    f.chapter = chapter;
-    f.page = (int)c.page + 1;
-    f.pages = 12;
-    f.permille = 370 + s * 40;
-    Bytes keep;
-    Pick p = produce(c, &f, &keep);
-    TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)p.result.images);
-    TEST_ASSERT_EQUAL_UINT32(0, p.result.missing_glyphs);
-    TEST_ASSERT_TRUE(ink_in(0, 0, reader::PAGE_W, reader::BODY_H) > 800);
-    TEST_ASSERT_TRUE(ink_in(0, reader::BODY_H, reader::PAGE_W, reader::PAGE_H) > 100);  // footer present
-    check_golden(std::string(base) + size_suffix(s));
+    golden_case(std::string(base) + size_suffix(s), c, title);
   }
 }
 
-void test_golden_justified() { Case c; c.justify = true; golden_set("page_justified", c, "Chapter 1: The Long Swell"); }
-void test_golden_ragged() { Case c; golden_set("page_ragged", c, "Chapter 1: The Long Swell"); }
-void test_golden_image() { Case c; c.image = true; c.justify = true; golden_set("page_image", c, "Chapter 1: The Long Swell"); }
-void test_golden_txt() { Case c; c.txt = true; c.justify = true; golden_set("page_txt", c, "pager_fixture.txt"); }
+void test_golden_justified() { Case c; c.justify = true; golden_set("page_justified", c, BOOK_TITLE); }
+void test_golden_ragged() { Case c; golden_set("page_ragged", c, BOOK_TITLE); }
+void test_golden_image() { Case c; c.image = true; c.justify = true; golden_set("page_image", c, BOOK_TITLE); }
+void test_golden_txt() { Case c; c.txt = true; c.justify = true; golden_set("page_txt", c, BOOK_TITLE); }
 
-void test_text_stays_above_footer_at_all_sizes() {
-  for (int s = 0; s < reader::NUM_TEXT_SIZES; s++) {
-    Case c; c.size = s; c.image = true; c.justify = true;
-    Bytes keep;
-    Pick p = produce(c, nullptr, &keep);
-    TEST_ASSERT_TRUE(p.max_baseline > 0 && p.max_baseline < reader::BODY_H);
-    TEST_ASSERT_TRUE(p.max_img_bottom <= reader::BODY_H);
-    // Without a footer the band is blank.
-    TEST_ASSERT_EQUAL_INT(0, ink_in(0, reader::BODY_H, reader::PAGE_W, reader::PAGE_H));
+// Reference look: JetBrains Mono, roomy lines (default size plus every size), and the two mixed combinations.
+void test_golden_mono_roomy() { Case c; c.mono = true; c.roomy = true; golden_set("page_mono_roomy", c, BOOK_TITLE); }
+void test_golden_mono_normal() { Case c; c.mono = true; c.txt = true; golden_case("page_mono_normal", c, BOOK_TITLE); }
+void test_golden_serif_roomy() { Case c; c.roomy = true; c.justify = true; golden_case("page_serif_roomy", c, BOOK_TITLE); }
+void test_golden_mono_roomy_image() { Case c; c.mono = true; c.roomy = true; c.image = true; golden_case("page_mono_roomy_image", c, BOOK_TITLE); }
+
+void test_text_stays_between_bars_in_every_combination() {
+  for (int mono = 0; mono < 2; mono++)
+    for (int roomy = 0; roomy < 2; roomy++)
+      for (int s = 0; s < reader::NUM_TEXT_SIZES; s++) {
+        Case c; c.size = s; c.image = true; c.justify = true; c.mono = mono; c.roomy = roomy;
+        Bytes keep;
+        Pick p = produce(c, nullptr, &keep);
+        TEST_ASSERT_TRUE(p.max_baseline > reader::BODY_TOP && p.max_baseline < reader::BODY_BOTTOM);
+        TEST_ASSERT_TRUE(p.max_img_bottom <= reader::BODY_BOTTOM);
+        // Without chrome both bands are blank.
+        TEST_ASSERT_EQUAL_INT(0, ink_in(0, 0, reader::PAGE_W, reader::BODY_TOP));
+        TEST_ASSERT_EQUAL_INT(0, ink_in(0, reader::BODY_BOTTOM, reader::PAGE_W, reader::PAGE_H));
+      }
+}
+
+void test_roomy_spacing_means_fewer_lines_per_page() {
+  // Same text, same size: roomy puts fewer text lines on page 0 than normal, in both faces.
+  for (int mono = 0; mono < 2; mono++) {
+    int lines[2];
+    for (int roomy = 0; roomy < 2; roomy++) {
+      Case c; c.txt = true; c.page = 0; c.mono = mono; c.roomy = roomy;
+      Bytes keep;
+      Pick p = produce(c, nullptr, &keep);
+      (void)p;
+      int rows = 0;
+      bool in = false;
+      for (int y = reader::BODY_TOP; y < reader::BODY_BOTTOM; y++) {
+        const bool ink = ink_in(0, y, reader::PAGE_W, y + 1) > 0;
+        if (ink && !in) rows++;
+        in = ink;
+      }
+      lines[roomy] = rows;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(lines[1] < lines[0], "roomy must fit fewer lines");
   }
 }
 
@@ -339,10 +394,10 @@ void test_justify_changes_right_edge() {
   Case c; c.page = 1;
   Bytes keep;
   produce(c, nullptr, &keep);
-  const int ragged = ink_in(reader::PAGE_W - reader::MARGIN_X - 4, 0, reader::PAGE_W - reader::MARGIN_X, reader::BODY_H);
+  const int ragged = ink_in(reader::PAGE_W - reader::MARGIN_X - 4, reader::BODY_TOP, reader::PAGE_W - reader::MARGIN_X, reader::BODY_BOTTOM);
   c.justify = true;
   produce(c, nullptr, &keep);
-  const int just = ink_in(reader::PAGE_W - reader::MARGIN_X - 4, 0, reader::PAGE_W - reader::MARGIN_X, reader::BODY_H);
+  const int just = ink_in(reader::PAGE_W - reader::MARGIN_X - 4, reader::BODY_TOP, reader::PAGE_W - reader::MARGIN_X, reader::BODY_BOTTOM);
   TEST_ASSERT_TRUE_MESSAGE(just > ragged * 2, "justified text should reach the right margin on most lines");
 }
 
@@ -353,7 +408,7 @@ void test_image_page_has_picture_ink() {
   TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)p.result.images);
   TEST_ASSERT_TRUE(p.max_img_bottom > 0);
   // The picture has a heavy black frame, so its band carries a lot of ink.
-  TEST_ASSERT_TRUE(ink_in(reader::MARGIN_X, 0, reader::PAGE_W - reader::MARGIN_X, reader::BODY_H) > 3000);
+  TEST_ASSERT_TRUE(ink_in(reader::MARGIN_X, reader::BODY_TOP, reader::PAGE_W - reader::MARGIN_X, reader::BODY_BOTTOM) > 3000);
 }
 
 void test_missing_image_source_draws_outline_not_crash() {
@@ -364,7 +419,7 @@ void test_missing_image_source_draws_outline_not_crash() {
     bool onPage(const Page& p) override {
       if (p.imageCount > 0 && !done) {
         reader::Source none;
-        r = reader::render(g_fb, p, g_fonts->chain, none, nullptr);
+        r = reader::render(g_fb, p, g_serif.chain, none, nullptr);
         done = true;
       }
       return true;
@@ -378,12 +433,12 @@ void test_missing_image_source_draws_outline_not_crash() {
   TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)bk.open(src, book, scratch));
   LayoutParams lp;
   reader::apply_geometry(lp);
-  lp.font = &g_fonts->chain;
+  lp.font = &g_serif.chain;
   const ZipEntry* e = bk.zip().find(bk.spineItem(0)->href);
   ChapterLayout::layout(src, bk.zip(), *e, e->name, lp, scratch, sink);
   TEST_ASSERT_TRUE(sink.done);
   TEST_ASSERT_EQUAL_INT((int)BookStatus::NotFound, (int)sink.r.images);
-  TEST_ASSERT_TRUE(ink_in(0, 0, reader::PAGE_W, reader::BODY_H) > 200);
+  TEST_ASSERT_TRUE(ink_in(0, reader::BODY_TOP, reader::PAGE_W, reader::BODY_BOTTOM) > 200);
 }
 
 void test_scratch_mark_restored_after_images() {
@@ -399,7 +454,7 @@ void test_scratch_mark_restored_after_images() {
     bool done = false;
     bool onPage(const Page& p) override {
       if (p.imageCount > 0 && !done) {
-        reader::render(g_fb, p, g_fonts->chain, rs, nullptr);
+        reader::render(g_fb, p, g_serif.chain, rs, nullptr);
         done = true;
       }
       return true;
@@ -410,7 +465,7 @@ void test_scratch_mark_restored_after_images() {
   sink.rs.scratch = &scratch;
   LayoutParams lp;
   reader::apply_geometry(lp);
-  lp.font = &g_fonts->chain;
+  lp.font = &g_serif.chain;
   const ZipEntry* e = bk.zip().find(bk.spineItem(0)->href);
   // Layout manages its own scratch; render must leave the arena as it found it.
   TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)ChapterLayout::layout(src, bk.zip(), *e, e->name, lp, scratch, sink));
@@ -426,26 +481,26 @@ void test_footer_text_and_truncation() {
   reader::percent_text(5000, b, sizeof b); TEST_ASSERT_EQUAL_STRING("100%", b);
   reader::percent_text(-4, b, sizeof b); TEST_ASSERT_EQUAL_STRING("0%", b);
 
-  // A very long (multi-byte) title is cut to fit and never touches the right-hand counter or the margins.
+  // A very long (multi-byte) title is cut to fit: nothing is drawn outside the two bars, and the text area stays blank.
   std::string title;
   for (int i = 0; i < 40; i++) title += "Zażółć gęślą ";
   memset(g_fb, 0xFF, sizeof g_fb);
-  gfx::Target t(g_fb);
-  reader::Footer f;
-  f.chapter = title.c_str(); f.page = 3; f.pages = 9; f.permille = 500;
-  reader::draw_footer(t, f);
-  const int top = reader::BODY_H;
-  TEST_ASSERT_EQUAL_INT(0, ink_in(0, 0, reader::PAGE_W, top));                       // nothing above the band
-  TEST_ASSERT_EQUAL_INT(0, ink_in(0, top, reader::MARGIN_X, reader::PAGE_H));        // left gutter clear
-  TEST_ASSERT_EQUAL_INT(0, ink_in(reader::PAGE_W - reader::MARGIN_X, top, reader::PAGE_W, reader::PAGE_H));
-  // Bar fill: half of the track is black on the bar row.
-  const int track = reader::PAGE_W - 2 * reader::MARGIN_X;
-  TEST_ASSERT_TRUE(ink_in(reader::MARGIN_X, top + 4, reader::MARGIN_X + track / 2 - 2, top + 7) >= (track / 2 - 2) * 3);
-  // 0 % has no fill; empty chapter and no counter draw only the rule, bar and percent.
+  reader::Footer f = sample_footer(title.c_str(), 3, 9);
+  reader::draw_chrome(g_fb, f);
+  TEST_ASSERT_EQUAL_INT(0, ink_in(0, reader::BODY_TOP, reader::PAGE_W, reader::BODY_BOTTOM));
+  TEST_ASSERT_TRUE(ink_in(0, 0, reader::PAGE_W, reader::BODY_TOP) > 100);
+  TEST_ASSERT_TRUE(ink_in(0, reader::BODY_BOTTOM, reader::PAGE_W, reader::PAGE_H) > 100);
+  // The counter lives in the Ok slot ("3 / 9"), "shelf" in the Back slot: both slot columns carry ink, and no counter
+  // means the Ok column holds only the hairline.
+  const int ok_x = ui::chrome::slot_center_x(1) - 50, back_x = ui::chrome::slot_center_x(0) - 50;
+  const int y0 = reader::BODY_BOTTOM + 2;
+  TEST_ASSERT_TRUE(ink_in(ok_x, y0, ok_x + 100, reader::PAGE_H) > 30);
+  TEST_ASSERT_TRUE(ink_in(back_x, y0, back_x + 100, reader::PAGE_H) > 30);
   memset(g_fb, 0xFF, sizeof g_fb);
-  reader::Footer e; e.permille = 0;
-  reader::draw_footer(t, e);
-  TEST_ASSERT_EQUAL_INT(0, ink_in(reader::MARGIN_X, top + 4, reader::PAGE_W - reader::MARGIN_X, top + 5));
+  reader::Footer e = sample_footer("", 0, 0);
+  reader::draw_chrome(g_fb, e);
+  TEST_ASSERT_EQUAL_INT(0, ink_in(ok_x, y0, ok_x + 100, reader::PAGE_H));
+  TEST_ASSERT_TRUE(ink_in(back_x, y0, back_x + 100, reader::PAGE_H) > 30);
 }
 
 void test_geometry() {
@@ -453,19 +508,23 @@ void test_geometry() {
   lp.baseSizePx = 33;
   reader::apply_geometry(lp);
   TEST_ASSERT_EQUAL_INT(480, lp.pageWidth);
-  TEST_ASSERT_EQUAL_INT(800 - reader::FOOTER_H, lp.pageHeight);
+  TEST_ASSERT_EQUAL_INT(800, lp.pageHeight);
+  TEST_ASSERT_EQUAL_INT(reader::TOP_H + reader::MARGIN_TOP, lp.marginTop);
+  TEST_ASSERT_EQUAL_INT(reader::HINT_H + reader::MARGIN_BOTTOM, lp.marginBottom);
+  TEST_ASSERT_EQUAL_INT(800 - reader::TOP_H - reader::HINT_H, reader::BODY_H);
   TEST_ASSERT_EQUAL_INT(33, lp.baseSizePx);
   TEST_ASSERT_EQUAL_INT(4, reader::NUM_TEXT_SIZES);
 }
 
 int main(int, char**) {
-  static Fonts fonts;
-  fonts.load();
-  g_fonts = &fonts;
+  g_serif.load(false);
+  g_mono.load(true);
+  g_fonts = &g_serif;
   UNITY_BEGIN();
   RUN_TEST(test_geometry);
   RUN_TEST(test_footer_text_and_truncation);
-  RUN_TEST(test_text_stays_above_footer_at_all_sizes);
+  RUN_TEST(test_text_stays_between_bars_in_every_combination);
+  RUN_TEST(test_roomy_spacing_means_fewer_lines_per_page);
   RUN_TEST(test_justify_changes_right_edge);
   RUN_TEST(test_image_page_has_picture_ink);
   RUN_TEST(test_missing_image_source_draws_outline_not_crash);
@@ -474,5 +533,9 @@ int main(int, char**) {
   RUN_TEST(test_golden_ragged);
   RUN_TEST(test_golden_image);
   RUN_TEST(test_golden_txt);
+  RUN_TEST(test_golden_mono_roomy);
+  RUN_TEST(test_golden_mono_normal);
+  RUN_TEST(test_golden_serif_roomy);
+  RUN_TEST(test_golden_mono_roomy_image);
   return UNITY_END();
 }

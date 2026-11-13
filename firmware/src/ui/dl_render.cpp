@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "gfx/icons.h"
 #include "qrcodegen.h"
 #include "ui/widgets.h"
 
@@ -220,14 +221,20 @@ void draw_item(gfx::Target& t, const DisplayList& dl, const Entry& e, int y, con
   const Ink fg = sel ? Ink::White : Ink::Black;
   if (sel) t.fill(x, y, w, h, Ink::Black);
   int lx = x + 12;
-  if (e.s2 != NO_STR) {  // icon badge: first letter of the icon name
+  if (e.s2 != NO_STR) {  // icon badge: pixelarticons glyph, else first letter of the icon name
     const int bs = h - 12;
-    // ponytail: first-letter badge; built-in glyphs and .sbm icons come with the Phase 4 launcher.
+    // ponytail: built-in glyphs only; per-ship .sbm icons are not drawn here, letter badge fallback.
     if (!sel) t.frame(x + 8, y + 6, bs, bs, 2);
-    char ch[2] = {dl.str(e.s2)[0], 0};
-    if (ch[0] >= 'a' && ch[0] <= 'z') ch[0] = (char)(ch[0] - 32);
-    t.text(x + 8 + (bs - t.text_width(ch, Font::Small)) / 2, y + 6 + (bs - t.line_h(Font::Small)) / 2, ch, Font::Small,
-           fg);
+    const gfx::Icon* ic = gfx::icon(dl.str(e.s2));
+    if (ic && bs >= gfx::ICON_PX) {
+      if (sel) t.fill(x + 8, y + 6, bs, bs, Ink::White);  // ink-only icon: white tile keeps it visible on the black row
+      gfx::draw_icon(t, x + 8 + (bs - gfx::ICON_PX) / 2, y + 6 + (bs - gfx::ICON_PX) / 2, ic, 1);
+    } else {
+      char ch[2] = {dl.str(e.s2)[0], 0};
+      if (ch[0] >= 'a' && ch[0] <= 'z') ch[0] = (char)(ch[0] - 32);
+      t.text(x + 8 + (bs - t.text_width(ch, Font::Small)) / 2, y + 6 + (bs - t.line_h(Font::Small)) / 2, ch,
+             Font::Small, fg);
+    }
     lx = x + 8 + bs + 10;
   }
   int vw = 0;
@@ -251,7 +258,7 @@ int wrap_lines(gfx::Target& t, const char* text, Font f, int width) {
   return wrap_all(t, text, f, width, emit_none, nullptr);
 }
 
-RenderInfo render(const DisplayList& dl, uint8_t* fb, int scroll) {
+RenderInfo render(const DisplayList& dl, uint8_t* fb, int scroll, const Band* band) {
   gfx::Target t(fb);
   const Metrics m = metrics(t);
   RenderInfo info;
@@ -272,8 +279,8 @@ RenderInfo render(const DisplayList& dl, uint8_t* fb, int scroll) {
     if (e.op == Op::Item && (e.flags & F_SELECTED) && sel < 0) sel = (int)i;
   }
   info.content_h = y;
-  info.view_top = (status ? W::STATUS_H : 0) + PAD_TOP;
-  const int view_bottom = footer ? gfx::H - W::FOOTER_H : gfx::H;
+  info.view_top = band ? band->top : (status ? W::STATUS_H : 0) + PAD_TOP;
+  const int view_bottom = band ? band->bottom : footer ? gfx::H - W::FOOTER_H : gfx::H;
   info.view_h = view_bottom - info.view_top;
   if (info.view_h < 1) info.view_h = 1;
 

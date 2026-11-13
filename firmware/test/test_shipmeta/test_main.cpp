@@ -143,6 +143,28 @@ void test_scan_caps_at_64() {
   TEST_ASSERT_EQUAL(5, sm::scan(e, 5));
 }
 
+void test_scan_takes_alphabetically_first_64() {
+  for (int i = 69; i >= 0; i--) {  // created in reverse, so directory order cannot be the alphabetical one
+    char rel[48];
+    snprintf(rel, sizeof rel, "/ships/s%02d.lua", i);
+    put(rel, "-- @ship S\n");
+  }
+  mount_card();
+  static sm::Entry e[64];
+  TEST_ASSERT_EQUAL(64, sm::scan(e, 64));
+  bool seen[70] = {};
+  for (int i = 0; i < 64; i++) {
+    int k = atoi(e[i].path + strlen("/ships/s"));
+    TEST_ASSERT_TRUE(k >= 0 && k < 70);
+    seen[k] = true;
+  }
+  for (int k = 0; k < 64; k++) TEST_ASSERT_TRUE_MESSAGE(seen[k], "alphabetically-first ship missing");
+  for (int k = 64; k < 70; k++) TEST_ASSERT_FALSE(seen[k]);
+  TEST_ASSERT_EQUAL(5, sm::scan(e, 5));
+  TEST_ASSERT_EQUAL_STRING("/ships/s00.lua", e[0].path);
+  TEST_ASSERT_EQUAL_STRING("/ships/s04.lua", e[4].path);
+}
+
 void test_scan_missing_dir() {
   mount_card();
   sm::Entry e[4];
@@ -226,16 +248,14 @@ void test_home_lists_ships_golden() {
 void test_home_ok_launches_ship() {
   ships_card();
   sh::push(&sh::home_screen);
-  sh::home_screen.key(Key::Next, false);  // Ships row
-  sh::home_screen.key(Key::Ok, false);    // jumps to the first ship
+  for (int i = 0; i < 5; i++) sh::home_screen.key(Key::Next, false);  // 4 built-ins, then blackjack, then clock
   TEST_ASSERT_EQUAL(5, sh::home_selected());
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
-  sh::home_screen.key(Key::Next, false);
   sh::home_screen.key(Key::Ok, false);  // clock
   TEST_ASSERT_TRUE(sh::stack().top() == &lua::ship_screen::screen);
   sh::stack().key(Key::Back, false);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
-  TEST_ASSERT_EQUAL(6, sh::home_selected());  // selection survives the round trip
+  TEST_ASSERT_EQUAL(5, sh::home_selected());  // selection survives the round trip
 }
 
 void test_home_64_ships_scroll() {
@@ -271,6 +291,7 @@ int main() {
   RUN_TEST(test_only_first_10_lines);
   RUN_TEST(test_scan_sorted_filtered);
   RUN_TEST(test_scan_caps_at_64);
+  RUN_TEST(test_scan_takes_alphabetically_first_64);
   RUN_TEST(test_scan_missing_dir);
   RUN_TEST(test_install_builtin_when_absent);
   RUN_TEST(test_home_lists_ships_golden);

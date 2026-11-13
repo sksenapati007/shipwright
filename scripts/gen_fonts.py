@@ -25,6 +25,12 @@ JOBS = [
     ("NotoSans/NotoSans-Regular.ttf", 20, "NotoSans20", 0x20, 0x17F),
     ("NotoSans/NotoSans-Bold.ttf", 20, "NotoSans20Bold", 0x20, 0x17F),
     ("NotoSans/NotoSans-Regular.ttf", 120, "NotoSansClock120", 0x30, 0x3A),  # digits and colon
+    ("JetBrainsMono/JetBrainsMono-Regular.ttf", 16, "JetBrains16", 0x20, 0x17F),
+    ("JetBrainsMono/JetBrainsMono-Bold.ttf", 16, "JetBrains16Bold", 0x20, 0x17F),
+    ("JetBrainsMono/JetBrainsMono-Regular.ttf", 20, "JetBrains20", 0x20, 0x17F),
+    ("JetBrainsMono/JetBrainsMono-Bold.ttf", 20, "JetBrains20Bold", 0x20, 0x17F),
+    ("JetBrainsMono/JetBrainsMono-Regular.ttf", 28, "JetBrains28", 0x20, 0xFF),
+    ("JetBrainsMono/JetBrainsMono-Bold.ttf", 28, "JetBrains28Bold", 0x20, 0xFF),
 ]
 
 def main():

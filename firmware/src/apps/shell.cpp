@@ -7,6 +7,8 @@
 #include "apps/reader.h"
 #include "apps/settings.h"
 #include "board.h"
+#include "gfx/lock_art.h"
+#include "gfx/sbm.h"
 #include "gfx/target.h"
 #include "hal/clock.h"
 #include "hal/display.h"
@@ -17,6 +19,7 @@
 #include "sys/settings.h"
 #include "sys/sleep.h"
 #include "sys/timeutil.h"
+#include "ui/chrome.h"
 #include "version.h"
 
 namespace apps {
@@ -39,31 +42,91 @@ Diagnostics& dg() {
   return *g_diag;
 }
 
+enum class SleepKind : uint8_t { Power, Idle, Flat };
+SleepKind g_sleep_kind = SleepKind::Power;
+
+// Centred word-wrapped text; returns the y below the last line.
+int sleep_wrap(ui::chrome::Painter& p, int y, const char* text, ui::chrome::Font f, int max_w, int step) {
+  char line[96] = {0};
+  size_t ll = 0;
+  const char* w = text;
+  while (*w) {
+    const char* e = strchr(w, ' ');
+    const size_t wl = e ? (size_t)(e - w) : strlen(w);
+    char cand[96];
+    snprintf(cand, sizeof cand, "%s%s%.*s", line, ll ? " " : "", (int)wl, w);
+    if (ll && p.text_width(cand, f) > max_w) {
+      p.text((gfx::W - p.text_width(line, f)) / 2, y, line, f);
+      y += step;
+      ll = 0;
+      line[0] = 0;
+      continue;  // retry the word on a fresh line
+    }
+    snprintf(line, sizeof line, "%s", cand);
+    ll = strlen(line);
+    w += wl;
+    if (*w == ' ') w++;
+  }
+  if (ll) {
+    p.text((gfx::W - p.text_width(line, f)) / 2, y, line, f);
+    y += step;
+  }
+  return y;
+}
+
 // ponytail: the sleep and battery-flat cover is drawn directly into the framebuffer (not ui::DisplayList) because it
 // must render with no PSRAM arena on the way into deep sleep and on a flat battery; upgrade path: a display-list cover
 // with a pre-reserved static arena.
-void draw_sleep_screen(bool flat) {
-  using gfx::Font;
-  gfx::Target t(hal::display::fb());
+// Layout (480x800): ship art, then the quote with its attribution, the tagline, and one small status line. The flat
+// battery cover keeps the art and swaps the quote for its own message.
+void draw_sleep_screen(SleepKind kind) {
+  using ui::chrome::Font;
+  ui::chrome::Painter p(hal::display::fb());
+  gfx::Target& t = p.target();
   t.clear();
-  auto centred = [&](int y, const char* s, Font f) { t.text((gfx::W - t.text_width(s, f)) / 2, y, s, f); };
-  centred(280, flat ? "Battery flat" : "Shipwright", Font::Bold);
-  t.hline(gfx::W / 2 - 60, 330, 120, 2);
-  if (flat) {
-    centred(360, "Charge the device,", Font::Small);
-    centred(388, "then press Power.", Font::Small);
-  } else {
-    char hhmm[8];
-    const int64_t now = hal::clock::now();
-    timeutil::format_hhmm(timeutil::local_time(load_tz(), now), hal::clock::rtc_ok(), hhmm, sizeof hhmm);
-    centred(356, hhmm, Font::Body);
-    centred(400, "Press Power to wake.", Font::Small);
+  gfx::Sbm art;
+  int art_bottom = 40;
+  if (gfx::sbm_parse(gfx::LOCK_ART_SBM, gfx::LOCK_ART_SBM_LEN, &art)) {
+    gfx::sbm_draw(t, (gfx::W - art.w) / 2, 40, art);
+    art_bottom = 40 + art.h;
   }
+  auto centred = [&](int y, const char* s, Font f) { p.text((gfx::W - p.text_width(s, f)) / 2, y, s, f); };
+  const int cw = gfx::W - 2 * 32;
+  if (kind == SleepKind::Flat) {
+    centred(art_bottom + 60, "Battery flat", Font::LargeBold);
+    t.hline(gfx::W / 2 - 60, art_bottom + 112, 120, 2);
+    centred(art_bottom + 140, "Charge the device,", Font::Body);
+    centred(art_bottom + 172, "then press Power.", Font::Body);
+    return;
+  }
+  int y = art_bottom + 34;
+  y = sleep_wrap(p, y, "A ship in harbor is safe, but that is not what ships are built for.", Font::Body, cw, 28);
+  // attribution: the em dash is drawn as a rule (the JetBrains subsets stop at U+017F)
+  const char* who = "John A. Shedd";
+  const int ww = p.text_width(who, Font::Small), dash = 16, gap = 8;
+  const int ax = (gfx::W - (dash + gap + ww)) / 2;
+  t.hline(ax, y + 6 + p.line_h(Font::Small) / 2, dash, 2);
+  p.text(ax + dash + gap, y + 6, who, Font::Small);
+  y += 6 + p.line_h(Font::Small) + 26;
+  centred(y, "just ship it!", Font::LargeBold);
+  char hhmm[8] = "--:--";
+  if (hal::clock::rtc_ok()) {
+    const timeutil::Civil c = timeutil::civil_from_unix(timeutil::local_time(load_tz(), hal::clock::now()));
+    snprintf(hhmm, sizeof hhmm, "%d:%02d", c.hour % 12 == 0 ? 12 : c.hour % 12, c.minute);
+  }
+  const hal::power::Batt b = hal::power::battery();
+  char pct[8] = "";
+  if (b.ok) snprintf(pct, sizeof pct, "%u%%", b.pct);
+  char line[80];
+  // "\xC2\xB7" is U+00B7 MIDDLE DOT
+  snprintf(line, sizeof line, "%s \xC2\xB7 %s%s%s", hhmm, pct, pct[0] ? " \xC2\xB7 " : "",
+           kind == SleepKind::Idle ? "Idle. Press Power to wake" : "Press Power to wake");
+  centred(gfx::H - 20 - p.line_h(Font::Small), line, Font::Small);
 }
 
 void boot_draw() {
   if (g_flat) {
-    draw_sleep_screen(true);
+    draw_sleep_screen(SleepKind::Flat);
     g_flat_drawn = true;
   } else {
     g_stack.draw();
@@ -131,6 +194,7 @@ void reset() {
   g_boot_ms = g_last_activity = 0;
   g_last_top = nullptr;
   g_flat = g_flat_drawn = g_sleep_req = false;
+  g_sleep_kind = SleepKind::Power;
   home_reset();
   settings_reset();
   transfer_reset();
@@ -164,7 +228,7 @@ uint32_t idle_timeout_min() {
   const uint32_t id = screen_id(g_stack.top());
   sleepmgr::resume_save(id, id == kReader ? book_reader::resume_arg() : 0);
   if (!(battery_flat && g_flat_drawn)) {
-    draw_sleep_screen(battery_flat);
+    draw_sleep_screen(battery_flat ? SleepKind::Flat : g_sleep_kind);
     g_policy.on_key();
     g_policy.show(hal::display::Mode::Clean);
   }
@@ -239,7 +303,10 @@ Flow loop_once() {
   in.timeout_min = idle_timeout_min();
   in.usb_host = hal::power::usb_host();
   in.stay_awake_usb = sys::settings::get_int("sleep.usb_awake", 1) != 0;
-  if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active()) sleep_now();
+  if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active()) {
+    g_sleep_kind = SleepKind::Idle;
+    sleep_now();
+  }
 
   if (g_stack.dirty()) {
     const bool changed = g_stack.top() != g_last_top;

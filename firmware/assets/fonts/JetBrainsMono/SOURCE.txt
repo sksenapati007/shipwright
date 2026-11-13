@@ -1,0 +1,6 @@
+JetBrains Mono v2.304 (SIL OFL 1.1, see OFL.txt)
+URL: https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+sha256 of the zip: 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf
+Files taken from fonts/ttf/: JetBrainsMono-Regular.ttf, JetBrainsMono-Bold.ttf (unmodified).
+5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb  firmware/assets/fonts/JetBrainsMono/JetBrainsMono-Bold.ttf
+a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f  firmware/assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf

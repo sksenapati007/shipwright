@@ -1,17 +1,19 @@
-// Home: the built-in apps, then the ships found in /ships (plan 2.4, 3.1, Phase 4 task 4F). Built through the display
-// list and ui::render like every other C++ screen. Entries whose app lands in a later phase show "soon" so the layout
-// is the final one. The "Ships" row jumps to the first ship. Built-in ships are written to /ships when absent.
+// Home: the launcher (plan 2.4, 3.1, Phase 4 task 4F, Phase 4.5 L6a). Status bar, the built-in apps with icons, a
+// hairline, then the ships found in /ships (icon from the @icon header when it names a built-in icon, else a gamepad)
+// with a right chevron; the selected row is inverted. Right pins / unpins the selected entry to the top (persisted
+// as settings key home.pins, at most 8). Built-in ships are written to /ships when absent. Drawn straight on the
+// framebuffer through ui::chrome::Painter (sysui), so Home needs no display-list arena.
 #include <stdio.h>
 #include <string.h>
 
 #include "apps/shell.h"
+#include "apps/sysui.h"
 #include "gfx/target.h"
 #include "hal/display.h"
 #include "hal/power.h"
 #include "lua/ship_meta.h"
 #include "lua/ship_screen.h"
-#include "ui/dl.h"
-#include "ui/dl_render.h"
+#include "sys/settings.h"
 #include "version.h"
 
 #if __has_include("lua/builtin_ships.h")
@@ -26,31 +28,134 @@ namespace shell {
 int home_ship_count();
 const char* home_ship_path(int i);
 int home_selected();
+int home_pin_count();
 
 namespace {
 
 struct Item {
   const char* label;
-  const ui::Screen* screen;  // nullptr: not built yet
+  const char* icon;
+  const ui::Screen* screen;
   bool needs_card;
 };
 
-// ponytail: static table, replace by a registry the apps add to. "Ships" stays as the jump row so the built-in order is final.
+// ponytail: static table, replace by a registry the apps add to. Only apps that exist are listed (no "soon" rows).
 const Item kItems[] = {
-    {"Library", &library_screen, true}, {"Ships", nullptr, true},          {"Transfer", &transfer_screen, true},
-    {"Settings", &settings_screen, false}, {"Diagnostics", &diagnostics_screen, false},
+    {"Library", "library", &library_screen, true},
+    {"Transfer", "transfer", &transfer_screen, true},
+    {"Settings", "settings", &settings_screen, false},
+    {"Diagnostics", "info", &diagnostics_screen, false},
 };
 constexpr int kBuiltin = (int)(sizeof kItems / sizeof kItems[0]);
-constexpr int kShipsRow = 1;
+constexpr int kMaxPins = 8;
+constexpr int kIdCap = 64;
+constexpr int kMaxEntries = kBuiltin + (int)budget::LAUNCHER_MAX_SHIPS;
 
-ui::DisplayList g_dl;
-bool g_ready = false;  // g_dl holds its arena
 lua::ship_meta::Entry* g_ships = nullptr;
 int g_nships = 0;
-int g_sel = 0;
-int g_scroll = 0;
+bool g_ready = false;
+int g_sel = 0;  // position in display order
+int g_top = 0;  // first visible position
+char g_pin[kMaxPins][kIdCap];
+int g_npin = 0;
+uint8_t g_ord[kMaxEntries];  // display order: entry index (< kBuiltin builtin, else ship + kBuiltin)
+int g_nord = 0;
 
 int total() { return kBuiltin + g_nships; }
+
+// Identity used for pins: the label for built-ins, the file name for ships.
+const char* id_of(int e) {
+  if (e < kBuiltin) return kItems[e].label;
+  const char* path = g_ships[e - kBuiltin].path;
+  const char* sl = strrchr(path, '/');
+  return sl ? sl + 1 : path;
+}
+
+int pin_index(int e) {
+  const char* id = id_of(e);
+  for (int i = 0; i < g_npin; i++)
+    if (!strncmp(g_pin[i], id, kIdCap - 1)) return i;
+  return -1;
+}
+
+int find_entry(const char* id) {
+  for (int e = 0; e < total(); e++)
+    if (!strncmp(id, id_of(e), kIdCap - 1)) return e;
+  return -1;
+}
+
+void load_pins() {
+  g_npin = 0;
+  static char buf[kMaxPins * kIdCap + 8];
+  sys::settings::get_str("home.pins", buf, sizeof buf);
+  const char* s = buf;
+  while (*s && g_npin < kMaxPins) {
+    const char* e = strchr(s, '|');
+    size_t n = e ? (size_t)(e - s) : strlen(s);
+    if (n > 0 && n < (size_t)kIdCap) {
+      memcpy(g_pin[g_npin], s, n);
+      g_pin[g_npin][n] = 0;
+      g_npin++;
+    }
+    s += n;
+    if (*s == '|') s++;
+  }
+}
+
+void save_pins() {
+  static char buf[kMaxPins * kIdCap + 8];
+  buf[0] = 0;
+  size_t len = 0;
+  for (int i = 0; i < g_npin; i++) {
+    const size_t n = strlen(g_pin[i]);
+    if (len + n + 2 > sizeof buf) break;
+    if (i) buf[len++] = '|';
+    memcpy(buf + len, g_pin[i], n);
+    len += n;
+    buf[len] = 0;
+  }
+  sys::settings::set_str("home.pins", buf);
+  sys::settings::save();
+}
+
+// Drops pins whose ship is gone (only once the ships were scanned).
+void prune_pins() {
+  if (!g_ships || !has_card()) return;
+  int w = 0;
+  for (int i = 0; i < g_npin; i++)
+    if (find_entry(g_pin[i]) >= 0) {
+      if (w != i) memcpy(g_pin[w], g_pin[i], kIdCap);
+      w++;
+    }
+  g_npin = w;
+}
+
+void build_order() {
+  g_nord = 0;
+  bool used[kMaxEntries] = {};
+  for (int i = 0; i < g_npin; i++) {
+    const int e = find_entry(g_pin[i]);
+    if (e >= 0 && !used[e]) {
+      used[e] = true;
+      g_ord[g_nord++] = (uint8_t)e;
+    }
+  }
+  for (int e = 0; e < total(); e++)
+    if (!used[e]) g_ord[g_nord++] = (uint8_t)e;
+}
+
+int pos_of(int e) {
+  for (int i = 0; i < g_nord; i++)
+    if (g_ord[i] == e) return i;
+  return 0;
+}
+
+// The divider goes above the first unpinned ship (when something precedes it).
+int divider_pos() {
+  for (int i = 1; i < g_nord; i++)
+    if (g_ord[i] >= kBuiltin && pin_index(g_ord[i]) < 0) return g_ord[i - 1] >= kBuiltin && pin_index(g_ord[i - 1]) < 0 ? -1 : i;
+  return -1;
+}
 
 void scan_ships() {
   g_nships = 0;
@@ -61,95 +166,147 @@ void scan_ships() {
   g_nships = lua::ship_meta::scan(g_ships, (int)budget::LAUNCHER_MAX_SHIPS);
 }
 
+// Rescan-safe: the selection follows its entry when the order changes.
+void rebuild(int keep_entry) {
+  prune_pins();
+  build_order();
+  if (keep_entry >= 0 && keep_entry < total()) g_sel = pos_of(keep_entry);
+  if (g_sel >= g_nord) g_sel = g_nord - 1;
+  if (g_sel < 0) g_sel = 0;
+}
+
 void leave();
 
 void enter() {
   leave();  // enter() may follow enter() (pop_to_root): never hold two arenas
-  g_ready = g_dl.alloc();
+  g_ready = true;
   g_ships = (lua::ship_meta::Entry*)hal::power::psram_alloc(budget::LAUNCHER_MAX_SHIPS * sizeof(lua::ship_meta::Entry));
   scan_ships();  // no PSRAM: no ships listed, the built-ins still work
-  if (g_sel >= total()) g_sel = total() - 1;
+  load_pins();
+  rebuild(-1);
   mark_dirty();
 }
 
 void leave() {
-  g_dl.release();
   g_ready = false;
   if (g_ships) hal::power::psram_free_block(g_ships);
   g_ships = nullptr;
   g_nships = 0;
 }
 
-void key(input::Key k, bool held) {
-  if (held) return;
-  const int n = total();
-  switch (k) {
-    case input::Key::Prev:
-    case input::Key::Left: g_sel = g_sel == 0 ? n - 1 : g_sel - 1; mark_dirty(); return;
-    case input::Key::Next:
-    case input::Key::Right: g_sel = g_sel == n - 1 ? 0 : g_sel + 1; mark_dirty(); return;
-    case input::Key::Ok: break;
-    default: return;
+void toggle_pin() {
+  if (g_nord == 0) return;
+  const int e = g_ord[g_sel];
+  const int pi = pin_index(e);
+  if (pi >= 0) {
+    for (int i = pi; i + 1 < g_npin; i++) memcpy(g_pin[i], g_pin[i + 1], kIdCap);
+    g_npin--;
+  } else {
+    if (g_npin >= kMaxPins) return;  // full: unpin one first
+    snprintf(g_pin[g_npin], kIdCap, "%s", id_of(e));
+    g_npin++;
   }
-  if (g_sel >= kBuiltin) {
-    lua::ship_screen::set_ship(g_ships[g_sel - kBuiltin].path);
+  save_pins();
+  rebuild(e);
+  mark_dirty();
+}
+
+void open_selected() {
+  if (g_nord == 0) return;
+  const int e = g_ord[g_sel];
+  if (e >= kBuiltin) {
+    lua::ship_screen::set_ship(g_ships[e - kBuiltin].path);
     push(&lua::ship_screen::screen);
     return;
   }
-  const Item& it = kItems[g_sel];
-  if (g_sel == kShipsRow && g_nships > 0) {
-    g_sel = kBuiltin;
-    mark_dirty();
-  } else if (it.screen && !(it.needs_card && !has_card())) {
-    push(it.screen);
+  const Item& it = kItems[e];
+  if (it.screen && !(it.needs_card && !has_card())) push(it.screen);
+}
+
+void key(input::Key k, bool held) {
+  if (held) return;
+  const int n = g_nord;
+  if (n == 0) return;
+  switch (k) {
+    case input::Key::Prev:
+    case input::Key::Left: g_sel = g_sel == 0 ? n - 1 : g_sel - 1; mark_dirty(); return;
+    case input::Key::Next: g_sel = g_sel == n - 1 ? 0 : g_sel + 1; mark_dirty(); return;
+    case input::Key::Right: toggle_pin(); return;
+    case input::Key::Ok: open_selected(); return;
+    default: return;
   }
 }
 
+int height_of(int pos, int divider) { return sysui::ROW1_H + (pos == divider ? sysui::DIVIDER_H : 0); }
+
 void draw() {
   if (!g_ready) return;
-  g_dl.clear();
-  char st[64];
-  status_text(st, sizeof st);
-  g_dl.status(st);
-  if (!has_card()) {
-    g_dl.para("No SD card. Insert a card to use Library and Ships.");
-    g_dl.space(8);
+  using ui::chrome::Painter;
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Shipwright");
+  const bool card = has_card();
+  const ui::chrome::Rect r = Painter::content_rect(!card);
+  const int divider = divider_pos();
+  // Keep the selection on screen: scroll by whole rows.
+  if (g_sel < g_top) g_top = g_sel;
+  for (;;) {
+    int used = 0;
+    for (int i = g_top; i <= g_sel; i++) used += height_of(i, i == g_top ? -1 : divider);
+    if (used <= r.h || g_top >= g_sel) break;
+    g_top++;
   }
-  for (int i = 0; i < kBuiltin; i++) {
-    const Item& it = kItems[i];
-    char v[24] = "";
-    const char* val = nullptr;
-    if (it.needs_card && !has_card()) val = "needs SD card";
-    else if (i == kShipsRow) {
-      snprintf(v, sizeof v, g_nships ? "%d" : "none", g_nships);
-      val = v;
-    } else if (!it.screen) val = "soon";
-    g_dl.item(it.label, i == g_sel, val);
+  int y = r.y;
+  for (int i = g_top; i < g_nord; i++) {
+    const bool gap = i == divider && i > g_top;
+    if (y + (gap ? sysui::DIVIDER_H : 0) + sysui::ROW1_H > r.y + r.h) break;
+    if (gap) y += sysui::draw_divider(p, y);
+    const int e = g_ord[i];
+    sysui::Row row;
+    row.selected = i == g_sel;
+    row.pinned = pin_index(e) >= 0;
+    if (e < kBuiltin) {
+      const Item& it = kItems[e];
+      row.icon = it.icon;
+      row.label = it.label;
+      if (it.needs_card && !card) row.trail = "needs SD";
+    } else {
+      const lua::ship_meta::Meta& m = g_ships[e - kBuiltin].meta;
+      row.icon = gfx::icon(m.icon) ? m.icon : "gamepad";
+      row.label = m.name;
+      row.trail = m.version[0] ? m.version : nullptr;
+    }
+    y += sysui::draw_row(p, y, row);
   }
-  for (int i = 0; i < g_nships; i++) {
-    const lua::ship_meta::Meta& m = g_ships[i].meta;
-    g_dl.item(m.name, kBuiltin + i == g_sel, m.version[0] ? m.version : nullptr);
-  }
-  g_dl.footer("Ok open    Prev/Next move    Power sleep");
-  g_scroll = ui::render(g_dl, hal::display::fb(), g_scroll).scroll;
+  if (!card) p.status_line("No SD card: Library and ships need one");
+  const bool pinned = g_nord && pin_index(g_ord[g_sel]) >= 0;
+  sysui::hint_bar(p, "", "open", "up", pinned ? "unpin" : "pin");
 }
 
 }  // namespace
 
+
 int home_ship_count() { return g_nships; }
 const char* home_ship_path(int i) { return i >= 0 && i < g_nships ? g_ships[i].path : nullptr; }
 int home_selected() { return g_sel; }
+int home_pin_count() { return g_npin; }
 
 void home_refresh() {
   if (!g_ready) return;  // Home is not the entered screen: enter() scans
+  const int keep = g_nord ? g_ord[g_sel] : -1;
+  const char* id = keep >= 0 ? id_of(keep) : nullptr;
+  char saved[kIdCap] = "";
+  if (id) snprintf(saved, sizeof saved, "%s", id);
   scan_ships();
-  if (g_sel >= total()) g_sel = total() - 1;
+  rebuild(saved[0] ? find_entry(saved) : -1);
   mark_dirty();
 }
 
 void home_reset() {
   g_sel = 0;
-  g_scroll = 0;
+  g_top = 0;
+  g_npin = 0;
+  g_nord = 0;
   g_nships = 0;
   g_ships = nullptr;  // a shell reset may follow a PSRAM reset: drop the pointer, never free it
   g_ready = false;

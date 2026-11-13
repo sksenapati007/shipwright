@@ -8,15 +8,19 @@
 
 #include <epub/ImageProbe.h>
 
+#include "apps/settings.h"
 #include "apps/shell.h"
 #include "budget.h"
 #include "gfx/target.h"
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
+#include "hal/net.h"
+#include "hal/power.h"
 #include "reader/pager.h"
 #include "sys/fsutil.h"
 #include "sys/settings.h"
+#include "sys/timeutil.h"
 #include "ui/dl.h"
 #include "ui/dl_render.h"
 
@@ -94,6 +98,8 @@ void save_state() {
   put_str(o, g_s.path());
   o += ",\"title\":";
   put_str(o, g_s.title());
+  o += ",\"author\":";
+  put_str(o, g_s.author());
   snprintf(b, sizeof b, ",\"spine\":%u,\"char\":%lu,\"pct\":%d,\"updated\":%lld,\"marks\":[", (unsigned)g_cur.spine,
            (unsigned long)g_cur.ch, g_st.pct, (long long)hal::clock::now());
   o += b;
@@ -465,13 +471,14 @@ void draw_cover() {
   if (st != freeink::book::BookStatus::Ok || info.width == 0 || info.height == 0) return;
   // Fit inside the page body, keeping the aspect ratio (a small cover is scaled up to fit).
   const int maxw = ::reader::PAGE_W - 2 * ::reader::MARGIN_X, maxh = ::reader::BODY_H - 2 * ::reader::MARGIN_TOP;
+  const int top = ::reader::BODY_TOP;
   int w = maxw, h = (int)((long)info.height * w / info.width);
   if (h > maxh) {
     h = maxh;
     w = (int)((long)info.width * h / info.height);
   }
   if (w < 1 || h < 1) return;
-  freeink::book::PageImage pi{href, (int16_t)((::reader::PAGE_W - w) / 2), (int16_t)((::reader::BODY_H - h) / 2),
+  freeink::book::PageImage pi{href, (int16_t)((::reader::PAGE_W - w) / 2), (int16_t)(top + (::reader::BODY_H - h) / 2),
                               (uint16_t)w, (uint16_t)h};
   freeink::book::Page page{};
   page.images = &pi;
@@ -491,10 +498,10 @@ void draw_page() {
     return;
   }
   ::reader::Footer f;
-  f.chapter = g_s.chapter_title(g_pp.spine);
+  fill_top_bar(&f.top);
+  f.top.title = g_s.title();
   f.page = (int)g_pp.page + 1;
   f.pages = (int)g_pages;
-  f.permille = (int)(g_s.percent(g_pp) * 10.f + 0.5f);
   ::reader::Source src{&g_s.source(), g_s.zip(), &g_s.scratch()};
   ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, &f);
 }
@@ -670,6 +677,20 @@ void draw() {
 }
 
 }  // namespace
+
+void fill_top_bar(ui::chrome::TopBar* tb) {
+  const hal::power::Batt b = hal::power::battery();
+  tb->battery_pct = b.ok ? (int)b.pct : -1;
+  tb->charging = b.ok && b.charging;
+  // ponytail: the HAL reports joined or not, no signal strength; a joined link draws 3 bars, upgrade path: RSSI.
+  tb->wifi_bars = hal::net::joined() ? 3 : -1;
+  const int64_t t = timeutil::local_time(shell::load_tz(), hal::clock::now());
+  const timeutil::Civil c = timeutil::civil_from_unix(t);
+  tb->hour = c.hour;
+  tb->minute = c.minute;
+  tb->clock_24h = sys::settings::get_bool("clock.24h");
+  tb->show_clock = hal::clock::rtc_ok();
+}
 
 const ui::Screen reader_screen = {enter, key, nullptr, draw, leave};
 

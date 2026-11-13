@@ -2,7 +2,7 @@
 -- @icon   snake
 -- @api    1
 -- @version 1.0.0
--- Classic Snake on a 16x20 board. Arrows steer, OK starts, pauses and restarts. The game is saved on exit and
+-- Classic Snake on a 16x20 dot-grid board. Arrows steer, OK starts, pauses and restarts, Back is the menu. The game is saved on exit and
 -- comes back paused.
 
 local W, H = 16, 20
@@ -109,20 +109,30 @@ function ship.pulse()
   if mode == "run" then step() end
 end
 
+local HEADING = { [1] = { [0] = "EAST" }, [-1] = { [0] = "WEST" }, [0] = { [1] = "SOUTH", [-1] = "NORTH" } }
+
 function ship.render(ui)
-  ui.status("Score " .. score .. "   Best " .. best)
+  -- Cells: '.' dot-grid, '@' body square, 'H' head (hollow centre), 'O' round food.
   local cells = {}
-  for i = 1, W * H do cells[i] = " " end
-  cells[food + 1] = "*"
-  for i = #body, 1, -1 do cells[body[i] + 1] = (i == 1) and "#" or "@" end
-  local banner
-  if mode == "ready" then banner = "Snake"
-  elseif mode == "pause" then banner = "Paused"
-  elseif mode == "over" then banner = won and "You win!" or "Game over" end
-  ui.grid{ cols = W, rows = H, cells = table.concat(cells), banner = banner }
-  if mode == "run" then ui.footer("Arrows steer   OK pause")
-  elseif mode == "over" then ui.footer("OK play again   Back leave")
-  else ui.footer("OK go   Back leave") end
+  for i = 1, W * H do cells[i] = "." end
+  cells[food + 1] = "O"
+  for i = #body, 1, -1 do cells[body[i] + 1] = (i == 1) and "H" or "@" end
+  ui.align("center")
+  ui.heading("SNAKE")
+  ui.note("SCORE " .. score .. "   BEST " .. best .. "   LEN " .. #body)
+  ui.space(6)
+  ui.grid{ cols = W, rows = H, cells = table.concat(cells) }
+  if mode == "run" or mode == "ready" then
+    ui.status("HEADING " .. HEADING[dx][dy])
+  elseif mode == "pause" then
+    ui.status("PAUSED")
+  else
+    ui.status(won and "YOU WIN" or "GAME OVER")
+  end
+  if mode == "run" then ui.hints{ "menu", "pause" }
+  elseif mode == "over" then ui.hints{ "menu", "again" }
+  elseif mode == "pause" then ui.hints{ "menu", "resume" }
+  else ui.hints{ "menu", "start" } end
 end
 
 function ship.dock()

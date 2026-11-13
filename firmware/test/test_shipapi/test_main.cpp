@@ -24,6 +24,7 @@ extern "C" {
 #include "hal/power.h"
 #include "lua/api.h"
 #include "lua/ship_screen.h"
+#include "ui/chrome.h"
 #include "ui/dl.h"
 
 namespace sh = apps::shell;
@@ -147,6 +148,25 @@ static void check_golden(const char* name) {
 }
 
 // ---------------- ui.* ----------------
+void test_ui_hints_join_slots_with_tabs() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui)
+  ui.hints{"menu", "pause"}
+  ui.hints{"menu", false, "left", nil}
+  ui.hints{}
+  ui.hints{"menu"}
+  ui.hints{"menu", nil}
+end)"));
+  TEST_ASSERT_TRUE(api::render(dl));
+  TEST_ASSERT_EQUAL(5, (int)dl.count());
+  TEST_ASSERT_EQUAL_STRING("menu\t", dl.str(dl.at(3).s0));  // label stays in slot 0 (Back), not a centred legacy line
+  TEST_ASSERT_EQUAL_STRING("menu\t", dl.str(dl.at(4).s0));
+  TEST_ASSERT_EQUAL((int)ui::Op::Footer, (int)dl.at(0).op);
+  TEST_ASSERT_EQUAL_STRING("menu\tpause", dl.str(dl.at(0).s0));
+  TEST_ASSERT_EQUAL_STRING("menu\t\tleft", dl.str(dl.at(1).s0));
+  TEST_ASSERT_EQUAL_STRING("\t", dl.str(dl.at(2).s0));
+}
+
 void test_ui_calls_append_expected_entries() {
   TEST_ASSERT_TRUE(open_ship(R"(
 function ship.render(ui)
@@ -741,9 +761,46 @@ void test_screen_launch_error_shows_error_screen() {
   TEST_ASSERT_EQUAL(1, sh::stack().depth());
 }
 
+// Content must not run under the chrome bars: a long selectable list plus ui.status, last item selected.
+static int ink_rows(const uint8_t* lg, int y0, int y1) {  // rows in [y0,y1) holding any black pixel
+  int n = 0;
+  for (int y = y0; y < y1; y++) {
+    bool any = false;
+    for (int b = 0; b < gfx::LOGICAL_STRIDE; b++)
+      if (lg[y * gfx::LOGICAL_STRIDE + b] != 0xFF) any = true;
+    if (any) n++;
+  }
+  return n;
+}
+
+void test_screen_list_with_status_stays_inside_content_rect() {
+  start_screen(R"(
+local sel = 1
+function ship.render(ui)
+  ui.status("")
+  for i = 1, 40 do ui.item("Row number " .. i, {selected = (i == sel)}) end
+  ui.hints({"A", "B", "C", "D"})
+end
+function ship.press(k) if k == "down" then sel = math.min(40, sel + 1) end end)");
+  frame();
+  for (int i = 0; i < 39; i++) sh::stack().key(Key::Next, false);
+  frame();
+  check_golden("ship_list_status");
+  static uint8_t lg[gfx::LOGICAL_STRIDE * gfx::H];
+  gfx::to_logical(hal::display::fb(), lg);
+  const ui::chrome::Rect cr = ui::chrome::Painter::content_rect(true);
+  // The selected last row is drawn (ink) right down to the bottom of the content rect ...
+  TEST_ASSERT_TRUE_MESSAGE(ink_rows(lg, cr.y + cr.h - 40, cr.y + cr.h) > 8, "selected row inside content rect");
+  // ... and the (empty) status line band between content and hint bar holds no content ink.
+  TEST_ASSERT_EQUAL_MESSAGE(0, ink_rows(lg, cr.y + cr.h + 2, gfx::H - ui::chrome::HINT_H - 1), "status band clean");
+  // The first content rows under the title bar are clear of ink (air below the hairline).
+  TEST_ASSERT_EQUAL_MESSAGE(0, ink_rows(lg, ui::chrome::TOP_H, ui::chrome::TOP_H + 4), "no content under top bar");
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_ui_calls_append_expected_entries);
+  RUN_TEST(test_ui_hints_join_slots_with_tabs);
   RUN_TEST(test_entry_257_raises_and_bad_args_raise);
   RUN_TEST(test_string_budget_raises);
   RUN_TEST(test_ui_outside_render_raises);
@@ -774,5 +831,6 @@ int main() {
   RUN_TEST(test_screen_pulse_runs_on_the_interval);
   RUN_TEST(test_screen_error_golden_and_leave);
   RUN_TEST(test_screen_launch_error_shows_error_screen);
+  RUN_TEST(test_screen_list_with_status_stays_inside_content_rect);
   return UNITY_END();
 }

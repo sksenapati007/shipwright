@@ -27,8 +27,14 @@ struct RenderInfo {
 using PictureLoader = const gfx::Sbm* (*)(const char* name);
 void set_picture_loader(PictureLoader loader);
 
+// Optional override of the scrolling band (logical rows): content lives in [top, bottom) instead of the widget
+// status/footer geometry. Used when chrome bars are painted over the frame afterwards.
+struct Band {
+  int top, bottom;
+};
+
 // Clears the framebuffer and draws the whole list. `scroll` is the previous offset.
-RenderInfo render(const DisplayList& dl, uint8_t* native_fb, int scroll = 0);
+RenderInfo render(const DisplayList& dl, uint8_t* native_fb, int scroll = 0, const Band* band = nullptr);
 
 // Number of lines `text` wraps to at `width` px (explicit '\n' breaks; words wrap, over-long words break by
 // character). The same routine the renderer uses.

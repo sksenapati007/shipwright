@@ -154,3 +154,19 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] Play Blackjack: bet with up/down, OK deals, Hit/Stand, result screen, next hand; leave mid-hand with Back, re-enter and confirm the same cards and chips; the dealer hole card stays face down until the hand ends.
 - [ ] Copy drydock/skill/examples/bench.lua to /ships, open Bench, press OK, run 20 pulses at each size (up doubles the loop: 50,000 / 100,000 / 200,000 / 400,000 iterations); record 'Seconds' after 20 pulses, the 'Iterations per second' line, and serial 'iterations/pulse N' lines if attached. Report them to tune budget::LUA_INSTRUCTIONS_PER_CALLBACK (target worst callback under about 250 ms, about 2 VM instructions per loop iteration). Confirm no ship error screen at 400,000.
 - [ ] Put a ship containing error("x") in /ships: the Ship stopped screen shows message and line, and Back leaves.
+
+## Phase 4.5
+
+- [ ] Chrome: the four bottom hint labels sit under the matching physical front keys (Back, Ok, Left, Right left to right); if not, reorder KEY_SLOTS and adjust slot_center_x in firmware/src/ui/chrome.cpp.
+- [ ] Status bar legibility: JetBrains 16/20 px text is crisp; Wi-Fi bars, battery fill and charging bolt render correctly at 480 px.
+- [ ] Check the lock/sleep screen ship art on the real e-ink panel at arm's length, once L6c composes the sleep screen (sails, rigging lines and dithered sea should stay legible).
+- [ ] Home list item icons (pixelarticons 24 px badges) look right on the panel, selected and unselected.
+- [ ] Ship chrome (Snake, Blackjack): top bar shows the @ship name, battery and clock; the hint bar labels sit under the matching keys (menu on Back, pause/deal/confirm on OK, hit/stand or less/more on Left/Right); the ui.status line above the hint bar is legible.
+- [ ] Snake restyle: dot grid, hollow-centre head and round apple read clearly at arm's length; body squares have a visible 1 px gap; 400 ms ticks still feel right.
+- [ ] Sleep screen (Power press, idle timeout, battery flat): ship art, quote with its dash rule, "just ship it!" and the time/battery line are all legible on the real panel after a Clean refresh; the idle variant says "Idle. Press Power to wake"; the flat variant shows only the art and the charge message.
+- [ ] Home launcher: pin marker, chevrons, inverted selection row and the 12-row view are readable on the panel; Right = pin / Left = up feel right with the physical key positions (slot order Back, Ok, Left, Right).
+- [ ] Settings: Reading > Font and Line spacing persist across a reboot (reader.font, reader.spacing; defaults mono / roomy).
+- [ ] USB Drive and Transfer screens: legible in the new chrome layout; Diagnostics page: nothing overlaps the hint bar.
+- [ ] Reader, mono and roomy: open a book and check it reads comfortably at arm's length at all four text sizes; the hint bar labels (shelf, page / total, prev, next) sit above the matching physical keys.
+- [ ] Library: 2-line rows, book icon and selection frame are legible; titles with accented characters render.
+- [ ] JetBrains Mono renders properly at the reader sizes, including the bold weight.

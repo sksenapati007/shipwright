@@ -80,8 +80,18 @@ the 257th entry raises "display list full".
 | `ui.align("left" or "center")` | alignment of the entries that follow |
 | `ui.grid{cols=, rows=, cells=, banner=}` | tile board up to 32 x 32 |
 | `ui.hand{cards={...}, label=}` | playing cards, 1 to 64 |
-| `ui.status(text)` | status line pinned to the top |
-| `ui.footer(text)` | key hints pinned to the bottom |
+| `ui.status(text)` | one bold status line pinned just above the key-hint bar |
+| `ui.hints{back, ok, left, right}` | labels for the four bottom keys, left to right; `nil` or `false` leaves a slot blank |
+| `ui.footer(text)` | older form of the hint bar: one centred line of text; `ui.hints` is better |
+
+The OS draws the chrome around your frame: a top bar with the ship's `@ship` name, the battery and the clock, and a
+bottom hint bar. You do not call anything for the top bar. Hint labels sit under the matching physical keys, so write
+them as short lowercase verbs (`ui.hints{"menu", "pause"}` labels Back and OK, and leaves Left and Right blank). If a
+frame has several `ui.status` or `ui.hints`/`ui.footer` calls, the last one wins.
+
+On the `ui.grid` board, `cells` characters are: `#` solid square, `@` inset square, `o` small dot square, `*` cross,
+`.` small dot (an empty cell on a dot-grid board), `H` solid square with a hollow centre, `O` round disc, digits `0`
+to `9` as numerals; anything else is blank.
 
 A list that is longer than the screen scrolls to keep the selected `ui.item` visible.
 

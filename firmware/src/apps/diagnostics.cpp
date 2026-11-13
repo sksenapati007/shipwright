@@ -1,5 +1,7 @@
 #include "apps/diagnostics.h"
 
+#include "apps/sysui.h"
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -176,8 +178,8 @@ void Diagnostics::run_tiers() {
     draw();
     gfx::Target t(hal::display::fb());
     // A band that flips each frame so even Fast has something to draw.
-    if (i % 2 == 0) t.fill(16, 744, 448, 36, gfx::Ink::Black);
-    else t.frame(16, 744, 448, 36, 3);
+    if (i % 2 == 0) t.fill(16, 712, 448, 36, gfx::Ink::Black);
+    else t.frame(16, 712, 448, 36, 3);
     uint32_t ms = 0;
     pol_->on_key();
     pol_->show(kTiers[i], &ms);
@@ -266,10 +268,12 @@ void Diagnostics::draw() {
   }
 
   char buf[96];
-  t.text(16, 12, "Shipwright Diagnostics", Font::Bold);
-  t.hline(16, 46, gfx::W - 32, 2);
+  // Chrome: top bar and key-hint bar (direct draw kept, see the ponytail above); content sits between them.
+  ui::chrome::Painter chrome(hal::display::fb());
+  sysui::top_bar(chrome, "Diagnostics");
+  sysui::hint_bar(chrome, "back", "", "", "");
 
-  int y = 58;
+  int y = ui::chrome::TOP_H + 8;
   const int step = 24, vx = 128;
   auto row = [&](const char* label, const char* value) {
     t.text(16, y, label, Font::Small);
@@ -461,9 +465,10 @@ void Calibration::draw(ui::Canvas& c) {
     return;
   }
   t.clear();
-  t.text(16, 12, "Calibrate fast ink", Font::Bold);
-  t.hline(16, 46, gfx::W - 32, 2);
-  int y = 64;
+  ui::chrome::Painter chrome(c.fb());
+  sysui::top_bar(chrome, "Calibrate fast ink");
+  sysui::hint_bar(chrome, stage_ == Stage::Intro ? "cancel" : "back", stage_ == Stage::Intro ? "start" : "done", "", "");
+  int y = ui::chrome::TOP_H + 20;
   if (stage_ == Stage::Intro) {
     t.text(16, y, "This times each refresh tier, then shows a", Font::Small);
     t.text(16, y + 24, "sample drawn with fast updates.", Font::Small);

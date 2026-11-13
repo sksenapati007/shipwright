@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "reader/session.h"
+#include "ui/chrome.h"
 #include "ui/screen.h"
 
 namespace apps {
@@ -23,6 +24,10 @@ bool open(const char* path);
 // a number (0 when no book is open); resume_open() reads the book's path back from /data/books/<id8>/state.json.
 int32_t resume_arg();
 bool resume_open(int32_t arg);  // false: no state file, bad path or stack full (the shell then stays on Home)
+
+// Fills the live indicators of a chrome top bar (battery, Wi-Fi, clock; clock.24h setting). The title is the caller's.
+// Shared with the library screen so both bars read the same way.
+void fill_top_bar(ui::chrome::TopBar* tb);
 
 enum class Mode : uint8_t { Page, Menu, Chapters, Marks, Error };
 

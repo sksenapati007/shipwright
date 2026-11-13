@@ -2,8 +2,9 @@
 //  enter()  opens the ship (first entry only), launches it.
 //  key()    Back: ship.dock() then pop. Prev/Next arrive as "up"/"down"; Left/Right/Ok as themselves.
 //  tick()   runs ship.later() functions once the frame is on the panel, and ship.pulse() on its interval.
-//  draw()   ship.render(ui) into a display list, drawn with ui::render. A ship error draws the error screen instead
-//           (message with chunk name and line); Back or Ok leaves.
+//  draw()   ship.render(ui) into a display list, drawn with ui::render, then the chrome: top bar (@ship title, battery,
+//           clock), hint bar (ui.hints slots Back/Ok/Left/Right, or a plain ui.footer line), ui.status as the status line.
+//           A ship error draws the error screen instead (message with chunk name and line); Back or Ok leaves.
 // Portable: apps/shell services and hal/* only.
 #pragma once
 #include "lua/api.h"

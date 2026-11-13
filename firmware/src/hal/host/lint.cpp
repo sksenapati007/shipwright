@@ -254,7 +254,7 @@ Header parse_header(const std::string& src) {
 // ponytail: fixed list until the launcher (4F) defines its glyph set, then read it from there.
 const char* const BUILTIN_GLYPHS[] = {"snake",  "blackjack", "book",     "clock", "calendar", "weather", "cloud",
                                       "game",   "list",      "settings", "wifi",  "note",     "counter", "hello",
-                                      "bench",  "star",      "heart",    nullptr};
+                                      "bench",  "star",      "heart",    "book", "library", "gamepad", "globe", "calendar", "chat", "message", "inbox", "bell", "github", "code", "chart", "clock", "cloud", "sun", "moon", "cloud-sun", "rain", "snow", "fog", "thunder", "mail", "gmail", "folder", "drive", "wifi", "usb", "settings", "gear", "download", "upload", "transfer", "anchor", "ship", "flag", "pin", "chevron-right", "heart", "info", "battery", nullptr};
 
 void check_header(const Header& h) {
   std::string msg;

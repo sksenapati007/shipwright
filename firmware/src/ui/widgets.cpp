@@ -67,6 +67,28 @@ void draw_grid(gfx::Target& t, int x, int y, int tile, int cols, int rows, const
           t.fill(px + (tile - d) / 2, py + (tile - d) / 2, d, d, Ink::Black);
           break;
         }
+        case '.': {  // dot-grid board: one small dot per empty cell
+          const int d = tile >= 16 ? 3 : 2;
+          t.fill(px + (tile - d) / 2, py + (tile - d) / 2, d, d, Ink::Black);
+          break;
+        }
+        case 'H': {  // snake head: solid square with a hollow centre
+          t.fill(px, py, tile, tile, Ink::Black);
+          const int hole = tile / 3 > 2 ? tile / 3 : 2;
+          t.fill(px + (tile - hole) / 2, py + (tile - hole) / 2, hole, hole, Ink::White);
+          break;
+        }
+        case 'O': {  // round food: filled disc
+          const int r2x = tile * 3 / 5;  // diameter
+          const int rr = r2x / 2 > 1 ? r2x / 2 : 1;
+          const int cx2 = 2 * px + tile, cy2 = 2 * py + tile;  // centre, doubled
+          for (int yy = -rr; yy < rr; yy++) {
+            int half = 0;
+            while ((half + 1) * (half + 1) + (2 * yy + 1) * (2 * yy + 1) / 4 <= rr * rr) half++;
+            if (half > 0) t.fill((cx2 / 2) - half, (cy2 / 2) + yy, 2 * half, 1, Ink::Black);
+          }
+          break;
+        }
         case '*': {
           int th = tile / 6;
           if (th < 2) th = 2;

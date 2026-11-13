@@ -9,6 +9,11 @@
 #include "apps/shell.h"
 #include "hal/clock.h"
 #include "hal/display.h"
+#include "hal/fs.h"
+#include "hal/power.h"
+#include "lua/ship_meta.h"
+#include "sys/timeutil.h"
+#include "ui/chrome.h"
 #include "ui/dl.h"
 #include "ui/dl_render.h"
 
@@ -20,7 +25,30 @@ bool g_want_open = false;
 bool g_painted = false;  // the frame from the last draw() has been handed to the panel
 bool g_live = false;     // a ship (or its error) is on this screen
 int g_scroll = 0;
+char g_title[budget::SHIP_NAME_MAX + 1] = {0};  // @ship name for the top bar
 ui::DisplayList g_dl;
+
+// Reads the first KB of the ship file and takes the @ship name (file stem when there is none).
+void load_title(const char* path) {
+  g_title[0] = 0;
+  char head[1024];
+  size_t n = 0;
+  hal::fs::File* f = hal::fs::open(path, "r");
+  if (f) {
+    n = hal::fs::read(f, head, sizeof head);
+    hal::fs::close(f);
+  }
+  ship_meta::Meta m;
+  if (n > 0 && ship_meta::parse(head, n, &m)) {
+    snprintf(g_title, sizeof g_title, "%s", m.name);
+    return;
+  }
+  const char* base = strrchr(path, '/');
+  base = base ? base + 1 : path;
+  snprintf(g_title, sizeof g_title, "%s", base);
+  char* dot = strrchr(g_title, '.');
+  if (dot) *dot = 0;
+}
 
 const char* key_name(input::Key k) {
   switch (k) {
@@ -54,6 +82,7 @@ void enter() {
       return;
     }
     api::set_tz(apps::shell::load_tz());
+    load_title(g_path);
     api::open(g_path);  // a failure latches api::failed(); draw() shows the error
     g_live = true;
     g_scroll = 0;
@@ -115,7 +144,63 @@ void build_error_frame() {
   g_dl.para(api::error());
   g_dl.space(16);
   g_dl.note("The ship stopped. Saved data is untouched.");
-  g_dl.footer("Back leave");
+  g_dl.footer("leave\tleave");
+}
+
+// Splits the frame's footer text into the four chrome hint labels. ui.hints joins labels with TAB; a footer written
+// with ui.footer has no TAB and is drawn as one centred line.
+struct Hints {
+  char label[ui::chrome::HINT_SLOTS][40];
+  char line[96];
+  bool tabbed;
+};
+void split_hints(const char* text, Hints* h) {
+  memset(h, 0, sizeof *h);
+  if (!text) return;
+  if (!strchr(text, '\t') && text[0]) {
+    snprintf(h->line, sizeof h->line, "%s", text);
+    return;
+  }
+  h->tabbed = true;
+  int slot = 0;
+  size_t n = 0;
+  for (const char* p = text; *p && slot < ui::chrome::HINT_SLOTS; p++) {
+    if (*p == '\t') {
+      slot++;
+      n = 0;
+    } else if (n + 1 < sizeof h->label[0]) {
+      h->label[slot][n++] = *p;
+    }
+  }
+}
+
+void paint_chrome(const Hints& h, const char* status_text) {
+  ui::chrome::Painter p(hal::display::fb());
+  ui::chrome::TopBar bar;
+  bar.title = g_title;
+  const hal::power::Batt b = hal::power::battery();
+  if (b.ok) {
+    bar.battery_pct = b.pct;
+    bar.charging = b.charging;
+  }
+  if (hal::clock::rtc_ok()) {
+    const timeutil::Civil c = timeutil::civil_from_unix(timeutil::local_time(apps::shell::load_tz(), hal::clock::now()));
+    bar.hour = c.hour;
+    bar.minute = c.minute;
+  } else {
+    bar.show_clock = false;
+  }
+  p.top_bar(bar);
+  const char* labels[ui::chrome::HINT_SLOTS] = {h.label[0], h.label[1], h.label[2], h.label[3]};
+  p.hint_bar(h.tabbed ? labels : nullptr);
+  if (h.line[0]) {
+    char t[96];
+    p.fit(h.line, ui::chrome::Font::Small, gfx::W - 2 * ui::chrome::MARGIN, t, sizeof t);
+    p.text((gfx::W - p.text_width(t, ui::chrome::Font::Small)) / 2,
+           gfx::H - ui::chrome::HINT_H + 1 + (ui::chrome::HINT_H - 1 - p.line_h(ui::chrome::Font::Small)) / 2, t,
+           ui::chrome::Font::Small);
+  }
+  if (status_text && status_text[0]) p.status_line(status_text);
 }
 
 void draw() {
@@ -125,8 +210,30 @@ void draw() {
     api::render(g_dl);
   }
   if (api::failed()) build_error_frame();
-  const ui::RenderInfo info = ui::render(g_dl, hal::display::fb(), g_scroll);
+  // The last ui.status and ui.footer/ui.hints of the frame drive the chrome; the display list always reserves both
+  // bands so content never runs under the bars.
+  char status_text[96] = {0};
+  Hints hints;
+  const char* footer = nullptr;
+  bool has_status = false, has_footer = false;
+  for (size_t i = 0; i < g_dl.count(); i++) {
+    const ui::Entry& e = g_dl.at(i);
+    if (e.op == ui::Op::Status) {
+      has_status = true;
+      snprintf(status_text, sizeof status_text, "%s", g_dl.str(e.s0) ? g_dl.str(e.s0) : "");
+    } else if (e.op == ui::Op::Footer) {
+      has_footer = true;
+      footer = g_dl.str(e.s0);
+    }
+  }
+  split_hints(has_footer ? footer : nullptr, &hints);
+  if (!has_status) g_dl.status("");
+  if (!has_footer) g_dl.footer("");
+  const ui::chrome::Rect cr = ui::chrome::Painter::content_rect(has_status);
+  const ui::Band band = {cr.y + 6, cr.y + cr.h};  // 6 px of air under the title bar
+  const ui::RenderInfo info = ui::render(g_dl, hal::display::fb(), g_scroll, &band);
   g_scroll = info.scroll;
+  paint_chrome(hints, status_text);
   g_painted = true;  // the shell shows the framebuffer right after draw(); later() runs on the next tick
 }
 

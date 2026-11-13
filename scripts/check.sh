@@ -58,6 +58,7 @@ portability_self_test() {
 run_firmware() {
   if [ ! -f firmware/platformio.ini ]; then skip "firmware (no firmware/platformio.ini)"; return; fi
   step "pio run x4c" pio run -d firmware -e x4c
+  step "gen_icons check" "$PY" scripts/gen_icons.py --check
   step "size_gate" "$PY" scripts/size_gate.py firmware/.pio/build/x4c/firmware.bin
   step "size_gate self-test" "$PY" scripts/size_gate.py --self-test
   step "pio test native" pio test -d firmware -e native

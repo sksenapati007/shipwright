@@ -2,7 +2,7 @@
 -- @icon   blackjack
 -- @api    1
 -- @version 1.0.0
--- One player against the dealer. Up/down set the bet and pick Hit or Stand, OK confirms. The dealer stands on 17.
+-- One player against the dealer. Left and right set the bet and pick Hit or Stand, OK confirms. The dealer stands on 17.
 -- Blackjack pays 3 to 2. Chips and the hand in progress are saved.
 
 local START_CHIPS, STEP = 100, 10
@@ -103,7 +103,11 @@ function ship.press(key)
       deal()
     end
   elseif mode == "play" then
-    if key == "up" or key == "down" or key == "left" or key == "right" then
+    if key == "left" then
+      sel = 1
+    elseif key == "right" then
+      sel = 2
+    elseif key == "up" or key == "down" then
       sel = 3 - sel
     elseif key == "ok" then
       if sel == 1 then
@@ -125,32 +129,33 @@ function ship.press(key)
 end
 
 function ship.render(ui)
-  ui.heading("Blackjack")
-  ui.note("Chips " .. chips .. "   Bet " .. bet)
+  ui.align("center")
+  ui.heading("BLACKJACK")
+  ui.status("CHIPS " .. chips .. "   BET " .. bet)
   ui.divider()
   if mode == "bet" then
-    ui.para("Set your bet with up and down, then press OK to deal.")
+    ui.space(60)
+    ui.para("Set your bet, then deal.")
     if msg ~= "" then ui.note(msg) end
-    ui.footer("Up/down bet   OK deal")
+    ui.hints{ "menu", "deal", "less", "more" }
     return
   end
-  ui.align("center")
   if mode == "play" then
-    ui.hand{ cards = { dealer[1], "??" }, label = "Dealer" }
+    ui.hand{ cards = { dealer[1], "??" }, label = "DEALER" }
   else
-    ui.hand{ cards = dealer, label = "Dealer " .. value(dealer) }
+    ui.hand{ cards = dealer, label = "DEALER " .. value(dealer) }
   end
   ui.space(16)
-  ui.hand{ cards = player, label = "You " .. value(player) }
+  ui.hand{ cards = player, label = "YOU " .. value(player) }
   ui.space(16)
-  ui.align("left")
   if mode == "play" then
+    ui.align("left")
     ui.item("Hit", { selected = sel == 1 })
     ui.item("Stand", { selected = sel == 2 })
-    ui.footer("Up/down choose   OK confirm")
+    ui.hints{ "menu", "confirm", "hit", "stand" }
   else
     ui.para(msg)
-    ui.footer("OK next hand   Back leave")
+    ui.hints{ "menu", "next hand" }
   end
 end
 

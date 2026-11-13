@@ -1,7 +1,8 @@
 // Library (plan 2.9, Phase 3C): lists the EPUB and TXT files under /books (any depth), recent reads first (from
 // /data/books/<id8>/state.json), then the rest A-Z. The scan only lists directories and reads the small state files;
-// no book is opened and no metadata parsed (500 books stay cheap). One window of rows is built into a ui::DisplayList
-// and drawn with ui::render, the single rendering path for C++ screens (plan 2.4). Portable: hal/* only.
+// no book is opened and no metadata parsed (500 books stay cheap). Drawn on the Shipwright chrome (Phase 4.5): top bar
+// "Library", two-line rows (bold title; author or file type and progress) with the book icon, a status line and the
+// key-hint bar. Portable: hal/* only.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,8 +12,10 @@
 #include <algorithm>
 #include <string>
 
+#include "apps/reader.h"
 #include "apps/shell.h"
 #include "budget.h"
+#include "gfx/icons.h"
 #include "gfx/target.h"
 #include "hal/clock.h"
 #include "hal/display.h"
@@ -20,9 +23,7 @@
 #include "hal/power.h"
 #include "sys/fsutil.h"
 #include "sys/watchdog.h"
-#include "ui/dl.h"
-#include "ui/dl_render.h"
-#include "ui/widgets.h"
+#include "ui/chrome.h"
 
 namespace apps {
 namespace shell {
@@ -41,6 +42,10 @@ extern const ui::Screen library_screen;
 namespace {
 
 constexpr int MAX_DEPTH = 8;
+constexpr uint32_t NO_AUTHOR = UINT32_MAX;
+constexpr int ROW_H = 66;      // two-line row: bold title over a small second line
+constexpr int ICON_X = ui::chrome::MARGIN;
+constexpr int TEXT_X = ICON_X + gfx::ICON_PX + 12;
 
 // Everything the scan keeps lives in one PSRAM arena (plan 1.6; internal SRAM is never used for per-book data):
 // [Rec array of LIBRARY_MAX_BOOKS][string pool]. Strings grow from the front of the pool (paths, titles); the
@@ -48,6 +53,7 @@ constexpr int MAX_DEPTH = 8;
 struct Rec {
   uint32_t path;  // pool offset of the NUL-terminated path
   uint32_t title;  // pool offset of the title (state.json title, else the file name without extension)
+  uint32_t author; // pool offset of the author (state.json "author"), NO_AUTHOR when unknown
   uint32_t updated;
   uint32_t size;
   int32_t pct;
@@ -60,8 +66,7 @@ char* g_pool = nullptr;
 size_t g_front = 0, g_back = 0, g_pool_size = 0;
 int g_sel = 0, g_top = 0;
 bool (*g_open)(const char*) = nullptr;
-ui::DisplayList g_dl;
-bool g_ready = false;  // g_dl holds its arena
+bool g_ready = false;  // the screen is live (enter() ran)
 char g_msg[32] = "";   // one-line notice in the footer until the next key ("Path too long")
 
 // A scan this big shows a Working frame (plan 2.4): by book count, or by time on a slow card.
@@ -76,11 +81,17 @@ void draw_working() {
   uint8_t* fb = hal::display::fb();
   char line[32];
   snprintf(line, sizeof line, "%u books so far", (unsigned)g_n);
-  g_dl.clear();
-  g_dl.status("Library");
-  g_dl.heading("Scanning...");
-  g_dl.note(line);
-  ui::render(g_dl, fb, 0);
+  ui::chrome::Painter pt(fb);
+  pt.target().clear();
+  ui::chrome::TopBar tb;
+  tb.title = "Library";
+  book_reader::fill_top_bar(&tb);
+  pt.top_bar(tb);
+  const ui::chrome::Rect r = ui::chrome::Painter::content_rect();
+  pt.text(ui::chrome::MARGIN, r.y + 24, "Scanning...", ui::chrome::Font::LargeBold);
+  pt.text(ui::chrome::MARGIN, r.y + 24 + pt.line_h(ui::chrome::Font::LargeBold) + 8, line);
+  const char* none[ui::chrome::HINT_SLOTS] = {"", "", "", ""};
+  pt.hint_bar(none);
   policy().on_key();
   policy().show(hal::display::Mode::Fast);
 }
@@ -167,6 +178,7 @@ bool scan_cb(void* ctx, const hal::fs::Ent& e) {
     g_front += stem_n + 1;
     r.size = e.size;
     r.pct = -1;
+    r.author = NO_AUTHOR;
     g_books[g_n++] = r;
   }
   return true;
@@ -222,6 +234,10 @@ void read_state(Rec& b) {
   if (json_str(j.c_str(), "title", t) && !t.empty()) {
     const uint32_t off = pool_front(t.c_str());
     if (off != UINT32_MAX) b.title = off;  // pool full: keep the file-name title
+  }
+  if (json_str(j.c_str(), "author", t) && !t.empty()) {
+    const uint32_t off = pool_front(t.c_str());
+    if (off != UINT32_MAX) b.author = off;
   }
 }
 
@@ -290,10 +306,7 @@ void rescan() {
 }
 
 int rows_per_page() {
-  gfx::Target t(hal::display::fb());
-  const int item_h = t.line_h(gfx::Font::Body) + 16 + 2;  // matches ui/dl_render item height
-  const int view_h = gfx::H - ui::widgets::STATUS_H - 8 - ui::widgets::FOOTER_H;
-  const int n = view_h / item_h;
+  const int n = ui::chrome::Painter::content_rect(true).h / ROW_H;
   return n < 1 ? 1 : n;
 }
 
@@ -315,8 +328,7 @@ void free_arena() {
 
 void enter() {
   g_msg[0] = 0;
-  g_ready = g_dl.alloc();  // without an arena draw() shows nothing; the shell stays usable
-  if (!g_ready) return;
+  g_ready = true;
   const size_t recs = budget::LIBRARY_MAX_BOOKS * sizeof(Rec);
   g_arena = (uint8_t*)hal::power::psram_alloc(budget::LIBRARY_ARENA);
   if (!g_arena) {  // no PSRAM: an empty list rather than a crash
@@ -332,7 +344,6 @@ void enter() {
   mark_dirty();
 }
 void leave() {
-  g_dl.release();
   g_ready = false;
   free_arena();
 }
@@ -367,30 +378,67 @@ void key(input::Key k, bool held) {
   mark_dirty();
 }
 
+// "EPUB 1.2 MB" style file description for a row without a known author.
+void file_desc(const Rec& b, char* out, size_t cap) {
+  const char* p = pstr(b.path);
+  const char* kind = has_ext(p, ".epub") ? "EPUB" : "TXT";
+  if (b.size >= 1024 * 1024) snprintf(out, cap, "%s  %u.%u MB", kind, (unsigned)(b.size >> 20), (unsigned)((b.size >> 10) % 1024 * 10 / 1024));
+  else snprintf(out, cap, "%s  %u KB", kind, (unsigned)((b.size + 1023) >> 10));
+}
+
+void draw_row(ui::chrome::Painter& pt, const Rec& b, int y, bool sel) {
+  using ui::chrome::Font;
+  const int right = gfx::W - ui::chrome::MARGIN;
+  if (sel) pt.target().frame(ui::chrome::MARGIN / 2, y + 1, gfx::W - ui::chrome::MARGIN, ROW_H - 2, 2);
+  gfx::draw_icon(pt.target(), ICON_X, y + (ROW_H - gfx::ICON_PX) / 2, "book");
+  const int h1 = pt.line_h(Font::BodyBold), h2 = pt.line_h(Font::Small);
+  const int ty = y + (ROW_H - (h1 + h2 + 2)) / 2;
+  char buf[160];
+  pt.fit(pstr(b.title), Font::BodyBold, right - TEXT_X, buf, sizeof buf);
+  pt.text(TEXT_X, ty, buf, Font::BodyBold);
+  char who[96];
+  if (b.author != NO_AUTHOR) snprintf(who, sizeof who, "%s", pstr(b.author));
+  else file_desc(b, who, sizeof who);
+  char prog[12];
+  if (b.pct >= 0) snprintf(prog, sizeof prog, "%d%%", b.pct);
+  else snprintf(prog, sizeof prog, "new");
+  const int pw = pt.text_width(prog, Font::Small);
+  pt.text(right - pw, ty + h1 + 2, prog, Font::Small);
+  pt.fit(who, Font::Small, right - TEXT_X - pw - 16, buf, sizeof buf);
+  pt.text(TEXT_X, ty + h1 + 2, buf, Font::Small);
+}
+
 void draw() {
   if (!g_ready) return;
+  using ui::chrome::Font;
   uint8_t* fb = hal::display::fb();
-  g_dl.clear();
+  ui::chrome::Painter pt(fb);
+  pt.target().clear();
   const int n = (int)g_n;
-  char st[48];
-  if (n) snprintf(st, sizeof st, "Library  %d/%d", g_sel + 1, n);
-  else snprintf(st, sizeof st, "Library");
-  g_dl.status(st);
+  ui::chrome::TopBar tb;
+  tb.title = "Library";
+  book_reader::fill_top_bar(&tb);
+  pt.top_bar(tb);
+  const ui::chrome::Rect r = ui::chrome::Painter::content_rect(true);
   if (!n) {
-    g_dl.space(24);
-    g_dl.para(hal::fs::mounted() ? "No books yet. Put EPUB or TXT files in /books, or use Transfer."
-                                 : "No SD card. Insert a card to read.");
+    const bool card = hal::fs::mounted();
+    const char* l1 = card ? "No books yet" : "No SD card";
+    const char* l2 = card ? "Put EPUB or TXT files in /books," : "Insert a card to read.";
+    const char* l3 = card ? "or use Transfer from Home." : "";
+    pt.text(ui::chrome::MARGIN, r.y + 24, l1, Font::LargeBold);
+    pt.text(ui::chrome::MARGIN, r.y + 24 + pt.line_h(Font::LargeBold) + 10, l2, Font::Body);
+    pt.text(ui::chrome::MARGIN, r.y + 24 + pt.line_h(Font::LargeBold) + 10 + pt.line_h(Font::Body) + 4, l3, Font::Body);
   } else {
     clamp_window();
     const int rows = rows_per_page();
-    for (int i = g_top; i < n && i < g_top + rows; i++) {
-      char v[8] = "";
-      if (g_books[i].pct >= 0) snprintf(v, sizeof v, "%d%%", g_books[i].pct);
-      g_dl.item(pstr(g_books[i].title), i == g_sel, v[0] ? v : nullptr);
-    }
+    for (int i = g_top; i < n && i < g_top + rows; i++) draw_row(pt, g_books[i], r.y + (i - g_top) * ROW_H, i == g_sel);
   }
-  g_dl.footer(g_msg[0] ? g_msg : "Ok open    Prev/Next move    Back home");
-  ui::render(g_dl, fb);
+  char st[48] = "";
+  if (g_msg[0]) snprintf(st, sizeof st, "%s", g_msg);
+  else if (n) snprintf(st, sizeof st, "%d of %d", g_sel + 1, n);
+  pt.status_line(st);
+  const char* hints[ui::chrome::HINT_SLOTS] = {"home", n ? "open" : "", "prev", "next"};
+  pt.hint_bar(hints);
 }
 
 }  // namespace

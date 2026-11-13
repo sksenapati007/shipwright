@@ -88,6 +88,31 @@ int ui_footer(lua_State* L) {
   ui::DisplayList* d = cur_dl(L);
   return d->footer(luaL_checkstring(L, 1)) ? 0 : ui_fail(L, "footer");
 }
+// ui.hints{ back, ok, left, right }: labels for the four bottom key slots, left to right (Back, Ok, Left, Right).
+// A slot that is nil or false stays blank. Stored as the frame's footer entry, labels joined by TAB; ship_screen
+// splits them again for the chrome hint bar.
+int ui_hints(lua_State* L) {
+  ui::DisplayList* d = cur_dl(L);
+  luaL_checktype(L, 1, LUA_TTABLE);
+  char buf[160];
+  size_t n = 0;
+  int last = 0;  // highest slot with a label
+  for (int i = 1; i <= 4; i++) {
+    lua_rawgeti(L, 1, i);
+    if (lua_isstring(L, -1)) last = i;
+    lua_pop(L, 1);
+  }
+  for (int i = 1; i <= last; i++) {
+    lua_rawgeti(L, 1, i);
+    const char* s = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+    for (const char* p = s; *p && n + 2 < sizeof buf; p++) buf[n++] = (*p == '\t' || *p == '\n') ? ' ' : *p;
+    lua_pop(L, 1);
+    if (i < last && n + 2 < sizeof buf) buf[n++] = '\t';
+  }
+  if (last < 2) buf[n++] = '\t';  // always >=1 TAB (also for no labels): a TAB-less footer would be read as a legacy centred line
+  buf[n] = 0;
+  return d->footer(buf) ? 0 : ui_fail(L, "hints");
+}
 int ui_divider(lua_State* L) {
   ui::DisplayList* d = cur_dl(L);
   return d->divider() ? 0 : ui_fail(L, "divider");
@@ -170,7 +195,7 @@ int ui_hand(lua_State* L) {
 const luaL_Reg ui_funcs[] = {{"heading", ui_heading}, {"para", ui_para},   {"note", ui_note},     {"item", ui_item},
                              {"divider", ui_divider}, {"space", ui_space}, {"picture", ui_picture}, {"qr", ui_qr},
                              {"align", ui_align},     {"grid", ui_grid},   {"hand", ui_hand},     {"status", ui_status},
-                             {"footer", ui_footer},   {nullptr, nullptr}};
+                             {"footer", ui_footer},   {"hints", ui_hints},   {nullptr, nullptr}};
 
 // ---------------------------------------------------------------- files and JSON
 

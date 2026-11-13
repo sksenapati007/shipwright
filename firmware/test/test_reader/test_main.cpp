@@ -430,6 +430,42 @@ void test_size_and_justify_keep_position() {
   TEST_ASSERT_EQUAL(2, sys::settings::get_int("text.size"));
 }
 
+// Settings reader.font / reader.spacing apply at open; the saved {spine, char} position survives a reopen in any style.
+void test_font_and_spacing_settings_apply_and_keep_position() {
+  boot_shell();
+  open_book("epub3_nav.epub");
+  for (int i = 0; i < 4; i++) tap(NEXT);
+  const std::string word = first_word();
+  tap(BACK);
+  TEST_ASSERT_TRUE(sh::stack().top() != &br::reader_screen);
+  for (int style = 1; style < 4; style++) {
+    sys::settings::set_str("reader.font", (style & 1) ? "mono" : "serif");
+    sys::settings::set_str("reader.spacing", (style & 2) ? "roomy" : "normal");
+    open_book("epub3_nav.epub");
+    TEST_ASSERT_EQUAL((int)br::Mode::Page, (int)br::mode());
+    TEST_ASSERT_EQUAL((style & 1) != 0, br::session().mono());
+    TEST_ASSERT_EQUAL((style & 2) != 0, br::session().roomy());
+    TEST_ASSERT_TRUE_MESSAGE(page_text().find(word) != std::string::npos, "same text after a font/spacing change");
+    if (style == 3) {
+      check_golden("reader_page_mono_roomy");
+      TEST_ASSERT_TRUE(state_file().find("\"author\":") != std::string::npos);
+    }
+    tap(BACK);
+  }
+}
+
+void test_fresh_boot_reader_uses_the_face_settings_shows() {
+  boot_shell();
+  char font[16], sp[16];
+  sys::settings::get_str("reader.font", font, sizeof font);  // what the Settings row shows for an unset key
+  sys::settings::get_str("reader.spacing", sp, sizeof sp);
+  TEST_ASSERT_EQUAL_STRING("mono", font);
+  TEST_ASSERT_EQUAL_STRING("roomy", sp);
+  open_book("epub3_nav.epub");
+  TEST_ASSERT_TRUE_MESSAGE(br::session().mono(), "reader face must match the Settings default (Mono)");
+  TEST_ASSERT_TRUE_MESSAGE(br::session().roomy(), "reader spacing must match the Settings default (Roomy)");
+}
+
 void test_relaunch_resumes_at_spine_and_char() {
   boot_shell();
   open_book("epub3_nav.epub");
@@ -676,6 +712,8 @@ int main(int, char**) {
   RUN_TEST(test_bookmarks_add_list_jump_delete);
   RUN_TEST(test_bookmarks_survive_relaunch);
   RUN_TEST(test_size_and_justify_keep_position);
+  RUN_TEST(test_font_and_spacing_settings_apply_and_keep_position);
+  RUN_TEST(test_fresh_boot_reader_uses_the_face_settings_shows);
   RUN_TEST(test_relaunch_resumes_at_spine_and_char);
   RUN_TEST(test_sleep_in_reader_wakes_back_into_the_book_at_the_saved_page);
   RUN_TEST(test_resume_with_a_missing_book_stays_on_home);

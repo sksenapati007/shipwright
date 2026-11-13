@@ -9,6 +9,7 @@ extern "C" {
 #include "lauxlib.h"
 #include "lua.h"
 #include "lualib.h"
+#include "lua/ship_strlib.h"
 }
 
 #include "hal/fs.h"
@@ -104,7 +105,7 @@ int l_setmetatable(lua_State* L) {
 }
 
 int open_libs(lua_State* L) {
-  static const luaL_Reg libs[] = {{LUA_GNAME, luaopen_base},   {LUA_STRLIBNAME, luaopen_string},
+  static const luaL_Reg libs[] = {{LUA_GNAME, luaopen_base},   {LUA_STRLIBNAME, sw_luaopen_string},
                                   {LUA_TABLIBNAME, luaopen_table}, {LUA_MATHLIBNAME, luaopen_math},
                                   {LUA_UTF8LIBNAME, luaopen_utf8}, {nullptr, nullptr}};
   for (const luaL_Reg* l = libs; l->func; l++) {
@@ -275,7 +276,10 @@ bool pcall(Vm& vm, int nargs, int nresults) {
   vm.instr_left = vm.instr_budget;
   vm.budget_exceeded = false;
   lua_sethook(vm.L, budget_hook, LUA_MASKCOUNT, (int)vm.instr_step);
+  const uint64_t steps = (uint64_t)vm.instr_budget * 4;  // matcher steps share the budget (ship_strlib.c)
+  sw_strlib_arm(vm.L, steps > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)(steps ? steps : 1));
   int st = lua_pcall(vm.L, nargs, nresults, 0);
+  sw_strlib_disarm();
   lua_sethook(vm.L, nullptr, 0, 0);
   if (st != LUA_OK) {
     take_error(vm);

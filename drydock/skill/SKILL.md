@@ -5,6 +5,10 @@ description: Write, lint, preview and install ships (single-file Lua apps) for t
 
 # Writing Shipwright ships
 
+This skill works in Claude Code and in Codex (`AGENTS.md` here is the Codex entry point; it points back at this
+file). Install it with `drydock install-skill --claude` or `drydock install-skill --codex` (add `--project DIR` to
+install into one project instead of your home directory, `--force` to overwrite, `--dry-run` to preview).
+
 A ship is one Lua file (131,072 bytes or less) that draws a screen with `ui.*` calls and reacts to five keys. The
 OS owns the e-ink panel; you only describe the frame. Read `reference/ship-api.md` before writing: it lists every
 call, limit and lint rule. Start from an example:
@@ -28,8 +32,9 @@ Finished games to copy patterns from are `dock/ships/snake.lua` (a pulse-driven 
    For timed behaviour use `--keys "ok,wait:2000"`; `--seed 1` makes `math.random` repeatable.
 4. **Iterate** until the lint is clean and the screenshots look right for the first screen, a mid-game screen and
    the error or end screen.
-5. **Install**: copy the file to `/ships` on the SD card, or send it from Harbor (the Shipwright PWA) over
-   Bluetooth. It appears on the Home screen, sorted by name. Art goes in `/ships/art/`.
+5. **Review, then install**: show the user the finished Lua file and let them read it. Only once they approve,
+   copy it to `/ships` on the microSD card, or send it from Harbor (the Shipwright PWA) over Bluetooth. Never
+   copy an unreviewed file to the card. It appears on the Home screen, sorted by name. Art goes in `/ships/art/`.
 
 ## Rules of thumb
 
