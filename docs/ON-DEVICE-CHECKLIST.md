@@ -96,3 +96,30 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] Gauge (0x63) and RTC (0x51) probes pass on the real board (`battery().ok`, `rtc_ok()`); a failing gauge makes the self-test fail and switch banks.
 - [ ] USB-Serial/JTAG still enumerates after hard reset and after deep-sleep wake (`usb_boot_restore_serial_jtag` runs first in `setup()`).
 - [ ] Hold Power 0.6 s to deep-sleep; press Power to wake; the wake press must not register as a key event.
+
+## Phase 2
+
+- [ ] gfx: QR codes scan from the physical panel (module size, quiet zone) and ship art (.sbm) renders upright.
+- [ ] UI kit: 14 px small text, hairline row separators, the dither-dimmed background behind a dialog, and gray hearts and diamonds on cards are legible on the real panel.
+- [ ] UI kit: tile grids up to 32x32 (14 px tiles) are readable; digit cells need a tile of at least 16 px.
+- [ ] UI kit: keyboard key size and dither background are fine, and the 600 ms hold for alternate characters and clear-all on Delete feels right.
+
+## Phase 2 (group 2: shell, 2E)
+
+- [ ] Short Power press: sleep screen, panel sleep, SD unmount, deep sleep. Power wakes the device to Home without a phantom key press.
+- [ ] Idle timeout sleeps after 2/5/10/30 min and never within 30 s of boot. With a USB host and 'Stay awake on USB' on it stays awake, and with it off it sleeps.
+- [ ] Resume: sleep from Settings or Diagnostics and confirm the device returns to that screen on wake.
+- [ ] Boot at under 3% battery shows 'Battery flat' and sleeps again after the self-test confirms (check the real gauge).
+- [ ] Settings > Fast ink > Calibrate: record the four tier timings. Answer No and confirm disp.fast stays 0. Answer Yes and confirm fast refresh after the next wake and a sharp sample.
+- [ ] Time zone manual offset shows correctly in the status line clock.
+- [ ] Home with the card removed shows the 'No SD card' notice and Settings still opens.
+
+## Phase 2 (group 2: USB, 2F)
+
+- [ ] usb_host_present() is true with a PC attached and false on a bare power bank.
+- [ ] Transfer > USB drive > confirm: card mounts on the PC.
+- [ ] Eject on the PC: reader restarts and the serial port reappears.
+- [ ] Back, pulled cable (180 s suspend) and I/O error each restart and return the port to Serial/JTAG.
+- [ ] Failed start (for example no card) shows the error and the card is usable afterwards.
+- [ ] Home > Transfer opens the Transfer menu (needs a card), USB drive shows the confirm screen, and the panel updates Waiting/Connected.
+- [ ] Task watchdog: a deliberate hang in the app task (temporary test build with `for(;;){}` in loop()) restarts the device after about 30 s and the serial port comes back as USB-Serial/JTAG. Calibrate and Diagnostics tier timing must not trip it.

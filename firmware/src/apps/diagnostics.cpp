@@ -15,6 +15,8 @@
 #include "hal/ota.h"
 #include "hal/power.h"
 #include "sys/bootcommit.h"
+#include "sys/settings.h"
+#include "sys/watchdog.h"
 #include "version.h"
 
 namespace apps {
@@ -121,11 +123,11 @@ Flow Diagnostics::boot() {
   // Step 3: display. A first boot of this version gets a Deep refresh, later boots a Clean one.
   // ponytail: always a full begin(false), never the seamless re-begin; seamless needs the deep-sleep wake path
   // from Phase 2, Clean is the closest safe equivalent.
-  hal::fs::mount();
+  if (!hal::fs::mounted()) hal::fs::mount();
   sd_ok_ = hal::fs::mounted();
-  display::Config cfg;  // ponytail: defaults; Phase 2 reads disp.fast / disp.clean_every from settings.json
+  const display::Config cfg = cfg_fn_ ? cfg_fn_() : display::Config();
   fault_ = hal::display::fault_latched();
-  policy_.boot(cfg);
+  pol_->boot(cfg);
   panel_ok_ = hal::display::begin(false) && hal::display::info().probe_ok;
   logf("display: %s ver_id=0x%02x probe=%s%s", ctl_name(hal::display::info().ctl), hal::display::info().ver_id,
        panel_ok_ ? "ok" : "FAIL", fault_ ? " fault-latched" : "");
@@ -133,11 +135,12 @@ Flow Diagnostics::boot() {
   char shown[16] = "";
   const bool first = !(hal::kv::get("sw", "shown_ver", shown, sizeof shown) && !strcmp(shown, version::VERSION));
   if (panel_ok_) {
-    draw();
-    const display::Result r = policy_.show(first ? Mode::Deep : Mode::Clean);
+    if (boot_draw_) boot_draw_();
+    else draw();
+    const display::Result r = pol_->show(first ? Mode::Deep : Mode::Clean);
     first_refresh_ok_ = r == display::Result::Drawn;
     logf("display: first refresh %s (%s), %lu faults", first_refresh_ok_ ? "ok" : "FAIL", first ? "Deep" : "Clean",
-         (unsigned long)policy_.faults());
+         (unsigned long)pol_->faults());
     if (first_refresh_ok_ && first) hal::kv::set("sw", "shown_ver", version::VERSION);
   }
 
@@ -159,8 +162,8 @@ Flow Diagnostics::fail(const sys::selftest::Verdict& v) {
   fail_switching_ = restart;
   if (panel_ok_) {  // 6: show the reason when the panel works
     draw();
-    policy_.on_key();
-    policy_.show(Mode::Clean);
+    pol_->on_key();
+    pol_->show(Mode::Clean);
   }
   logf(restart ? "selftest: other bank selected, restarting" : "selftest: no valid other bank, staying");
   return restart ? Flow::Restart : Flow::Run;
@@ -169,18 +172,49 @@ Flow Diagnostics::fail(const sys::selftest::Verdict& v) {
 void Diagnostics::run_tiers() {
   logf("tiers: timing the four refresh tiers");
   for (int i = 0; i < 4; i++) {
+    sys::watchdog::feed();  // each tier can take up to its 15 s deadline; the task watchdog is 30 s
     draw();
     gfx::Target t(hal::display::fb());
     // A band that flips each frame so even Fast has something to draw.
     if (i % 2 == 0) t.fill(16, 744, 448, 36, gfx::Ink::Black);
     else t.frame(16, 744, 448, 36, 3);
     uint32_t ms = 0;
-    policy_.on_key();
-    policy_.show(kTiers[i], &ms);
+    pol_->on_key();
+    pol_->show(kTiers[i], &ms);
     tier_ms_[i] = ms;
     logf("tiers: %s %lu ms", mode_name(i), (unsigned long)ms);
   }
   tiers_done_ = true;
+}
+
+Flow Diagnostics::selftest_step(uint8_t raw, uint32_t now) {
+  if (st_ != SelfTest::Pending) return Flow::Run;
+  const sys::selftest::Verdict v = sys::selftest::evaluate(probes(watch_.feed(raw, now)));
+  if (!v.pass) return fail(v);
+  if (now - boot_ms_ >= sys::selftest::KEY_STUCK_MS) {
+    verdict_ = v;
+    st_ = SelfTest::Passed;
+    logf("selftest probe keys: ok");
+    logf("selftest result: PASS");
+    sys::bootcommit::confirm();
+  }
+  return Flow::Run;
+}
+
+bool Diagnostics::track(uint8_t raw) {
+  if (raw == shown_mask_) return false;
+  shown_mask_ = raw;
+  return true;
+}
+
+bool Diagnostics::on_event(const input::Event& e) {
+  if (e.key == input::Key::None) return false;
+  last_event_ = e;
+  have_event_ = true;
+  fail_screen_ = false;
+  logf("key: %s%s", key_name(e.key), e.held ? " held" : "");
+  if (e.key == input::Key::Ok && e.held) run_tiers();
+  return true;
 }
 
 Flow Diagnostics::loop_once() {
@@ -188,35 +222,18 @@ Flow Diagnostics::loop_once() {
   const uint8_t raw = hal::input::raw();
   const input::Event e = keys_.poll(raw, now);
   bool dirty = raw != shown_mask_;
-  if (raw) policy_.on_key();
-  if (e.key != input::Key::None) {
-    last_event_ = e;
-    have_event_ = true;
-    dirty = true;
-    fail_screen_ = false;
-    logf("key: %s%s", key_name(e.key), e.held ? " held" : "");
-  }
+  if (raw) pol_->on_key();
+  if (e.key != input::Key::None) dirty |= on_event(e);
 
   if (st_ == SelfTest::Pending) {
-    const sys::selftest::Verdict v = sys::selftest::evaluate(probes(watch_.feed(raw, now)));
-    if (!v.pass) return fail(v);
-    if (now - boot_ms_ >= sys::selftest::KEY_STUCK_MS) {
-      verdict_ = v;
-      st_ = SelfTest::Passed;
-      logf("selftest probe keys: ok");
-      logf("selftest result: PASS");
-      sys::bootcommit::confirm();
-      dirty = true;
-    }
+    const Flow f = selftest_step(raw, now);
+    if (st_ == SelfTest::Failed) return f;
+    if (st_ == SelfTest::Passed) dirty = true;
   }
 
-  if (e.key == input::Key::Ok && e.held) {
-    run_tiers();
-    dirty = true;
-  }
   if (e.key == input::Key::Power && e.held) {
     // 2.6 / S6 sleep sequence: controller sleep, SD shutdown, then MCU deep sleep.
-    policy_.sleep_now();
+    pol_->sleep_now();
     hal::fs::unmount();
     hal::power::deep_sleep();
   }
@@ -224,9 +241,9 @@ Flow Diagnostics::loop_once() {
   if (dirty) {
     shown_mask_ = raw;
     draw();
-    policy_.show(Mode::Fast);
+    pol_->show(Mode::Fast);
   }
-  policy_.tick(board::PANEL_IDLE_SLEEP_MS);
+  pol_->tick(board::PANEL_IDLE_SLEEP_MS);
   return Flow::Run;
 }
 
@@ -329,6 +346,133 @@ void Diagnostics::draw() {
     }
   } else {
     t.text(16, y, "Hold Ok to time each refresh tier", Font::Small);
+  }
+}
+
+// ---------------- fast-ink calibration ----------------
+namespace {
+
+const char* const kYesNo[2] = {"Yes", "No"};
+
+// Test frame: text at both sizes, fine lines and a checker band. `variant` changes the band so consecutive frames differ.
+void draw_cal_pattern(int variant, const char* title) {
+  using gfx::Font;
+  using gfx::Ink;
+  gfx::Target t(hal::display::fb());
+  t.clear();
+  t.text(16, 12, title, Font::Bold);
+  t.hline(16, 46, gfx::W - 32, 2);
+  t.text(16, 60, "The quick brown fox jumps over the lazy dog.", Font::Small);
+  t.text(16, 88, "0123456789  ABCDEFGHIJKLM  nopqrstuvwxyz", Font::Body);
+  for (int i = 0; i < 10; i++) t.hline(16, 140 + i * 6, gfx::W - 32, 1);
+  const int cell = 24;
+  for (int r = 0; r < 4; r++)
+    for (int col = 0; col < (gfx::W - 32) / cell; col++)
+      if (((r + col + variant) & 1) == 0) t.fill(16 + col * cell, 220 + r * cell, cell, cell, Ink::Black);
+}
+
+}  // namespace
+
+void Calibration::begin() {
+  stage_ = Stage::Intro;
+  done_ = false;
+  fast_on_ = false;
+  msg_ = "";
+  for (auto& m : ms_) m = 0;
+}
+
+void Calibration::abort(const char* why) {
+  stage_ = Stage::Aborted;
+  msg_ = why;
+  fast_on_ = false;
+  sys::settings::set_int("disp.fast", 0);
+  sys::settings::save();
+}
+
+void Calibration::run() {
+  if (hal::display::fault_latched()) {  // boot() of a policy would count this fault a second time
+    abort("The last refresh timed out. Fast ink stays off.");
+    return;
+  }
+  display::Config cfg;
+  cfg.fast = true;
+  cfg.clean_every = 30;
+  pol_.boot(cfg);
+  static const Mode tiers[4] = {Mode::Deep, Mode::Clean, Mode::FastSafe, Mode::Fast};
+  for (int i = 0; i < 4; i++) {
+    sys::watchdog::feed();  // each tier can take up to its 15 s deadline; the task watchdog is 30 s
+    draw_cal_pattern(i, mode_name(i));
+    pol_.on_key();
+    uint32_t ms = 0;
+    const display::Result r = pol_.show(tiers[i], &ms);
+    if (r == display::Result::Failed || r == display::Result::Unresponsive) {
+      abort("The panel did not respond. Fast ink stays off.");
+      return;
+    }
+    ms_[i] = ms;
+    // Learned timing only when the tier that ran is the one requested (Fast may degrade to FastSafe).
+    if (r == display::Result::Drawn && ms > 0 && pol_.last_mode() == tiers[i])
+      pol_.set_expected(hal::display::info().ctl, tiers[i], ms);
+  }
+  sys::watchdog::feed();
+  draw_cal_pattern(4, "Fast sample");
+  pol_.on_key();
+  pol_.show(Mode::Fast);
+  dlg_.open("Sharp?", "Is the Fast sample as crisp as the earlier frames?", kYesNo, 2, 1);
+  stage_ = Stage::Ask;
+}
+
+void Calibration::key(input::Key k, bool) {
+  switch (stage_) {
+    case Stage::Intro:
+      if (k == input::Key::Back) done_ = true;
+      else if (k == input::Key::Ok) run();
+      break;
+    case Stage::Ask: {
+      const ui::Dialog::Result r = dlg_.key(k);
+      if (r.kind == ui::Dialog::Kind::None) break;
+      const bool yes = r.kind == ui::Dialog::Kind::Chosen && r.index == 0;
+      fast_on_ = yes;
+      sys::settings::set_int("disp.fast", yes ? 1 : 0);
+      sys::settings::save();
+      msg_ = yes ? "Fast ink is on. It applies after the next wake." : "Fast ink stays off.";
+      stage_ = Stage::Result;
+      break;
+    }
+    default:
+      if (k == input::Key::Ok || k == input::Key::Back) done_ = true;
+      break;
+  }
+}
+
+void Calibration::draw(ui::Canvas& c) {
+  using gfx::Font;
+  gfx::Target t(c.fb());
+  if (stage_ == Stage::Ask) {
+    draw_cal_pattern(4, "Fast sample");
+    dlg_.draw(c);
+    return;
+  }
+  t.clear();
+  t.text(16, 12, "Calibrate fast ink", Font::Bold);
+  t.hline(16, 46, gfx::W - 32, 2);
+  int y = 64;
+  if (stage_ == Stage::Intro) {
+    t.text(16, y, "This times each refresh tier, then shows a", Font::Small);
+    t.text(16, y + 24, "sample drawn with fast updates.", Font::Small);
+    t.text(16, y + 64, "Answer Sharp? Yes only if the sample is as", Font::Small);
+    t.text(16, y + 88, "crisp as the earlier frames. No keeps the", Font::Small);
+    t.text(16, y + 112, "safe default.", Font::Small);
+    t.text(16, y + 160, "Ok starts (about 20 seconds). Back cancels.", Font::Small);
+  } else {
+    t.text(16, y, msg_, Font::Body);
+    char buf[48];
+    for (int i = 0; i < 4; i++) {
+      snprintf(buf, sizeof buf, "%lu ms", (unsigned long)ms_[i]);
+      t.text(16, y + 56 + i * 28, mode_name(i), Font::Small);
+      t.text(128, y + 56 + i * 28, buf, Font::Small);
+    }
+    t.text(16, y + 200, "Ok or Back to leave.", Font::Small);
   }
 }
 

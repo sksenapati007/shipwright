@@ -8,6 +8,7 @@
 #include "display/policy.h"
 #include "input/keys.h"
 #include "sys/selftest.h"
+#include "ui/widgets.h"
 
 namespace apps {
 
@@ -23,6 +24,23 @@ class Diagnostics {
   using LogFn = void (*)(const char* line);  // one call per log line, no trailing newline
   void set_log(LogFn f) { log_ = f; }
 
+  // ---- embedded mode (Phase 2 shell, apps/shell.*): the shell owns the loop, the keys and the display policy ----
+  // The shared policy replaces the private one. boot() draws the first frame with `fn` instead of the diagnostics page
+  // and reads the display config from `cfg` right after the card is mounted (the shell loads settings there).
+  void embed(display::Policy* shared, void (*boot_draw)(), display::Config (*cfg)()) {
+    pol_ = shared;
+    boot_draw_ = boot_draw;
+    cfg_fn_ = cfg;
+  }
+  bool selftest_pending() const { return st_ == SelfTest::Pending; }
+  // The deferred self-test checks (key-stuck window, confirm). Restart = the other bank was selected.
+  Flow selftest_step(uint8_t raw, uint32_t now);
+  // True when the raw key mask changed (the key tester lights keys): the caller redraws.
+  bool track(uint8_t raw);
+  // One debounced key event. Returns true when the page needs a redraw. Hold Ok times the refresh tiers.
+  bool on_event(const input::Event& e);
+  bool failed_screen() const { return fail_screen_; }
+
   // Boot flow steps 2-6. Step 1 (power rails, USB PHY restore, Serial) is device-only and lives in main.cpp.
   Flow boot();
   // One pass of the main loop: poll keys, run the deferred self-test checks, redraw when something changed.
@@ -34,7 +52,7 @@ class Diagnostics {
   uint32_t tier_busy_ms(int i) const { return tier_ms_[i & 3]; }
   // Draws the current screen into hal::display::fb() without refreshing (tests, simulator screenshots).
   void draw();
-  display::Policy& policy() { return policy_; }
+  display::Policy& policy() { return *pol_; }
 
  private:
   void logf(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -44,7 +62,10 @@ class Diagnostics {
   void run_tiers();
 
   LogFn log_ = nullptr;
-  display::Policy policy_;
+  display::Policy own_policy_;
+  display::Policy* pol_ = &own_policy_;
+  void (*boot_draw_)() = nullptr;
+  display::Config (*cfg_fn_)() = nullptr;
   input::Keys keys_;
   sys::selftest::KeyWatch watch_;
   sys::selftest::Verdict verdict_{false, sys::selftest::Reason::None, "pending"};
@@ -59,6 +80,34 @@ class Diagnostics {
   bool fail_screen_ = false;
   bool fail_switching_ = false;  // the other bank was selected; a restart follows
   bool sd_ok_ = false;
+};
+
+// Settings > Display > "Calibrate fast ink" (plan 2.5). Times the four refresh tiers, stores them as the expected busy
+// times, then shows a sharpness sample and asks "Sharp?". Yes sets disp.fast=1, No (or Back) leaves disp.fast=0.
+// It runs on its own display policy so the shell's tier mapping is untouched; the new disp.* values apply at the next
+// boot. SSD1677: only the stock OTP tiers are timed (no LUT blob in this task). UC8179/UC8279: same.
+class Calibration {
+ public:
+  enum class Stage : uint8_t { Intro, Ask, Result, Aborted };
+  void begin();
+  Stage stage() const { return stage_; }
+  // Intro: Ok runs the measurement (blocking), Back leaves. Ask: the Yes/No dialog. Result/Aborted: any key leaves.
+  void key(input::Key k, bool held);
+  void draw(ui::Canvas& c);
+  bool done() const { return done_; }
+  bool fast_enabled() const { return fast_on_; }
+  const char* message() const { return msg_; }
+  uint32_t busy_ms(int tier) const { return ms_[tier & 3]; }
+
+ private:
+  void run();
+  void abort(const char* why);
+  Stage stage_ = Stage::Intro;
+  bool done_ = false, fast_on_ = false;
+  const char* msg_ = "";
+  uint32_t ms_[4] = {0, 0, 0, 0};
+  ui::Dialog dlg_;
+  display::Policy pol_;
 };
 
 }  // namespace apps

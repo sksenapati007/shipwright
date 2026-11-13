@@ -1,0 +1,240 @@
+#include "apps/shell.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <new>
+
+#include "apps/settings.h"
+#include "board.h"
+#include "gfx/target.h"
+#include "hal/clock.h"
+#include "hal/display.h"
+#include "hal/fs.h"
+#include "hal/input.h"
+#include "hal/power.h"
+#include "sys/settings.h"
+#include "sys/sleep.h"
+#include "sys/timeutil.h"
+#include "version.h"
+
+namespace apps {
+namespace shell {
+namespace {
+
+ui::ScreenStack g_stack;
+display::Policy g_policy;
+alignas(Diagnostics) unsigned char g_diag_mem[sizeof(Diagnostics)];
+Diagnostics* g_diag = nullptr;
+Calibration g_cal;
+input::Keys g_keys;
+uint32_t g_boot_ms = 0, g_last_activity = 0;
+const ui::Screen* g_last_top = nullptr;
+bool g_flat = false, g_flat_drawn = false, g_sleep_req = false;
+Diagnostics::LogFn g_log = nullptr;
+
+Diagnostics& dg() {
+  if (!g_diag) g_diag = new (g_diag_mem) Diagnostics();
+  return *g_diag;
+}
+
+void draw_sleep_screen(bool flat) {
+  using gfx::Font;
+  gfx::Target t(hal::display::fb());
+  t.clear();
+  auto centred = [&](int y, const char* s, Font f) { t.text((gfx::W - t.text_width(s, f)) / 2, y, s, f); };
+  centred(280, flat ? "Battery flat" : "Shipwright", Font::Bold);
+  t.hline(gfx::W / 2 - 60, 330, 120, 2);
+  if (flat) {
+    centred(360, "Charge the device,", Font::Small);
+    centred(388, "then press Power.", Font::Small);
+  } else {
+    char hhmm[8];
+    const int64_t now = hal::clock::now();
+    timeutil::format_hhmm(timeutil::local_time(load_tz(), now), hal::clock::rtc_ok(), hhmm, sizeof hhmm);
+    centred(356, hhmm, Font::Body);
+    centred(400, "Press Power to wake.", Font::Small);
+  }
+}
+
+void boot_draw() {
+  if (g_flat) {
+    draw_sleep_screen(true);
+    g_flat_drawn = true;
+  } else {
+    g_stack.draw();
+  }
+}
+
+// ---- diagnostics and calibration screens (the pages live in apps/diagnostics.cpp) ----
+void diag_enter() { g_stack.mark_dirty(); }
+void diag_key(input::Key k, bool held) {
+  if (!dg().failed_screen() && k == input::Key::Back && !held) {
+    pop();
+    return;
+  }
+  if (dg().on_event({k, held})) mark_dirty();
+}
+void diag_draw() { dg().draw(); }
+
+void cal_enter() { g_stack.mark_dirty(); }
+void cal_key(input::Key k, bool held) {
+  g_cal.key(k, held);
+  if (g_cal.done()) pop();
+  else mark_dirty();
+}
+void cal_draw() {
+  ui::Canvas c(hal::display::fb());
+  g_cal.draw(c);
+}
+
+}  // namespace
+
+const ui::Screen diagnostics_screen = {diag_enter, diag_key, nullptr, diag_draw, nullptr};
+const ui::Screen calibration_screen = {cal_enter, cal_key, nullptr, cal_draw, nullptr};
+
+uint32_t screen_id(const ui::Screen* s) {
+  if (s == &settings_screen || s == &calibration_screen) return kSettings;
+  if (s == &diagnostics_screen) return kDiagnostics;
+  return kHome;
+}
+
+ui::ScreenStack& stack() { return g_stack; }
+Diagnostics& diag() { return dg(); }
+Calibration& calibration() { return g_cal; }
+display::Policy& policy() { return g_policy; }
+void push(const ui::Screen* s) {
+  if (g_stack.push(s)) g_stack.mark_dirty();
+}
+void pop() {
+  if (g_stack.pop()) g_stack.mark_dirty();
+}
+void mark_dirty() { g_stack.mark_dirty(); }
+bool has_card() { return hal::fs::mounted(); }
+void set_log(Diagnostics::LogFn f) {
+  g_log = f;
+  dg().set_log(f);
+}
+
+void reset() {
+  g_stack = ui::ScreenStack();
+  g_policy = display::Policy();
+  if (g_diag) g_diag->~Diagnostics();
+  g_diag = nullptr;
+  g_cal = Calibration();
+  g_keys = input::Keys();
+  g_boot_ms = g_last_activity = 0;
+  g_last_top = nullptr;
+  g_flat = g_flat_drawn = g_sleep_req = false;
+  home_reset();
+  settings_reset();
+  if (g_log) dg().set_log(g_log);
+}
+
+void status_text(char* out, size_t cap) {
+  char hhmm[8];
+  timeutil::format_hhmm(timeutil::local_time(load_tz(), hal::clock::now()), hal::clock::rtc_ok(), hhmm, sizeof hhmm);
+  const hal::power::Batt b = hal::power::battery();
+  char batt[8];
+  if (b.ok) snprintf(batt, sizeof batt, "%u%%", b.pct);
+  else snprintf(batt, sizeof batt, "?");
+  snprintf(out, cap, "Shipwright   %s   %s", hhmm, batt);
+}
+
+display::Config display_config() {
+  display::Config c;
+  c.fast = sys::settings::get_bool("disp.fast");
+  c.clean_every = sys::settings::get_int("disp.clean_every");
+  return c;
+}
+
+uint32_t idle_timeout_min() {
+  const int32_t s = sys::settings::get_int("sleep.idle_s");
+  return s <= 0 ? 0 : (uint32_t)((s + 59) / 60);
+}
+
+[[noreturn]] void sleep_now(bool battery_flat) {
+  sleepmgr::resume_save(screen_id(g_stack.top()), 0);
+  if (!(battery_flat && g_flat_drawn)) {
+    draw_sleep_screen(battery_flat);
+    g_policy.on_key();
+    g_policy.show(hal::display::Mode::Clean);
+  }
+  sleepmgr::sleep_now();
+}
+
+static display::Config load_config() {
+  sys::settings::load();  // after the card is mounted; no card: defaults
+  return display_config();
+}
+
+Flow boot() {
+  g_boot_ms = hal::clock::millis();
+  g_last_activity = g_boot_ms;
+  g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);
+  g_flat = sleepmgr::battery_flat(hal::power::battery());
+  g_stack.push(&home_screen);
+  uint32_t id = 0;
+  int32_t arg = 0;
+  if (sleepmgr::resume_load(&id, &arg)) {
+    sleepmgr::resume_clear();
+    if (id == kSettings) push(&settings_screen);
+    else if (id == kDiagnostics) push(&diagnostics_screen);
+  }
+  dg().embed(&g_policy, boot_draw, load_config);
+  if (dg().boot() == Flow::Restart) return Flow::Restart;
+  if (dg().self_test() == SelfTest::Failed) push(&diagnostics_screen);  // "no other bank": stay on the reason
+  g_last_top = g_stack.top();
+  return Flow::Run;
+}
+
+Flow loop_once() {
+  const uint32_t now = hal::clock::millis();
+  const uint8_t raw = hal::input::raw();
+  const input::Event e = g_keys.poll(raw, now);
+  if (raw) {
+    g_policy.on_key();
+    g_last_activity = now;
+  }
+
+  if (dg().selftest_pending() && dg().selftest_step(raw, now) == Flow::Restart) return Flow::Restart;
+  // Battery flat at wake: sleep again, but only after the self-test confirmed this image (3 unconfirmed boots would
+  // otherwise roll the bank back on a flat battery).
+  if (g_flat && dg().self_test() == SelfTest::Passed) sleep_now(true);
+  if (g_flat) {  // the flat screen stays on the panel until sleep: never draw the stack over it
+    g_policy.tick(board::PANEL_IDLE_SLEEP_MS);
+    return Flow::Run;
+  }
+
+  if (g_stack.top() == &diagnostics_screen && dg().track(raw)) mark_dirty();
+
+  if (e.key != input::Key::None) {
+    g_last_activity = now;
+    if (e.key == input::Key::Power) g_sleep_req = true;  // 2.6: short press (and hold) sleeps; never reaches a screen
+    else g_stack.key(e.key, e.held);
+  }
+  // S5: an unconfirmed boot must not sleep (each wake counts as a boot try); sleep once the self-test has finished.
+  if (usb_drive_active()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
+  if (g_sleep_req && dg().self_test() != SelfTest::Pending) sleep_now();
+  g_stack.tick();
+
+  sleepmgr::IdleIn in;
+  in.now_ms = now;
+  in.boot_ms = g_boot_ms;
+  in.last_activity_ms = g_last_activity;
+  in.timeout_min = idle_timeout_min();
+  in.usb_host = hal::power::usb_host();
+  in.stay_awake_usb = sys::settings::get_int("sleep.usb_awake", 1) != 0;
+  if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active()) sleep_now();
+
+  if (g_stack.dirty()) {
+    const bool changed = g_stack.top() != g_last_top;
+    g_last_top = g_stack.top();
+    g_stack.draw();
+    g_policy.show(changed ? hal::display::Mode::Clean : hal::display::Mode::Fast);
+  }
+  g_policy.tick(board::PANEL_IDLE_SLEEP_MS);
+  return Flow::Run;
+}
+
+}  // namespace shell
+}  // namespace apps

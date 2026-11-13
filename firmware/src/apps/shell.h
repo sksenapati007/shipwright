@@ -1,0 +1,58 @@
+// The Phase 2 shell (plan 2.4 "Loop", 2.6): boots through the bring-up flow, owns the screen stack, the debounced
+// keys, the display policy, the idle timeout and the sleep sequence. main.cpp and the host tests both drive it through
+// boot() / loop_once(), so the device and `drydock os` run the same code. Portable: only hal/* and portable modules.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#include "apps/diagnostics.h"
+#include "display/policy.h"
+#include "ui/screen.h"
+
+namespace apps {
+namespace shell {
+
+enum ScreenId : uint32_t { kHome = 0, kSettings = 1, kDiagnostics = 2, kCalibration = 3 };
+
+// Boot flow 2.8 steps 2-6, then Home (or the screen a deep-sleep resume asks for). Restart = the other bank was
+// selected, the caller restarts the chip.
+Flow boot();
+// One pass: keys, self-test, idle timeout, redraw when something changed.
+Flow loop_once();
+// Forget everything (tests, simulator). The next boot() starts clean.
+void reset();
+void set_log(Diagnostics::LogFn f);
+
+// ---- services for the screens ----
+ui::ScreenStack& stack();
+Diagnostics& diag();
+Calibration& calibration();
+display::Policy& policy();
+void push(const ui::Screen* s);
+void pop();
+void mark_dirty();
+bool has_card();
+// "Shipwright  12:34  87%": status line text (clock "--:--" when the RTC is not set, "?" when the gauge is silent).
+void status_text(char* out, size_t cap);
+// The screens, defined in home.cpp, settings.cpp and shell.cpp.
+extern const ui::Screen home_screen;
+extern const ui::Screen settings_screen;
+extern const ui::Screen diagnostics_screen;
+extern const ui::Screen calibration_screen;
+extern const ui::Screen transfer_screen;
+extern const ui::Screen usbdrive_screen;
+// True while USB Drive is exporting the card: the shell must not sleep then (the drive exits through its own paths).
+bool usb_drive_active();
+void home_reset();      // selection back to the first row (shell::reset)
+void settings_reset();
+uint32_t screen_id(const ui::Screen* s);
+
+// Settings helpers used by several screens.
+display::Config display_config();   // from settings disp.fast / disp.clean_every
+uint32_t idle_timeout_min();        // from settings sleep.idle_s (0 = never)
+
+// Sleep sequence (2.6): draw the sleep screen in Clean, save the resume state, controller sleep, SD unmount, deep sleep.
+[[noreturn]] void sleep_now(bool battery_flat = false);
+
+}  // namespace shell
+}  // namespace apps

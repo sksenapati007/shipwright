@@ -7,6 +7,7 @@
 #include <FreeInkUIDisplayTarget.h>
 
 #include "board.h"
+#include "budget.h"
 
 namespace gfx {
 
@@ -23,7 +24,8 @@ enum class Ink : uint8_t { Black, White, Gray };
 
 class Target {
  public:
-  explicit Target(uint8_t* native_fb);
+  explicit Target(uint8_t* native_fb) : Target(native_fb, board::UI_ORIENTATION) {}
+  Target(uint8_t* native_fb, board::UiOrientation o);
   void clear();  // all white
   // Text with its top-left at (x, y). Returns the advance width.
   int text(int x, int y, const char* s, Font f = Font::Small, Ink ink = Ink::Black);
@@ -32,13 +34,32 @@ class Target {
   void fill(int x, int y, int w, int h, Ink ink);
   void frame(int x, int y, int w, int h, int thickness = 2);
   void hline(int x, int y, int w, int thickness = 1);
+  // One logical pixel (out of range is ignored).
+  void pixel(int x, int y, Ink ink);
+  // Packed 1-bit rows (MSB first, `stride` bytes per row). Bit set = white (the frame convention); only black bits are
+  // drawn when `transparent`, otherwise white bits are painted white too. ponytail: per-pixel fills, a few ms for
+  // ship art; add a byte-wise native blit if a profile shows it.
+  void blit(int x, int y, int w, int h, const uint8_t* rows, int stride, bool transparent = false);
 
  private:
   freeink::ui::DisplayTarget t_;
 };
 
+// Logical (portrait) pixel to native framebuffer pixel for one mounting orientation. False when outside W x H.
+// Same transform as the SDK DisplayTarget (Portrait = 90 deg CW).
+bool to_native(int x, int y, board::UiOrientation o, int* nx, int* ny);
+
 // Rotates a native frame into the logical (portrait) bitmap, LOGICAL_STRIDE bytes per row, 1 = white.
 // `out` must hold LOGICAL_STRIDE * H bytes. Used for PNG output (simulator, tests).
 void to_logical(const uint8_t* native, uint8_t* out);
+void to_logical(const uint8_t* native, uint8_t* out, board::UiOrientation o);
+
+// ---- QR (gfx/qr.cpp, nayuki qrcodegen) ----
+constexpr int QR_MAX_TEXT = (int)budget::QR_TEXT_MAX;  // bytes (ship API limit, plan 3.1)
+constexpr int QR_QUIET = 4;       // quiet-zone modules each side
+// Draws a QR code for `text` (ECC low) with its top-left at (x, y), scaled to the largest integer module size that
+// fits a `box` x `box` square (quiet zone included, white background painted). Returns the drawn size in pixels
+// (<= box), or 0 when the text is empty or longer than QR_MAX_TEXT, or the code does not fit even at 1 px per module.
+int qr_draw(Target& t, int x, int y, int box, const char* text);
 
 }  // namespace gfx

@@ -329,9 +329,16 @@ def cmd_check(runner, args, out) -> int:
 
 
 def cmd_install(runner, args, out) -> int:
+    r = run_preflight(runner, args.i_confirm_board)
+    try:
+        return _install(runner, args, out, r)
+    finally:
+        reset_if_answered(runner, r, out)
+
+
+def _install(runner, args, out, r) -> int:
     with open(args.image, "rb") as f:
         image = f.read()
-    r = run_preflight(runner, args.i_confirm_board)
     describe(r, out)
     r.require_ok()
     biggest = min(p.size for p in r.table.banks().values())
@@ -355,13 +362,19 @@ def cmd_install(runner, args, out) -> int:
     write_bank(runner, r, target, image, out)
     # step 3
     write_selection(runner, r, target, otadata.STATE_NEW, out)
-    reset_chip(runner, out)
     print("install ok: Shipwright is in app%d, CrossPoint stays in app%d" % (target, other), file=out)
     return 0
 
 
 def cmd_revert(runner, args, out) -> int:
     r = run_preflight(runner, args.i_confirm_board)
+    try:
+        return _revert(runner, args, out, r)
+    finally:
+        reset_if_answered(runner, r, out)
+
+
+def _revert(runner, args, out, r) -> int:
     describe(r, out)
     r.require_ok()
     rec = find_backup(args.backups_dir, r)
@@ -390,14 +403,20 @@ def cmd_revert(runner, args, out) -> int:
         print("app%d is already the live bank" % orig, file=out)
     else:
         write_selection(runner, r, orig, otadata.STATE_VALID, out)
-    reset_chip(runner, out)
     print("revert ok: app%d (backed-up firmware) selected" % orig, file=out)
     return 0
 
 
 def cmd_select(runner, args, out) -> int:
-    bank = 0 if args.bank == "app0" else 1
     r = run_preflight(runner, args.i_confirm_board)
+    try:
+        return _select(runner, args, out, r)
+    finally:
+        reset_if_answered(runner, r, out)
+
+
+def _select(runner, args, out, r) -> int:
+    bank = 0 if args.bank == "app0" else 1
     describe(r, out)
     r.require_ok()
     b = r.banks[bank]
@@ -407,7 +426,6 @@ def cmd_select(runner, args, out) -> int:
         print("app%d is already live; nothing written" % bank, file=out)
         return 0
     write_selection(runner, r, bank, otadata.STATE_NEW if b.shipwright else otadata.STATE_VALID, out)
-    reset_chip(runner, out)
     return 0
 
 

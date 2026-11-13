@@ -9,12 +9,11 @@
 namespace gfx {
 namespace ui = freeink::ui;
 
-static ui::Orientation orientation() {
-  return board::UI_ORIENTATION == board::UiOrientation::Portrait ? ui::Orientation::Portrait
-                                                                 : ui::Orientation::PortraitInverted;
+static ui::Orientation orientation(board::UiOrientation o) {
+  return o == board::UiOrientation::Portrait ? ui::Orientation::Portrait : ui::Orientation::PortraitInverted;
 }
 
-Target::Target(uint8_t* fb) : t_(fb, NATIVE_W, NATIVE_H, NATIVE_STRIDE, orientation()) {
+Target::Target(uint8_t* fb, board::UiOrientation o) : t_(fb, NATIVE_W, NATIVE_H, NATIVE_STRIDE, orientation(o)) {
   t_.setFont(0, ui::kNotoSans20Font);
   t_.setFont(1, ui::kNotoSans14Font);
   t_.setFont(2, ui::kNotoSans20BoldFont);
@@ -58,14 +57,37 @@ void Target::frame(int x, int y, int w, int h, int th) {
 
 void Target::hline(int x, int y, int w, int th) { fill(x, y, w, th, Ink::Black); }
 
-void to_logical(const uint8_t* native, uint8_t* out) {
+void Target::pixel(int x, int y, Ink ink) {
+  if (x < 0 || y < 0 || x >= W || y >= H) return;
+  fill(x, y, 1, 1, ink);
+}
+
+void Target::blit(int x, int y, int w, int h, const uint8_t* rows, int stride, bool transparent) {
+  if (!rows || w <= 0 || h <= 0 || stride < (w + 7) / 8) return;
+  for (int j = 0; j < h; j++)
+    for (int i = 0; i < w; i++) {
+      const bool white = (rows[j * stride + (i >> 3)] >> (7 - (i & 7))) & 1;
+      if (!white) pixel(x + i, y + j, Ink::Black);
+      else if (!transparent) pixel(x + i, y + j, Ink::White);
+    }
+}
+
+bool to_native(int x, int y, board::UiOrientation o, int* nx, int* ny) {
+  if (x < 0 || y < 0 || x >= W || y >= H) return false;
+  const bool portrait = o == board::UiOrientation::Portrait;
+  *nx = portrait ? y : NATIVE_W - 1 - y;
+  *ny = portrait ? NATIVE_H - 1 - x : x;
+  return true;
+}
+
+void to_logical(const uint8_t* native, uint8_t* out) { to_logical(native, out, board::UI_ORIENTATION); }
+
+void to_logical(const uint8_t* native, uint8_t* out, board::UiOrientation o) {
   memset(out, 0xFF, (size_t)LOGICAL_STRIDE * H);
-  const bool portrait = board::UI_ORIENTATION == board::UiOrientation::Portrait;
   for (int y = 0; y < H; y++)
     for (int x = 0; x < W; x++) {
-      // Same transforms as the SDK's DisplayTarget::plot (Portrait = 90 deg CW).
-      const int px = portrait ? y : NATIVE_W - 1 - y;
-      const int py = portrait ? NATIVE_H - 1 - x : x;
+      int px, py;
+      to_native(x, y, o, &px, &py);
       const bool white = (native[py * NATIVE_STRIDE + (px >> 3)] >> (7 - (px & 7))) & 1;
       if (!white) out[y * LOGICAL_STRIDE + (x >> 3)] &= (uint8_t)~(0x80 >> (x & 7));
     }

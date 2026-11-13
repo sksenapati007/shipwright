@@ -10,6 +10,8 @@
 #include <esp_sleep.h>
 #include <esp_system.h>
 
+#include "hal/esp32/usb_boot.h"
+
 #include "hal/power.h"
 
 namespace hal::power {
@@ -26,9 +28,8 @@ Batt battery() {
   return b;
 }
 
-// ponytail: always false, so light sleep is never entered; Phase 2 detects a host without touching GPIO19/20 (S4),
-// e.g. from Serial/CDC state, before enabling light sleep in idle().
-bool usb_host() { return false; }
+// SOF-frame detection lives in usb_esp32.cpp (the only file allowed near the USB peripheral, S4).
+bool usb_host() { return usb_host_present(); }
 
 // ponytail: plain delay, Phase 2 adds light sleep when no USB host and no radio is active.
 void idle(uint32_t ms) { delay(ms); }

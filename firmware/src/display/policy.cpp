@@ -21,6 +21,11 @@ void exp_key(hal::display::Ctl c, Mode m, char* out) { snprintf(out, 16, "e%u_%u
 int clamp_clean(int v) { return v < L::CLEAN_EVERY_MIN ? L::CLEAN_EVERY_MIN : v > L::CLEAN_EVERY_MAX ? L::CLEAN_EVERY_MAX : v; }
 }  // namespace
 
+void Policy::set_config(const Config& cfg) {
+  cfg_ = cfg;
+  cfg_.clean_every = clamp_clean(cfg_.clean_every);
+}
+
 void Policy::boot(const Config& cfg) {
   cfg_ = cfg;
   cfg_.clean_every = clamp_clean(cfg_.clean_every);

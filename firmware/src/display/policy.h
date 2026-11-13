@@ -24,6 +24,8 @@ class Policy {
   // Loads learned timings and the fault counter from NVS ns "sw_disp". Handles hal::display::fault_latched():
   // tuning disabled, faults++, three in a row -> unresponsive. A clean boot resets the counter.
   void boot(const Config& cfg);
+  // Applies new settings (disp.fast, disp.clean_every) at runtime; clamps clean_every, leaves faults and learned timings alone.
+  void set_config(const Config& cfg);
 
   const Config& config() const { return cfg_; }
   // True once the policy itself switched tuning off (busy window or latched fault); the caller persists
