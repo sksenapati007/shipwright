@@ -15,6 +15,7 @@ uint32_t g_psram_used = 0;
 uint32_t g_idle_total = 0;
 int g_restarts = 0;
 std::unordered_map<void*, size_t> g_blocks;
+void (*g_ds_hook)() = nullptr;
 }  // namespace
 
 namespace hal::host {
@@ -30,6 +31,7 @@ void power_reset() {
   g_psram_used = 0;
   g_idle_total = 0;
   g_restarts = 0;
+  g_ds_hook = nullptr;
 }
 void power_set_battery(const power::Batt& b) { g_batt = b; }
 void power_set_usb_host(bool v) { g_usb = v; }
@@ -38,6 +40,7 @@ void power_set_heap(uint32_t f, uint32_t l) {
   g_heap_free = f;
   g_heap_largest = l;
 }
+void power_set_deep_sleep_hook(void (*fn)()) { g_ds_hook = fn; }
 void power_set_psram_total(uint32_t bytes) { g_psram_total = bytes; }
 uint32_t power_idle_total_ms() { return g_idle_total; }
 int power_restart_count() { return g_restarts; }
@@ -51,6 +54,7 @@ void idle(uint32_t ms) {
   hal::host::advance_ms(ms);
 }
 [[noreturn]] void deep_sleep() {
+  if (g_ds_hook) g_ds_hook();
   fprintf(stderr, "[host] deep_sleep\n");
   exit(0);
 }

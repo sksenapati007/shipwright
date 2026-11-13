@@ -9,3 +9,6 @@ platformio.local.ini
 *.bin
 !dist/
 !dist/**
+
+# build outputs for the user (regenerated, not versioned)
+dist/

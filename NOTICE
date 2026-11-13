@@ -11,6 +11,8 @@ This project includes or builds on third-party work:
   Copyright (c) 2025 CrossPoint Reader organization. The full MIT permission
   notice is in licenses/crosspoint-reader-LICENSE. Copied excerpts:
     firmware/src/hal/esp32/nimble_psram.h (now);
+    the USB PHY register-clear lines of handoffUsbOtgToSerialJtag (src/platform/UsbSerialJtagHandoff.cpp),
+    in firmware/src/hal/esp32/usb_esp32.cpp (now);
     the otadata slot selection, handoffUsbOtgToSerialJtag and the deep-sleep
     rail-hold code (added in later phases, in firmware/src/hal/esp32/).
   The Noto font sources come from its EpdFont builtinFonts.

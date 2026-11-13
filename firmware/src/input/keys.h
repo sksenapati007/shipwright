@@ -1,0 +1,44 @@
+// Key debounce and press classification (plan 2.6). Pure logic: the caller feeds the raw pressed mask and a
+// millisecond timestamp, so there is no HAL dependency. Bit values match hal::input::Bit.
+#pragma once
+#include <stdint.h>
+
+namespace input {
+
+enum class Key : uint8_t { None = 0, Back, Ok, Left, Right, Prev, Next, Power };
+
+struct Event {
+  Key key = Key::None;  // None = nothing happened
+  bool held = false;    // true: delivered once when the key crossed HOLD_MS; the later release gives nothing
+};
+
+constexpr uint32_t SAMPLE_MS = 10;  // sampling period
+constexpr int STABLE_SAMPLES = 3;   // equal consecutive samples to accept a change
+constexpr uint32_t HOLD_MS = 600;
+
+class Keys {
+ public:
+  // Power pressed at wake (the press that woke the device) is ignored until it is released.
+  void set_wake_hold(bool v) { wake_hold_ = v; }
+  // Feed the raw mask. Samples at most every SAMPLE_MS; returns at most one event per call.
+  // A short press is delivered on release (held=false); a long press at HOLD_MS (held=true), once, no repeat.
+  // On a chord the first-seen key wins; the others are ignored until everything is released.
+  Event poll(uint8_t raw, uint32_t now_ms);
+
+ private:
+  bool started_ = false;
+  bool wake_hold_ = false;
+  uint32_t last_sample_ = 0;
+  uint8_t stable_ = 0;     // debounced mask
+  uint8_t cand_ = 0;       // candidate mask being confirmed
+  int cand_n_ = 0;
+  uint32_t cand_since_ = 0;  // time of the first sample of the candidate
+  Key active_ = Key::None;   // the key that owns the current press
+  uint32_t active_since_ = 0;
+  bool held_sent_ = false;
+  bool locked_ = false;      // chord leftovers: wait for all-released
+};
+
+Key key_from_bit(uint8_t bit);
+
+}  // namespace input
