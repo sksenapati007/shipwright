@@ -1,7 +1,5 @@
 #include "apps/transfer.h"
 
-#include "ui/widgets.h"
-
 namespace apps {
 
 Transfer::Action Transfer::key(input::Key k, bool) {
@@ -19,19 +17,11 @@ Transfer::Action Transfer::key(input::Key k, bool) {
   return Action::Stay;
 }
 
-void Transfer::draw(gfx::Target& t) const {
-  using gfx::Font;
-  t.clear();
-  ui::widgets::draw_status(t, "Transfer");
-  static const char* const names[COUNT] = {"USB drive", "Wi-Fi transfer (not available yet)"};
-  int y = ui::widgets::STATUS_H + 16;
-  const int rh = t.line_h(Font::Body) + 24;
-  for (int i = 0; i < COUNT; i++) {
-    if (i == sel_) t.fill(0, y, gfx::W, rh, gfx::Ink::Black);
-    t.text(24, y + 12, names[i], Font::Body, i == sel_ ? gfx::Ink::White : (i == 0 ? gfx::Ink::Black : gfx::Ink::Gray));
-    y += rh;
-  }
-  ui::widgets::draw_footer(t, "Prev/Next: move      Ok: open      Back: home");
+void Transfer::build(ui::DisplayList& dl) const {
+  dl.status("Transfer");
+  dl.item("USB drive", sel_ == 0);
+  dl.item("Wi-Fi transfer", sel_ == 1, "soon");  // not available until task 5C
+  dl.footer("Prev/Next move    Ok open    Back home");
 }
 
 }  // namespace apps

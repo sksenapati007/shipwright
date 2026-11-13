@@ -1,0 +1,778 @@
+// test_shipapi (Phase 4, task 4B): the ship.* / ui.* API against the real VM and the host HAL, plus the ship screen.
+// Golden: test/golden/ship_error.png (byte-compared; mismatch writes <name>.actual.png; UPDATE_GOLDEN=1 rewrites).
+#include <climits>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <unity.h>
+#include <vector>
+
+extern "C" {
+#include "lauxlib.h"
+#include "lua.h"
+}
+#include "apps/shell.h"
+#include "budget.h"
+#include "gfx/png_out.h"
+#include "gfx/target.h"
+#include "hal/clock.h"
+#include "hal/display.h"
+#include "hal/host/hooks.h"
+#include "hal/power.h"
+#include "lua/api.h"
+#include "lua/ship_screen.h"
+#include "ui/dl.h"
+
+namespace sh = apps::shell;
+namespace api = lua::api;
+using input::Key;
+
+static std::string g_tmp;
+static std::vector<std::string> g_log;
+static std::vector<size_t> g_log_shows;  // display Show calls recorded when each line arrived
+alignas(8) static uint8_t g_arena[ui::DisplayList::ARENA_BYTES];
+static ui::DisplayList dl;
+
+static void sink(void*, const char* line, size_t n) {
+  g_log.emplace_back(line, n);
+  g_log_shows.push_back(hal::host::display_calls().size());
+}
+
+static void put(const std::string& rel, const std::string& data) {
+  std::string full = g_tmp + rel;
+  for (size_t i = 1; i < full.size(); i++)
+    if (full[i] == '/') mkdir(full.substr(0, i).c_str(), 0755);
+  FILE* f = fopen(full.c_str(), "wb");
+  TEST_ASSERT_NOT_NULL(f);
+  fwrite(data.data(), 1, data.size(), f);
+  fclose(f);
+}
+
+void setUp() {
+  hal::host::reset_all();
+  sh::reset();
+  lua::ship_screen::reset();
+  api::close();
+  api::set_tz(timeutil::Tz());
+  api::set_log_sink(sink, nullptr);
+  g_log.clear();
+  g_log_shows.clear();
+  mkdir(".pio", 0755);
+  char tmpl[] = ".pio/shipapi_XXXXXX";
+  char* d = mkdtemp(tmpl);
+  TEST_ASSERT_NOT_NULL(d);
+  g_tmp = d;
+  hal::host::fs_set_root(g_tmp.c_str());
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  TEST_ASSERT_TRUE(dl.bind(g_arena, sizeof g_arena));
+}
+void tearDown() {
+  lua::ship_screen::reset();
+  api::close();
+  hal::host::fs_set_root(nullptr);
+  std::string cmd = "rm -rf '" + g_tmp + "'";
+  (void)!system(cmd.c_str());
+}
+
+// ---------------- helpers ----------------
+static bool open_ship(const char* src) {
+  put("/ships/t.lua", src);
+  return api::open("/ships/t.lua");
+}
+static bool g_bool(const char* name) {
+  lua_getglobal(api::vm().L, name);
+  const bool v = lua_toboolean(api::vm().L, -1) != 0;
+  lua_pop(api::vm().L, 1);
+  return v;
+}
+static std::string g_str(const char* name) {
+  lua_getglobal(api::vm().L, name);
+  size_t n = 0;
+  const char* s = lua_tolstring(api::vm().L, -1, &n);
+  std::string r = s ? std::string(s, n) : std::string("<nil>");
+  lua_pop(api::vm().L, 1);
+  return r;
+}
+static long g_int(const char* name) {
+  lua_getglobal(api::vm().L, name);
+  const long v = (long)lua_tointeger(api::vm().L, -1);
+  lua_pop(api::vm().L, 1);
+  return v;
+}
+static bool has(const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; }
+
+// ---------------- goldens ----------------
+typedef std::vector<uint8_t> Bytes;
+static bool read_file(const std::string& p, Bytes& out) {
+  FILE* f = fopen(p.c_str(), "rb");
+  if (!f) return false;
+  uint8_t buf[4096];
+  size_t n;
+  out.clear();
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
+  fclose(f);
+  return true;
+}
+static void write_bytes(const std::string& p, const Bytes& b) {
+  FILE* f = fopen(p.c_str(), "wb");
+  if (!f) return;
+  fwrite(b.data(), 1, b.size(), f);
+  fclose(f);
+}
+static void check_golden(const char* name) {
+  static uint8_t logical[gfx::LOGICAL_STRIDE * gfx::H];
+  gfx::to_logical(hal::display::fb(), logical);
+  Bytes now(gfx::png_size_bound(gfx::W, gfx::H, gfx::LOGICAL_STRIDE));
+  const size_t n = gfx::png_encode(logical, gfx::W, gfx::H, gfx::LOGICAL_STRIDE, now.data(), now.size());
+  TEST_ASSERT_TRUE(n > 0);
+  now.resize(n);
+  const std::string path = std::string("test/golden/") + name + ".png";
+  if (getenv("UPDATE_GOLDEN")) {
+    mkdir("test/golden", 0755);
+    write_bytes(path, now);
+    return;
+  }
+  Bytes want;
+  if (!read_file(path, want)) {
+    write_bytes(std::string("test/golden/") + name + ".actual.png", now);
+    TEST_FAIL_MESSAGE("golden missing (run with UPDATE_GOLDEN=1)");
+  }
+  if (want != now) {
+    write_bytes(std::string("test/golden/") + name + ".actual.png", now);
+    TEST_FAIL_MESSAGE("golden mismatch; see <name>.actual.png");
+  }
+}
+
+// ---------------- ui.* ----------------
+void test_ui_calls_append_expected_entries() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui)
+  ui.status("st"); ui.heading("H"); ui.para("P"); ui.note("N")
+  ui.item("A", {selected=true, value="v", icon="i"}); ui.item("B")
+  ui.divider(); ui.space(10); ui.picture("pic"); ui.qr("hello"); ui.align("center")
+  ui.grid{cols=2, rows=2, cells="#o@*", banner="Ban"}
+  ui.hand{cards={"AS","10H","??"}, label="L"}
+  ui.footer("F")
+end)"));
+  TEST_ASSERT_TRUE(api::render(dl));
+  using ui::Op;
+  const Op want[] = {Op::Status, Op::Heading, Op::Para,  Op::Note, Op::Item,   Op::Item, Op::Divider,
+                     Op::Space,  Op::Picture, Op::Qr,    Op::Align, Op::Grid, Op::Hand, Op::Footer};
+  TEST_ASSERT_EQUAL(14, (int)dl.count());
+  for (size_t i = 0; i < 14; i++) TEST_ASSERT_EQUAL_MESSAGE((int)want[i], (int)dl.at(i).op, "op order");
+  TEST_ASSERT_EQUAL_STRING("st", dl.str(dl.at(0).s0));
+  TEST_ASSERT_EQUAL_STRING("H", dl.str(dl.at(1).s0));
+  TEST_ASSERT_EQUAL_STRING("A", dl.str(dl.at(4).s0));
+  TEST_ASSERT_EQUAL(ui::F_SELECTED, dl.at(4).flags);
+  TEST_ASSERT_EQUAL_STRING("v", dl.str(dl.at(4).s1));
+  TEST_ASSERT_EQUAL_STRING("i", dl.str(dl.at(4).s2));
+  TEST_ASSERT_EQUAL(0, dl.at(5).flags);
+  TEST_ASSERT_NULL(dl.str(dl.at(5).s1));
+  TEST_ASSERT_EQUAL(10, dl.at(7).a);
+  TEST_ASSERT_EQUAL_STRING("pic", dl.str(dl.at(8).s0));
+  TEST_ASSERT_EQUAL_STRING("hello", dl.str(dl.at(9).s0));
+  TEST_ASSERT_EQUAL((int)ui::Align::Center, dl.at(10).a);
+  TEST_ASSERT_EQUAL(2, dl.at(11).a);
+  TEST_ASSERT_EQUAL(2, dl.at(11).b);
+  TEST_ASSERT_EQUAL_STRING("#o@*", dl.str(dl.at(11).s0));
+  TEST_ASSERT_EQUAL_STRING("Ban", dl.str(dl.at(11).s1));
+  TEST_ASSERT_EQUAL(3, dl.at(12).a);
+  TEST_ASSERT_EQUAL_STRING("AS 10H ??", dl.str(dl.at(12).s0));
+  TEST_ASSERT_EQUAL_STRING("L", dl.str(dl.at(12).s1));
+  TEST_ASSERT_EQUAL_STRING("F", dl.str(dl.at(13).s0));
+}
+
+void test_entry_257_raises_and_bad_args_raise() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui)
+  local ok, err = pcall(function() for i = 1, 257 do ui.note("x") end end)
+  OK1 = ok; ERR1 = err
+  local ok2, err2 = pcall(ui.space, 201)
+  OK2 = ok2
+  local ok3 = pcall(ui.grid, {cols=2, rows=2, cells="abc"})
+  OK3 = ok3
+  local ok4 = pcall(ui.hand, {cards={"A"}})
+  OK4 = ok4
+end)"));
+  TEST_ASSERT_TRUE(api::render(dl));
+  TEST_ASSERT_EQUAL(256, (int)dl.count());
+  TEST_ASSERT_FALSE(g_bool("OK1"));
+  TEST_ASSERT_TRUE(has(g_str("ERR1"), "display list full"));
+  TEST_ASSERT_FALSE(g_bool("OK2"));
+  TEST_ASSERT_FALSE(g_bool("OK3"));
+  TEST_ASSERT_FALSE(g_bool("OK4"));
+}
+
+void test_string_budget_raises() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui)
+  local s = string.rep("y", 4000)
+  local n = 0
+  local ok, err = pcall(function() for i = 1, 20 do ui.para(s); n = n + 1 end end)
+  OK1 = ok; N1 = n
+end)"));
+  TEST_ASSERT_TRUE(api::render(dl));
+  TEST_ASSERT_FALSE(g_bool("OK1"));
+  TEST_ASSERT_EQUAL(8, (int)g_int("N1"));  // 8 x 4001 bytes fit in 32 KB, the 9th does not
+}
+
+void test_ui_outside_render_raises() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) U = ui end
+function ship.press() U.note("late") end)"));
+  TEST_ASSERT_TRUE(api::render(dl));
+  TEST_ASSERT_FALSE(api::press("ok", false));
+  TEST_ASSERT_TRUE(api::failed());
+  TEST_ASSERT_TRUE(has(api::error(), "only valid inside ship.render"));
+}
+
+void test_missing_render_is_an_error() {
+  TEST_ASSERT_FALSE(open_ship("function ship.press() end"));
+  TEST_ASSERT_TRUE(api::failed());
+  TEST_ASSERT_TRUE(has(api::error(), "ship.render is required"));
+}
+
+static void hostile_ship_index(const char* body) {
+  std::string src = std::string("setmetatable(ship, {__index = function() ") + body +
+                    " end})\nfunction ship.render(ui) ui.heading('ok') end\n";
+  TEST_ASSERT_TRUE(open_ship(src.c_str()));
+  // Optional callbacks are absent: the engine must not run ship.__index for them.
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(api::pulse());
+  TEST_ASSERT_TRUE(api::dock());
+  dl.clear();
+  TEST_ASSERT_TRUE(api::render(dl));
+}
+void test_ship_index_that_raises_is_not_run_by_engine() { hostile_ship_index("error('boom')"); }
+void test_ship_index_that_loops_is_not_run_by_engine() { hostile_ship_index("while true do end"); }
+void test_globals_index_that_raises_with_ship_nil() {
+  // ship is gone and _G.__index raises: open fails as a ship error and the host survives every later call.
+  TEST_ASSERT_FALSE(open_ship("setmetatable(_G, {__index = function() error('boom') end})\n"
+                              "rawset(_G, 'ship', nil)\n"));
+  TEST_ASSERT_TRUE(api::failed());
+  dl.clear();
+  TEST_ASSERT_FALSE(api::render(dl));
+  TEST_ASSERT_FALSE(api::dock());
+}
+
+// ---------------- save / restore ----------------
+void test_save_restore_nested_tables() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  OK1 = ship.save({n=1, f=1.5, f2=2.0, big=9007199254740993, s="a\"b\n\u{e9}\0z", b=true,
+                   list={1, 2, {x="y"}}, nested={a={b={c=1}}}, empty={}})
+  T = ship.restore()
+  CHECK = T ~= nil and T.n == 1 and math.type(T.n) == "integer" and T.f == 1.5 and T.f2 == 2.0
+    and math.type(T.f2) == "float" and T.big == 9007199254740993 and T.s == "a\"b\n\u{e9}\0z" and T.b == true
+    and #T.list == 3 and T.list[1] == 1 and T.list[3].x == "y" and T.nested.a.b.c == 1 and next(T.empty) == nil
+end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(g_bool("OK1"));
+  TEST_ASSERT_TRUE_MESSAGE(g_bool("CHECK"), "restored table equals what was saved");
+  // survives a VM restart (same ship id)
+  api::close();
+  TEST_ASSERT_TRUE(api::open("/ships/t.lua"));
+  lua_getglobal(api::vm().L, "ship");
+  lua_getfield(api::vm().L, -1, "restore");
+  TEST_ASSERT_TRUE(lua::vm::pcall(api::vm(), 0, 1));
+  TEST_ASSERT_TRUE(lua_istable(api::vm().L, -1));
+  lua_pop(api::vm().L, 2);
+  struct stat st;
+  TEST_ASSERT_EQUAL(0, stat((g_tmp + "/data/ships/t/state.json").c_str(), &st));
+}
+
+void test_save_over_16k_and_bad_values_return_false() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  OK_FIT, E_FIT = ship.save({s = string.rep("x", 16000)})
+  OK_BIG, E_BIG = ship.save({s = string.rep("x", 16384)})
+  OK_FN, E_FN = ship.save({f = print})
+  local c = {}; c.self = c
+  OK_CYC, E_CYC = ship.save(c)
+  OK_NAN, E_NAN = ship.save({v = 0/0})
+  OK_KEYS, E_KEYS = ship.save({[1] = "a", x = "b"})
+  OK_AFTER = ship.save({kept = true})
+  T = ship.restore()
+end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(g_bool("OK_FIT"));
+  TEST_ASSERT_FALSE(g_bool("OK_BIG"));
+  TEST_ASSERT_TRUE(has(g_str("E_BIG"), "too large"));
+  TEST_ASSERT_FALSE(g_bool("OK_FN"));
+  TEST_ASSERT_FALSE(g_bool("OK_CYC"));
+  TEST_ASSERT_TRUE(has(g_str("E_CYC"), "nested"));
+  TEST_ASSERT_FALSE(g_bool("OK_NAN"));
+  TEST_ASSERT_FALSE(g_bool("OK_KEYS"));
+  TEST_ASSERT_TRUE_MESSAGE(g_bool("OK_AFTER"), "a failed save leaves the ship working");
+  lua_getglobal(api::vm().L, "T");
+  lua_getfield(api::vm().L, -1, "kept");
+  TEST_ASSERT_TRUE(lua_toboolean(api::vm().L, -1));
+  lua_pop(api::vm().L, 2);
+}
+
+void test_save_of_a_huge_string_is_refused_before_it_is_built() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  OK1, E1 = ship.save({string.rep("x", 500000)})
+  OK2, E2 = ship.save({[string.rep("k", 500000)] = 1})
+  OK3 = ship.save({kept = true})
+end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_FALSE(g_bool("OK1"));
+  TEST_ASSERT_TRUE(has(g_str("E1"), "too large"));
+  TEST_ASSERT_FALSE(g_bool("OK2"));
+  TEST_ASSERT_TRUE(has(g_str("E2"), "too large"));
+  TEST_ASSERT_TRUE(g_bool("OK3"));
+}
+
+void test_restore_missing_or_corrupt_is_nil() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press() A = ship.restore() == nil end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(g_bool("A"));
+  put("/data/ships/t/state.json", "{\"a\": [1, 2");
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(g_bool("A"));
+  put("/data/ships/t/state.json", "[1,2,3] trailing");
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(g_bool("A"));
+}
+
+void test_save_without_card_returns_false() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press() OK1, E1 = ship.save({a=1}); R = ship.restore() end)"));
+  hal::host::fs_set_root(nullptr);
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_FALSE(g_bool("OK1"));
+  TEST_ASSERT_TRUE(has(g_str("E1"), "no card"));
+  TEST_ASSERT_EQUAL_STRING("<nil>", g_str("R").c_str());
+}
+
+// ---------------- stash ----------------
+void test_stash_basics_and_key_count() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  A = ship.stash("nokey") == nil
+  local all = true
+  for i = 1, 16 do all = all and ship.stash("k" .. i, "v" .. i) end
+  ALL16 = all
+  OK17, E17 = ship.stash("k17", "v")
+  REPL = ship.stash("k3", "new")
+  G3 = ship.stash("k3")
+  G16 = ship.stash("k16")
+  DEL = ship.stash("k3", nil)
+  GONE = ship.stash("k3") == nil
+  OK17B = ship.stash("k17", "v")
+  OKNUM = ship.stash("num", 42)
+  BADKEY = pcall(ship.stash, "../x", "v")
+  BADKEY2 = pcall(ship.stash, "", "v")
+  BADKEY3 = pcall(ship.stash, string.rep("k", 33), "v")
+end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(g_bool("A"));
+  TEST_ASSERT_TRUE(g_bool("ALL16"));
+  TEST_ASSERT_FALSE(g_bool("OK17"));
+  TEST_ASSERT_TRUE(has(g_str("E17"), "too many keys"));
+  TEST_ASSERT_TRUE_MESSAGE(g_bool("REPL"), "replacing an existing key is not a new key");
+  TEST_ASSERT_EQUAL_STRING("new", g_str("G3").c_str());
+  TEST_ASSERT_EQUAL_STRING("v16", g_str("G16").c_str());
+  TEST_ASSERT_TRUE(g_bool("DEL"));
+  TEST_ASSERT_TRUE(g_bool("GONE"));
+  TEST_ASSERT_TRUE_MESSAGE(g_bool("OK17B"), "deleting frees a slot");
+  TEST_ASSERT_FALSE_MESSAGE(g_bool("OKNUM"), "16 keys are full again");
+  TEST_ASSERT_FALSE(g_bool("BADKEY"));
+  TEST_ASSERT_FALSE(g_bool("BADKEY2"));
+  TEST_ASSERT_FALSE(g_bool("BADKEY3"));
+  struct stat st;
+  TEST_ASSERT_NOT_EQUAL(0, stat((g_tmp + "/data/ships/t/stash/k3").c_str(), &st));
+}
+
+void test_stash_value_size_and_quota() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  local v = string.rep("x", 262144)
+  OKMAX = ship.stash("max", v)
+  GOT = #ship.stash("max")
+  OKOVER, EOVER = ship.stash("over", v .. "y")
+  for i = 1, 7 do assert(ship.stash("q" .. i, v)) end   -- 8 x 256 KiB = the 2 MiB quota
+  OKFULL, EFULL = ship.stash("one_more", "x")
+  OKREPL = ship.stash("q1", "tiny")
+  OKNOW = ship.stash("one_more", "x")
+end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(g_bool("OKMAX"));
+  TEST_ASSERT_EQUAL(262144, (int)g_int("GOT"));
+  TEST_ASSERT_FALSE(g_bool("OKOVER"));
+  TEST_ASSERT_TRUE(has(g_str("EOVER"), "too large"));
+  TEST_ASSERT_FALSE(g_bool("OKFULL"));
+  TEST_ASSERT_TRUE(has(g_str("EFULL"), "stash full"));
+  TEST_ASSERT_TRUE_MESSAGE(g_bool("OKREPL"), "shrinking a value stays within quota");
+  TEST_ASSERT_TRUE(g_bool("OKNOW"));
+}
+
+// ---------------- every / pulse ----------------
+void test_every_clamps() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press(k) ship.every(tonumber(k)) end)"));
+  api::press("10", false);
+  TEST_ASSERT_EQUAL(250, (int)api::every_ms());
+  api::press("100000", false);
+  TEST_ASSERT_EQUAL(60000, (int)api::every_ms());
+  api::press("1500", false);
+  TEST_ASSERT_EQUAL(1500, (int)api::every_ms());
+  api::press("0", false);
+  TEST_ASSERT_EQUAL(0, (int)api::every_ms());
+  api::press("-5", false);
+  TEST_ASSERT_EQUAL(0, (int)api::every_ms());
+  api::press("250", false);
+  TEST_ASSERT_EQUAL(250, (int)api::every_ms());
+}
+
+void test_pulse_due_follows_the_interval() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.launch() ship.every(1000) end
+function ship.pulse() PULSES = (PULSES or 0) + 1 end)"));
+  TEST_ASSERT_FALSE(api::pulse_due(hal::clock::millis()));
+  hal::host::advance_ms(999);
+  TEST_ASSERT_FALSE(api::pulse_due(hal::clock::millis()));
+  hal::host::advance_ms(1);
+  TEST_ASSERT_TRUE(api::pulse_due(hal::clock::millis()));
+  TEST_ASSERT_FALSE(api::pulse_due(hal::clock::millis()));
+  TEST_ASSERT_TRUE(api::pulse());
+  TEST_ASSERT_EQUAL(1, (int)g_int("PULSES"));
+}
+
+// ---------------- later / fetch ----------------
+static void load_fixtures() {
+  put("/fx/a.json", "{\"hello\":\"world\"}");
+  put("/fx/fx.json", "{\"https://example.test/a\":{\"status\":200,\"file\":\"a.json\"},"
+                     "\"https://example.test/nf\":{\"status\":404,\"file\":\"a.json\"}}");
+  TEST_ASSERT_TRUE(hal::host::net_load_fixtures((g_tmp + "/fx/fx.json").c_str()));
+}
+
+void test_later_runs_only_when_asked_and_may_fetch() {
+  load_fixtures();
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  ship.later(function()
+    ST, DATA, ERR = ship.fetch("https://example.test/a")
+    ship.later(function() SECOND = true end)
+  end)
+end)"));
+  TEST_ASSERT_FALSE(api::has_later());
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE(api::has_later());
+  TEST_ASSERT_EQUAL_STRING("<nil>", g_str("DATA").c_str());
+  TEST_ASSERT_TRUE(api::run_later());
+  TEST_ASSERT_EQUAL(200, (int)g_int("ST"));
+  TEST_ASSERT_EQUAL_STRING("{\"hello\":\"world\"}", g_str("DATA").c_str());
+  TEST_ASSERT_FALSE_MESSAGE(g_bool("SECOND"), "a later() queued by a later() waits for the next call");
+  TEST_ASSERT_TRUE(api::has_later());
+  TEST_ASSERT_TRUE(api::run_later());
+  TEST_ASSERT_TRUE(g_bool("SECOND"));
+  TEST_ASSERT_FALSE(api::has_later());
+}
+
+void test_fetch_from_launch_raises() {
+  load_fixtures();
+  TEST_ASSERT_FALSE(open_ship(R"(
+function ship.render(ui) end
+function ship.launch() ship.fetch("https://example.test/a") end)"));
+  TEST_ASSERT_TRUE(api::failed());
+  TEST_ASSERT_TRUE(has(api::error(), "ship.later"));
+  TEST_ASSERT_EQUAL(0, (int)hal::host::net_calls().size());
+}
+
+void test_fetch_from_render_raises() {
+  load_fixtures();
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) ship.fetch("https://example.test/a") end)"));
+  TEST_ASSERT_FALSE(api::render(dl));
+  TEST_ASSERT_TRUE(api::failed());
+  TEST_ASSERT_TRUE(has(api::error(), "cannot run inside launch or render"));
+  TEST_ASSERT_EQUAL(0, (int)hal::host::net_calls().size());
+}
+
+void test_fetch_results_and_errors() {
+  load_fixtures();
+  put("/fx/big.json", std::string(budget::FETCH_RESPONSE_MAX + 1, 'z'));
+  put("/fx/mid.json", std::string(1500000, 'm'));
+  put("/fx/fx2.json", "{\"https://example.test/big\":{\"status\":200,\"file\":\"big.json\"},"
+                      "\"https://example.test/mid\":{\"status\":200,\"file\":\"mid.json\"}}");
+  TEST_ASSERT_TRUE(hal::host::net_load_fixtures((g_tmp + "/fx/fx2.json").c_str()));
+  load_fixtures();
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  S1, D1, E1 = ship.fetch("https://example.test/a")
+  S2, D2, E2 = ship.fetch("https://example.test/nf")
+  S3, D3, E3 = ship.fetch("https://nowhere.test/x")
+  S4, D4, E4 = ship.fetch("https://example.test/a", {method = "POST", body = '{"a":1}'})
+  S5, D5, E5 = ship.fetch("https://example.test/a", {account = "github"})
+  S6, D6, E6 = ship.fetch("https://example.test/big")
+  S7, D7, E7 = ship.fetch("https://example.test/mid")
+  P1 = pcall(ship.fetch, "https://example.test/a", {body = string.rep("b", 65537)})
+  P2 = pcall(ship.fetch, "ftp://example.test/a")
+  P3 = pcall(ship.fetch, "https://example.test/a", {rows = "items"})
+  P4 = pcall(ship.fetch, "https://example.test/a", {method = "DELETE"})
+  S8 = ship.fetch("https://example.test/a", {method = "POST", body = "plain"})
+end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_EQUAL(200, (int)g_int("S1"));
+  TEST_ASSERT_EQUAL_STRING("{\"hello\":\"world\"}", g_str("D1").c_str());
+  TEST_ASSERT_EQUAL_STRING("<nil>", g_str("E1").c_str());
+  TEST_ASSERT_EQUAL(404, (int)g_int("S2"));
+  TEST_ASSERT_EQUAL_STRING("<nil>", g_str("E2").c_str());
+  TEST_ASSERT_EQUAL_STRING("<nil>", g_str("S3").c_str());
+  TEST_ASSERT_EQUAL_STRING("offline", g_str("E3").c_str());
+  TEST_ASSERT_EQUAL(200, (int)g_int("S4"));
+  TEST_ASSERT_EQUAL_STRING("not linked", g_str("E5").c_str());
+  TEST_ASSERT_EQUAL_STRING("too large", g_str("E6").c_str());
+  TEST_ASSERT_EQUAL_STRING("low memory", g_str("E7").c_str());  // 1.5 MB does not fit the 1 MiB Lua heap
+  TEST_ASSERT_FALSE(g_bool("P1"));
+  TEST_ASSERT_FALSE(g_bool("P2"));
+  TEST_ASSERT_FALSE(g_bool("P3"));
+  TEST_ASSERT_FALSE(g_bool("P4"));
+  TEST_ASSERT_EQUAL(200, (int)g_int("S8"));
+  TEST_ASSERT_EQUAL_STRING("POST", hal::host::net_calls()[3].method.c_str());
+}
+
+void test_fetch_low_memory_precheck() {
+  load_fixtures();
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press() S1, D1, E1 = ship.fetch("https://example.test/a") end)"));
+  const uint32_t used = 8u * 1024 * 1024 - hal::power::psram_free();
+  hal::host::power_set_psram_total(used + 512 * 1024);  // less than the 1 MiB floor left
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_EQUAL_STRING("low memory", g_str("E1").c_str());
+  TEST_ASSERT_EQUAL(0, (int)hal::host::net_calls().size());
+}
+
+// ---------------- date / now / link / log ----------------
+void test_date_matches_timezone() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  D = ship.date(1700000000)
+  Y, M, DAY, H, MIN, S, W = D.year, D.month, D.day, D.hour, D.min, D.sec, D.wday
+  NOW = ship.now()
+  D2 = ship.date()
+end)"));
+  hal::clock::set(1700000000);
+  timeutil::Tz tz;
+  tz.offset_min = 330;  // UTC+5:30
+  api::set_tz(tz);
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_EQUAL(2023, (int)g_int("Y"));
+  TEST_ASSERT_EQUAL(11, (int)g_int("M"));
+  TEST_ASSERT_EQUAL(15, (int)g_int("DAY"));
+  TEST_ASSERT_EQUAL(3, (int)g_int("H"));
+  TEST_ASSERT_EQUAL(43, (int)g_int("MIN"));
+  TEST_ASSERT_EQUAL(20, (int)g_int("S"));
+  TEST_ASSERT_EQUAL_MESSAGE(4, (int)g_int("W"), "Wednesday, Sunday = 1");
+  TEST_ASSERT_EQUAL(1700000000, (long)g_int("NOW"));
+  lua_getglobal(api::vm().L, "D2");
+  lua_getfield(api::vm().L, -1, "hour");
+  TEST_ASSERT_EQUAL(3, (int)lua_tointeger(api::vm().L, -1));
+  lua_pop(api::vm().L, 2);
+}
+
+void test_link_and_log_and_refresh() {
+  TEST_ASSERT_FALSE(open_ship(R"(
+function ship.render(ui) end
+function ship.launch() ship.link("github") end)"));
+  TEST_ASSERT_TRUE(has(api::error(), "ship.link only works inside press or later"));
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press(k) ship.log("key", k, 1); print("printed"); ship.link("github"); ship.refresh("clean") end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_EQUAL(2, (int)g_log.size());
+  TEST_ASSERT_EQUAL_STRING("key\tok\t1", g_log[0].c_str());
+  TEST_ASSERT_EQUAL_STRING("printed", g_log[1].c_str());
+  char name[24];
+  TEST_ASSERT_TRUE(api::take_link(name, sizeof name));
+  TEST_ASSERT_EQUAL_STRING("github", name);
+  TEST_ASSERT_FALSE(api::take_link(name, sizeof name));
+  TEST_ASSERT_EQUAL((int)api::Refresh::Clean, (int)api::take_refresh());
+  TEST_ASSERT_EQUAL((int)api::Refresh::None, (int)api::take_refresh());
+}
+
+// ---------------- errors ----------------
+void test_error_latches_with_line_and_budget_stops() {
+  TEST_ASSERT_TRUE(open_ship("function ship.render(ui) end\nfunction ship.press(k)\n  error('boom')\nend\n"));
+  TEST_ASSERT_FALSE(api::press("ok", false));
+  TEST_ASSERT_TRUE(api::failed());
+  TEST_ASSERT_EQUAL_STRING("/ships/t.lua:3: boom", api::error());
+  TEST_ASSERT_FALSE_MESSAGE(api::press("ok", false), "a stopped ship is never called again");
+  TEST_ASSERT_FALSE(api::render(dl));
+
+  TEST_ASSERT_TRUE(open_ship("function ship.render(ui) end\nfunction ship.press(k) while true do end end\n"));
+  TEST_ASSERT_FALSE(api::press("ok", false));
+  TEST_ASSERT_TRUE(has(api::error(), "instruction budget exceeded"));
+
+  TEST_ASSERT_FALSE(open_ship("function ship.render(ui) end\nfunction ship.launch() local x = nil + 1 end\n"));
+  TEST_ASSERT_TRUE(has(api::error(), "t.lua:2:"));
+  TEST_ASSERT_FALSE(open_ship("this is not lua"));
+  TEST_ASSERT_TRUE(has(api::error(), "t.lua:1:"));
+  api::close();
+  TEST_ASSERT_EQUAL_UINT32(8u * 1024 * 1024, hal::power::psram_free());  // everything returned to PSRAM
+}
+
+// ---------------- the ship screen ----------------
+static const ui::Screen kRoot = {nullptr, nullptr, nullptr, nullptr, nullptr};
+
+static void frame() {  // what the shell does: draw, then show
+  sh::stack().draw();
+  uint32_t busy = 0;
+  hal::display::show(hal::display::Mode::Fast, &busy);
+}
+static void start_screen(const char* src) {
+  put("/ships/t.lua", src);
+  sh::stack().push(&kRoot);
+  lua::ship_screen::set_ship("/ships/t.lua");
+  sh::push(&lua::ship_screen::screen);
+}
+
+void test_screen_back_calls_dock_then_pops_and_keys_map() {
+  start_screen(R"(
+function ship.render(ui) ui.heading("Hi") end
+function ship.press(k, held) ship.log("press", k, tostring(held)) end
+function ship.dock() ship.log("dock") end)");
+  TEST_ASSERT_EQUAL(2, sh::stack().depth());
+  TEST_ASSERT_TRUE(lua::ship_screen::active());
+  frame();
+  const Key keys[] = {Key::Prev, Key::Next, Key::Left, Key::Right, Key::Ok};
+  for (Key k : keys) sh::stack().key(k, false);
+  sh::stack().key(Key::Ok, true);
+  sh::stack().key(Key::Power, false);  // never delivered
+  const char* want[] = {"press\tup\tfalse", "press\tdown\tfalse", "press\tleft\tfalse", "press\tright\tfalse",
+                        "press\tok\tfalse", "press\tok\ttrue"};
+  TEST_ASSERT_EQUAL(6, (int)g_log.size());
+  for (int i = 0; i < 6; i++) TEST_ASSERT_EQUAL_STRING(want[i], g_log[i].c_str());
+  sh::stack().key(Key::Back, false);
+  TEST_ASSERT_EQUAL(7, (int)g_log.size());
+  TEST_ASSERT_EQUAL_STRING("dock", g_log[6].c_str());
+  TEST_ASSERT_EQUAL_MESSAGE(1, sh::stack().depth(), "Back popped the ship");
+  TEST_ASSERT_FALSE(api::active());
+  TEST_ASSERT_EQUAL_UINT32(8u * 1024 * 1024, hal::power::psram_free());
+}
+
+void test_screen_exit_docks_and_pops() {
+  start_screen(R"(
+function ship.render(ui) ui.heading("Hi") end
+function ship.press(k) ship.exit() end
+function ship.dock() ship.log("dock") end)");
+  frame();
+  sh::stack().key(Key::Ok, false);
+  TEST_ASSERT_EQUAL(1, sh::stack().depth());
+  TEST_ASSERT_EQUAL(1, (int)g_log.size());
+  TEST_ASSERT_EQUAL_STRING("dock", g_log[0].c_str());
+}
+
+void test_screen_later_runs_after_the_frame_is_shown() {
+  start_screen(R"(
+function ship.render(ui) ui.heading("Hi") end
+function ship.press(k) ship.later(function() ship.log("later") end) end)");
+  frame();
+  sh::stack().key(Key::Ok, false);
+  sh::stack().tick();
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)g_log.size(), "not before the new frame is painted");
+  TEST_ASSERT_TRUE(sh::stack().dirty());
+  frame();
+  const size_t shows = hal::host::display_calls().size();
+  sh::stack().tick();
+  TEST_ASSERT_EQUAL(1, (int)g_log.size());
+  TEST_ASSERT_EQUAL_STRING("later", g_log[0].c_str());
+  TEST_ASSERT_EQUAL_MESSAGE((int)shows, (int)g_log_shows[0], "ran after the Show reached the panel");
+  TEST_ASSERT_TRUE_MESSAGE(sh::stack().dirty(), "a later() redraws");
+}
+
+void test_screen_pulse_runs_on_the_interval() {
+  start_screen(R"(
+function ship.render(ui) ui.heading("Hi") end
+function ship.launch() ship.every(500) end
+function ship.pulse() ship.log("pulse") end)");
+  frame();
+  hal::host::advance_ms(499);
+  sh::stack().tick();
+  TEST_ASSERT_EQUAL(0, (int)g_log.size());
+  hal::host::advance_ms(1);
+  sh::stack().tick();
+  TEST_ASSERT_EQUAL(1, (int)g_log.size());
+  TEST_ASSERT_TRUE(sh::stack().dirty());
+}
+
+void test_screen_error_golden_and_leave() {
+  start_screen("function ship.render(ui) ui.heading('Boom') end\nfunction ship.press(k)\n  error('boom')\nend\n");
+  frame();
+  sh::stack().key(Key::Ok, false);
+  TEST_ASSERT_TRUE(api::failed());
+  TEST_ASSERT_TRUE(sh::stack().dirty());
+  frame();
+  check_golden("ship_error");
+  sh::stack().key(Key::Left, false);
+  TEST_ASSERT_EQUAL_MESSAGE(2, sh::stack().depth(), "only Back or Ok leave the error screen");
+  sh::stack().key(Key::Back, false);
+  TEST_ASSERT_EQUAL(1, sh::stack().depth());
+  TEST_ASSERT_FALSE(api::active());
+}
+
+void test_screen_launch_error_shows_error_screen() {
+  start_screen("function ship.render(ui) end\nfunction ship.launch() error('no launch') end\n");
+  TEST_ASSERT_EQUAL(2, sh::stack().depth());
+  TEST_ASSERT_TRUE(api::failed());
+  frame();
+  TEST_ASSERT_TRUE(has(api::error(), "no launch"));
+  sh::stack().key(Key::Ok, false);
+  TEST_ASSERT_EQUAL(1, sh::stack().depth());
+}
+
+int main() {
+  UNITY_BEGIN();
+  RUN_TEST(test_ui_calls_append_expected_entries);
+  RUN_TEST(test_entry_257_raises_and_bad_args_raise);
+  RUN_TEST(test_string_budget_raises);
+  RUN_TEST(test_ui_outside_render_raises);
+  RUN_TEST(test_missing_render_is_an_error);
+  RUN_TEST(test_save_restore_nested_tables);
+  RUN_TEST(test_save_over_16k_and_bad_values_return_false);
+  RUN_TEST(test_save_of_a_huge_string_is_refused_before_it_is_built);
+  RUN_TEST(test_restore_missing_or_corrupt_is_nil);
+  RUN_TEST(test_save_without_card_returns_false);
+  RUN_TEST(test_stash_basics_and_key_count);
+  RUN_TEST(test_stash_value_size_and_quota);
+  RUN_TEST(test_every_clamps);
+  RUN_TEST(test_pulse_due_follows_the_interval);
+  RUN_TEST(test_later_runs_only_when_asked_and_may_fetch);
+  RUN_TEST(test_fetch_from_launch_raises);
+  RUN_TEST(test_fetch_from_render_raises);
+  RUN_TEST(test_fetch_results_and_errors);
+  RUN_TEST(test_fetch_low_memory_precheck);
+  RUN_TEST(test_date_matches_timezone);
+  RUN_TEST(test_link_and_log_and_refresh);
+  RUN_TEST(test_error_latches_with_line_and_budget_stops);
+  RUN_TEST(test_screen_back_calls_dock_then_pops_and_keys_map);
+  RUN_TEST(test_screen_exit_docks_and_pops);
+  RUN_TEST(test_screen_later_runs_after_the_frame_is_shown);
+  RUN_TEST(test_ship_index_that_raises_is_not_run_by_engine);
+  RUN_TEST(test_ship_index_that_loops_is_not_run_by_engine);
+  RUN_TEST(test_globals_index_that_raises_with_ship_nil);
+  RUN_TEST(test_screen_pulse_runs_on_the_interval);
+  RUN_TEST(test_screen_error_golden_and_leave);
+  RUN_TEST(test_screen_launch_error_shows_error_screen);
+  return UNITY_END();
+}

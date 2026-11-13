@@ -3,6 +3,8 @@
 // Back library. Progress and bookmarks live in /data/books/<id8>/state.json as {spine, char}.
 // Portable: only hal/* and portable modules.
 #pragma once
+#include <stdint.h>
+
 #include "reader/session.h"
 #include "ui/screen.h"
 
@@ -15,6 +17,12 @@ extern const ui::Screen reader_screen;
 // its enter(); a book that cannot be opened shows the reason and Back returns to the caller. False when the stack is
 // full or the path is empty.
 bool open(const char* path);
+
+// Sleep resume (plan 2.6): the resume slot holds {kReader, resume_arg()}; after wake the shell passes the arg to
+// resume_open(), which finds the book again and reopens it at its saved page. resume_arg() is the open book's id8 as
+// a number (0 when no book is open); resume_open() reads the book's path back from /data/books/<id8>/state.json.
+int32_t resume_arg();
+bool resume_open(int32_t arg);  // false: no state file, bad path or stack full (the shell then stays on Home)
 
 enum class Mode : uint8_t { Page, Menu, Chapters, Marks, Error };
 

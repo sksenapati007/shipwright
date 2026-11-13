@@ -6,8 +6,8 @@
 #pragma once
 #include <stdint.h>
 
-#include "gfx/target.h"
 #include "input/keys.h"
+#include "ui/dl.h"
 
 namespace apps {
 
@@ -23,7 +23,7 @@ class UsbDrive {
   // Call about every 100 ms while open. In Active, an ejected or errored drive, or a host suspended for
   // SUSPEND_LIMIT_MS, stops and restarts (does not return).
   Result tick();
-  void draw(gfx::Target& t) const;
+  void build(ui::DisplayList& dl) const;  // the whole frame; the shell screen renders it with ui::render
   Phase phase() const { return phase_; }
 
  private:

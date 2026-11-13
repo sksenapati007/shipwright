@@ -11,6 +11,8 @@
 #include "hal/display.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
+#include "ui/dl.h"
+#include "ui/dl_render.h"
 #include "ui/widgets.h"
 #include "version.h"
 
@@ -50,7 +52,10 @@ constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 enum Row { kTz, kIdle, kUsb, kClean, kFast, kDiag, kAbout, kRows };
 
 char g_vals[kRows][32];
-ui::ListView g_list;
+ui::ListView g_list;  // selection only; the rows are drawn from a display list
+ui::DisplayList g_dl;
+bool g_dl_ok = false;
+int g_scroll = 0;
 
 int next_step(const int* steps, int n, int cur) {
   for (int i = 0; i < n; i++)
@@ -110,6 +115,7 @@ void activate(int i) {
 }
 
 void enter() {
+  g_dl_ok = g_dl.alloc();
   g_list.set(kRows, row, nullptr);
   mark_dirty();
 }
@@ -124,20 +130,34 @@ void key(input::Key k, bool held) {
   if (k == input::Key::Ok) activate(g_list.selected());
 }
 
+void leave() {
+  g_dl.release();
+  g_dl_ok = false;
+}
+
 void draw() {
-  ui::Canvas c(hal::display::fb());
-  gfx::Target t(hal::display::fb());
-  t.clear();
-  ui::widgets::draw_status(t, "Settings");
-  g_list.draw(c, 8, ui::widgets::STATUS_H + 12, gfx::W - 16, gfx::H - ui::widgets::FOOTER_H - ui::widgets::STATUS_H - 12);
-  ui::widgets::draw_footer(t, "Ok change    Back home");
+  if (!g_dl_ok) return;  // no PSRAM for the frame: the shell stays usable, Back still works
+  g_dl.clear();
+  g_dl.status("Settings");
+  for (int i = 0; i < kRows; i++) {
+    ui::ListView::Row r;
+    row(nullptr, i, &r);
+    g_dl.item(r.label, i == g_list.selected(), r.value);
+  }
+  g_dl.footer("Ok change    Back home");
+  g_scroll = ui::render(g_dl, hal::display::fb(), g_scroll).scroll;
 }
 
 }  // namespace
 
-void settings_reset() { g_list = ui::ListView(); }
+void settings_reset() {
+  g_list = ui::ListView();
+  g_dl.release();
+  g_dl_ok = false;
+  g_scroll = 0;
+}
 
-const ui::Screen settings_screen = {enter, key, nullptr, draw, nullptr};
+const ui::Screen settings_screen = {enter, key, nullptr, draw, leave};
 
 }  // namespace shell
 }  // namespace apps

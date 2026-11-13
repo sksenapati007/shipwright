@@ -141,3 +141,16 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] Change text size through all 4 sizes and toggle justify: the same sentence stays on the page; judge the final sizes (sizes 16/19/22/26 px, one list shared by the pager and the session) and the 40 px footer band.
 - [ ] Check /data/books/<id8>/state.json on the card after reading (progress, bookmarks, no .tmp left); pull power mid-read and confirm the book reopens at the last turned page.
 - [ ] Open a broken or DRM EPUB: the Cannot open book screen appears and Back returns to Library without a crash.
+
+## Phase 4
+
+- [ ] Run bench.lua (task 4E) on the device and report iterations per pulse to tune LUA_INSTRUCTIONS_PER_CALLBACK; check Lua allocator speed with per-object psram_alloc on real PSRAM.
+- [ ] Run a ship that calls ship.refresh('clean') (task 4B): the next paint uses the Clean waveform (ghosting cleared) and later paints return to Fast.
+- [ ] Sleep (Power) while reading a book, then wake: the reader should return to the same book and page, and Back should go to Home.
+- [ ] Scan a very large /books tree (about 1000+ books): confirm the Scanning... frame appears and the task watchdog does not reset the device.
+- [ ] Settings, Transfer and USB Drive screens: eyeball the new display-list layout on the panel.
+- [ ] Home lists Blackjack and Snake after first boot (built-ins are written to /ships when absent; copy nothing by hand).
+- [ ] Play Snake: OK starts, arrows steer (side keys up/down, front keys left/right), eat an apple, die on a wall, OK restarts; OK pauses, Back leaves, re-enter and confirm it returns paused with the same snake, apple and score; sleep mid-game and confirm the same.
+- [ ] Play Blackjack: bet with up/down, OK deals, Hit/Stand, result screen, next hand; leave mid-hand with Back, re-enter and confirm the same cards and chips; the dealer hole card stays face down until the hand ends.
+- [ ] Copy drydock/skill/examples/bench.lua to /ships, open Bench, press OK, run 20 pulses at each size (up doubles the loop: 50,000 / 100,000 / 200,000 / 400,000 iterations); record 'Seconds' after 20 pulses, the 'Iterations per second' line, and serial 'iterations/pulse N' lines if attached. Report them to tune budget::LUA_INSTRUCTIONS_PER_CALLBACK (target worst callback under about 250 ms, about 2 VM instructions per loop iteration). Confirm no ship error screen at 400,000.
+- [ ] Put a ship containing error("x") in /ships: the Ship stopped screen shows message and line, and Back leaves.

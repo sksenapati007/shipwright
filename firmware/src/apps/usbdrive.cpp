@@ -5,7 +5,6 @@
 #include "hal/fs.h"
 #include "hal/net.h"
 #include "hal/usb.h"
-#include "ui/widgets.h"
 
 namespace apps {
 
@@ -62,44 +61,32 @@ UsbDrive::Result UsbDrive::tick() {
   return Result::Stay;
 }
 
-void UsbDrive::draw(gfx::Target& t) const {
-  using gfx::Font;
-  t.clear();
-  ui::widgets::draw_status(t, "USB drive");
-  int y = ui::widgets::STATUS_H + 24;
-  const int lh = t.line_h(Font::Body) + 6;
-  auto line = [&](const char* s, Font f = Font::Body) {
-    t.text(24, y, s, f);
-    y += t.line_h(f) + 6;
-  };
-  const char* footer = "";
+void UsbDrive::build(ui::DisplayList& dl) const {
+  dl.status("USB drive");
   switch (phase_) {
     case Phase::Confirm:
-      line("Share the card with a computer?", Font::Bold);
-      y += lh / 2;
-      line("Wi-Fi and Bluetooth are turned off.");
-      line("The reader pauses until you eject.");
-      line("It restarts when you are done.");
-      footer = "Ok: start      Back: cancel";
+      dl.heading("Share the card with a computer?");
+      dl.space(12);
+      dl.para("Wi-Fi and Bluetooth are turned off.");
+      dl.para("The reader pauses until you eject.");
+      dl.para("It restarts when you are done.");
+      dl.footer("Ok start    Back cancel");
       break;
-    case Phase::Active: {
-      line("USB drive is on", Font::Bold);
-      y += lh / 2;
-      const hal::usb::Msc s = hal::usb::msc_state();
-      line(s == hal::usb::Msc::Connected ? "Connected to a computer." : "Waiting for a computer...");
-      line("Eject the disk on the computer");
-      line("when you are done.");
-      footer = "Back: stop and restart";
+    case Phase::Active:
+      dl.heading("USB drive is on");
+      dl.space(12);
+      dl.para(hal::usb::msc_state() == hal::usb::Msc::Connected ? "Connected to a computer."
+                                                                : "Waiting for a computer...");
+      dl.para("Eject the disk on the computer when you are done.");
+      dl.footer("Back stop and restart");
       break;
-    }
     case Phase::Failed:
-      line("Could not start the USB drive", Font::Bold);
-      y += lh / 2;
-      line("The card is available again.");
-      footer = "Ok or Back: return";
+      dl.heading("Could not start the USB drive");
+      dl.space(12);
+      dl.para("The card is available again.");
+      dl.footer("Ok or Back return");
       break;
   }
-  ui::widgets::draw_footer(t, footer);
 }
 
 }  // namespace apps

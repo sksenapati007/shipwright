@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Drydock: the Shipwright ship simulator CLI (plan 3.4).
+
+  drydock shot  ship.lua [--keys "down,ok,wait:1000"] [-o out.png]
+  drydock run   ship.lua --keys "..." --out frames/ [--fixtures dir] [--time unix] [--seed n]
+  drydock os    --sd ./sdcard --keys "..." --out frames/
+  drydock art   in.(jpg|png) out.sbm [--width 480]
+  drydock lint  ship.lua ...        (handled by the sim binary)
+
+shot/run/os/lint run the firmware `sim` binary, rebuilding it when the sources are newer. Environment:
+  DRYDOCK_SIM            path to a prebuilt sim binary (no rebuild check)
+  PLATFORMIO_BUILD_DIR   PlatformIO build dir; the binary is <dir>/sim/program
+Exit codes pass through from sim: 0 ok, 1 ship error (message is file:line: text), 2 usage.
+"""
+import os
+import shutil
+import struct
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FIRMWARE = os.path.join(ROOT, "firmware")
+SBM_MAX_W, SBM_MAX_H = 480, 800
+
+
+def sim_binary():
+    env = os.environ.get("DRYDOCK_SIM")
+    if env:
+        return env, False
+    bdir = os.environ.get("PLATFORMIO_BUILD_DIR") or os.path.join(FIRMWARE, ".pio", "build")
+    return os.path.join(bdir, "sim", "program"), True
+
+
+def newest_source():
+    newest = os.path.getmtime(os.path.join(FIRMWARE, "platformio.ini"))
+    for sub in ("src", "lib"):
+        for dirpath, _dirs, files in os.walk(os.path.join(FIRMWARE, sub)):
+            for f in files:
+                try:
+                    newest = max(newest, os.path.getmtime(os.path.join(dirpath, f)))
+                except OSError:
+                    pass
+    return newest
+
+
+def ensure_sim():
+    path, may_build = sim_binary()
+    if may_build and (not os.path.exists(path) or os.path.getmtime(path) < newest_source()):
+        pio = shutil.which("pio") or os.path.join(os.path.dirname(sys.executable), "pio")
+        cmd = [pio, "run", "-d", FIRMWARE, "-e", "sim"]
+        print("drydock: rebuilding sim", file=sys.stderr)
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if r.returncode != 0:
+            sys.stderr.write(r.stderr)
+            print("drydock: sim build failed", file=sys.stderr)
+            sys.exit(3)
+    if not os.path.exists(path):
+        print("drydock: no sim binary at %s" % path, file=sys.stderr)
+        sys.exit(3)
+    return path
+
+
+def cmd_art(argv):
+    width = SBM_MAX_W
+    pos = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--width" and i + 1 < len(argv):
+            try:
+                width = int(argv[i + 1])
+            except ValueError:
+                width = 0
+            i += 2
+        else:
+            pos.append(argv[i])
+            i += 1
+    if len(pos) != 2 or not 1 <= width <= SBM_MAX_W:
+        print("usage: drydock art in.(jpg|png) out.sbm [--width 1..480]", file=sys.stderr)
+        return 2
+    try:
+        from PIL import Image
+    except ImportError:
+        print("drydock art needs Pillow (pip install -r requirements-dev.txt)", file=sys.stderr)
+        return 3
+    try:
+        img = Image.open(pos[0])
+        img.load()
+    except Exception as e:  # unreadable or not an image
+        print("drydock art: cannot read %s: %s" % (pos[0], e), file=sys.stderr)
+        return 1
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        img = Image.alpha_composite(bg, rgba)
+    gray = img.convert("L")
+    w, h = gray.size
+    scale = min(width / w, SBM_MAX_H / h)  # --width is the target width; height is capped at 800
+    nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+    if (nw, nh) != (w, h):
+        gray = gray.resize((nw, nh), Image.LANCZOS)
+    bits = gray.convert("1", dither=Image.FLOYDSTEINBERG)  # mode 1: MSB first, 1 = white, rows byte-padded
+    data = b"SBM1" + struct.pack("<HH", nw, nh) + bits.tobytes()
+    with open(pos[1], "wb") as f:
+        f.write(data)
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if len(argv) >= 2 else 2
+    cmd, rest = argv[1], argv[2:]
+    if cmd == "art":
+        return cmd_art(rest)
+    if cmd in ("shot", "run", "os", "lint", "sync"):
+        sim = ensure_sim()
+        return subprocess.call([sim, cmd] + rest)
+    print("drydock: unknown command %r" % cmd, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

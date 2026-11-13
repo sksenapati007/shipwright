@@ -3,8 +3,8 @@
 #pragma once
 #include <stdint.h>
 
-#include "gfx/target.h"
 #include "input/keys.h"
+#include "ui/dl.h"
 
 namespace apps {
 
@@ -15,7 +15,7 @@ class Transfer {
 
   void enter() { sel_ = 0; }
   Action key(input::Key k, bool held);
-  void draw(gfx::Target& t) const;
+  void build(ui::DisplayList& dl) const;  // the whole frame; the shell screen renders it with ui::render
   int selected() const { return sel_; }
 
  private:

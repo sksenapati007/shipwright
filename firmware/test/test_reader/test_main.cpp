@@ -454,6 +454,72 @@ void test_relaunch_resumes_at_spine_and_char() {
   TEST_ASSERT_EQUAL(ch, json_num(js2, "char"));
 }
 
+// ---- sleep and wake (plan 2.6): the reader comes back on the same book at its saved page ----
+static jmp_buf g_sleep_jmp;
+static bool g_slept = false;
+static void on_deep_sleep() {
+  g_slept = true;
+  longjmp(g_sleep_jmp, 1);
+}
+static bool run_until_sleep(int max_steps) {
+  g_slept = false;
+  H::power_set_deep_sleep_hook(on_deep_sleep);
+  if (setjmp(g_sleep_jmp) == 0) {
+    for (int i = 0; i < max_steps; i++) {
+      sh::loop_once();
+      hal::power::idle(10);
+    }
+  }
+  H::power_set_deep_sleep_hook(nullptr);
+  return g_slept;
+}
+
+void test_sleep_in_reader_wakes_back_into_the_book_at_the_saved_page() {
+  boot_shell();
+  open_book("epub3_nav.epub");
+  for (int i = 0; i < 9; i++) tap(NEXT);
+  const reader::PagePos at = br::page_at();
+  const std::string word = first_word();
+  H::input_push(hal::input::Power, 8);
+  H::input_push(0, 5);
+  TEST_ASSERT_TRUE_MESSAGE(run_until_sleep(700), "short Power press never reached deep_sleep");
+  uint32_t id = 0;
+  int32_t arg = 0;
+  TEST_ASSERT_TRUE(sleepmgr::resume_load(&id, &arg));
+  TEST_ASSERT_EQUAL_UINT32(sh::kReader, id);
+  TEST_ASSERT_TRUE(arg != 0);
+  // Wake: a fresh boot with the card back; only the card and the resume slot survive.
+  sh::reset();
+  br::reset();
+  use_card();
+  setup_banks(true);
+  H::display_clear_calls();
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
+  step(3);
+  TEST_ASSERT_TRUE(sh::stack().top() == &br::reader_screen);
+  TEST_ASSERT_EQUAL((int)br::Mode::Page, (int)br::mode());
+  TEST_ASSERT_EQUAL_UINT16(at.spine, br::page_at().spine);
+  TEST_ASSERT_EQUAL_UINT32(at.page, br::page_at().page);
+  TEST_ASSERT_EQUAL_STRING(word.c_str(), first_word().c_str());
+  check_golden("reader_resume");
+  // the resume slot is spent, and Back leaves to Home
+  TEST_ASSERT_FALSE(sleepmgr::resume_load(&id, &arg));
+  tap(BACK);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+}
+
+void test_resume_with_a_missing_book_stays_on_home() {
+  boot_shell();
+  sleepmgr::resume_save(sh::kReader, 0x1234abcd);  // no such state file
+  sh::reset();
+  br::reset();
+  use_card();
+  setup_banks(true);
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
+  step(3);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+}
+
 void test_working_frame_before_uncached_chapter_and_size_change() {
   boot_shell();
   open_book("cover_book.epub");
@@ -611,6 +677,8 @@ int main(int, char**) {
   RUN_TEST(test_bookmarks_survive_relaunch);
   RUN_TEST(test_size_and_justify_keep_position);
   RUN_TEST(test_relaunch_resumes_at_spine_and_char);
+  RUN_TEST(test_sleep_in_reader_wakes_back_into_the_book_at_the_saved_page);
+  RUN_TEST(test_resume_with_a_missing_book_stays_on_home);
   RUN_TEST(test_working_frame_before_uncached_chapter_and_size_change);
   RUN_TEST(test_progress_written_on_every_page_turn);
   RUN_TEST(test_clean_every_clean_every_pages);

@@ -247,6 +247,9 @@ Flow Diagnostics::loop_once() {
   return Flow::Run;
 }
 
+// ponytail: draws straight into the framebuffer (not ui::DisplayList), because Diagnostics and its self-test failure
+// screen run during boot and rollback decisions and must not depend on a PSRAM display-list arena; upgrade path: build
+// the page through ui::DisplayList once the boot path guarantees PSRAM, keeping this direct path for the failure screen.
 void Diagnostics::draw() {
   using gfx::Font;
   using gfx::Ink;
@@ -355,6 +358,8 @@ namespace {
 const char* const kYesNo[2] = {"Yes", "No"};
 
 // Test frame: text at both sizes, fine lines and a checker band. `variant` changes the band so consecutive frames differ.
+// ponytail: a calibration test pattern is a pixel-exact raster (fine lines, checker band) that the display list cannot
+// express and must not depend on an arena; upgrade path: a ui::DisplayList "pattern" op if more such screens appear.
 void draw_cal_pattern(int variant, const char* title) {
   using gfx::Font;
   using gfx::Ink;
@@ -445,6 +450,8 @@ void Calibration::key(input::Key k, bool) {
   }
 }
 
+// ponytail: the Ask stage shows the raw test pattern with a dialog over it, so the calibration pages draw directly with
+// gfx::Target/ui::Canvas; upgrade path: display-list the Intro and Result stages and keep only the pattern direct.
 void Calibration::draw(ui::Canvas& c) {
   using gfx::Font;
   gfx::Target t(c.fb());

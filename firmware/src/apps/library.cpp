@@ -14,10 +14,12 @@
 #include "apps/shell.h"
 #include "budget.h"
 #include "gfx/target.h"
+#include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/power.h"
 #include "sys/fsutil.h"
+#include "sys/watchdog.h"
 #include "ui/dl.h"
 #include "ui/dl_render.h"
 #include "ui/widgets.h"
@@ -26,19 +28,19 @@ namespace apps {
 namespace shell {
 
 // Hooks for the Reader app (3D) and for tests. Declared by their users until shell.h grows a header for them.
-void library_set_open_handler(void (*fn)(const char* path));
+void library_set_open_handler(bool (*fn)(const char* path));
 void library_reset();
 int library_count();
 const char* library_path(int i);
 const char* library_title(int i);
 int library_selected();
+const char* library_message();
 int library_rows_per_page();
 extern const ui::Screen library_screen;
 
 namespace {
 
 constexpr int MAX_DEPTH = 8;
-constexpr size_t STATE_MAX = 16 * 1024;  // a state file bigger than this is ignored (bookmarks run long)
 
 // Everything the scan keeps lives in one PSRAM arena (plan 1.6; internal SRAM is never used for per-book data):
 // [Rec array of LIBRARY_MAX_BOOKS][string pool]. Strings grow from the front of the pool (paths, titles); the
@@ -57,11 +59,42 @@ size_t g_n = 0;
 char* g_pool = nullptr;
 size_t g_front = 0, g_back = 0, g_pool_size = 0;
 int g_sel = 0, g_top = 0;
-void (*g_open)(const char*) = nullptr;
+bool (*g_open)(const char*) = nullptr;
 ui::DisplayList g_dl;
 bool g_ready = false;  // g_dl holds its arena
+char g_msg[32] = "";   // one-line notice in the footer until the next key ("Path too long")
+
+// A scan this big shows a Working frame (plan 2.4): by book count, or by time on a slow card.
+constexpr size_t WORKING_AFTER_BOOKS = 100;
+constexpr uint32_t WORKING_AFTER_MS = 600;
+uint32_t g_scan_ms = 0;
+bool g_working_shown = false;
 
 const char* pstr(uint32_t off) { return g_pool + off; }
+
+void draw_working() {
+  uint8_t* fb = hal::display::fb();
+  char line[32];
+  snprintf(line, sizeof line, "%u books so far", (unsigned)g_n);
+  g_dl.clear();
+  g_dl.status("Library");
+  g_dl.heading("Scanning...");
+  g_dl.note(line);
+  ui::render(g_dl, fb, 0);
+  policy().on_key();
+  policy().show(hal::display::Mode::Fast);
+}
+
+// Called once per directory and per state file: keeps the 30 s task watchdog fed on a huge card and shows the
+// Working frame once the scan turns out to be long. The frame is drawn once; the scan has no cheaper way to report.
+void scan_progress() {
+  sys::watchdog::feed();
+  if (g_working_shown || !g_ready) return;
+  if (g_n >= WORKING_AFTER_BOOKS || hal::clock::millis() - g_scan_ms >= WORKING_AFTER_MS) {
+    g_working_shown = true;
+    draw_working();
+  }
+}
 
 bool has_ext(const char* name, const char* ext) {
   const size_t n = strlen(name), e = strlen(ext);
@@ -178,8 +211,8 @@ void read_state(Rec& b) {
   sys::fsutil::id8(pstr(b.path), b.size, id);
   char sp[64];
   snprintf(sp, sizeof sp, "/data/books/%s/state.json", id);
-  std::string j;  // transient (up to STATE_MAX), freed before the next book
-  if (!sys::fsutil::read_file(sp, j, STATE_MAX)) return;
+  std::string j;  // transient (up to budget::STATE_JSON_MAX), freed before the next book
+  if (!sys::fsutil::read_file(sp, j, budget::STATE_JSON_MAX)) return;
   const size_t m = j.find("\"marks\"");
   if (m != std::string::npos) j.resize(m);
   long v;
@@ -197,8 +230,12 @@ void scan_dir(const char* dir, int depth) {
   s.dir = dir;
   s.first = g_n;
   const size_t back0 = g_back;
+  scan_progress();
   hal::fs::list(dir, scan_cb, &s);
-  for (size_t i = s.first; i < g_n; i++) read_state(g_books[i]);
+  for (size_t i = s.first; i < g_n; i++) {
+    if ((i & 15) == 0) scan_progress();
+    read_state(g_books[i]);
+  }
   if (depth < MAX_DEPTH) {
     // Subdirectories sit contiguously in [g_back, back0); children push below and pop again, so the region is stable.
     const size_t lo = g_back;
@@ -233,6 +270,8 @@ int stem_cmp(const char* pa, const char* pb) {
 }
 
 void rescan() {
+  g_scan_ms = hal::clock::millis();
+  g_working_shown = false;
   g_n = 0;
   g_front = 0;
   g_back = g_pool_size;
@@ -275,6 +314,7 @@ void free_arena() {
 }
 
 void enter() {
+  g_msg[0] = 0;
   g_ready = g_dl.alloc();  // without an arena draw() shows nothing; the shell stays usable
   if (!g_ready) return;
   const size_t recs = budget::LIBRARY_MAX_BOOKS * sizeof(Rec);
@@ -299,11 +339,19 @@ void leave() {
 
 void key(input::Key k, bool held) {
   if (held) return;
+  g_msg[0] = 0;
   const int n = (int)g_n;
   switch (k) {
     case input::Key::Back: pop(); return;
     case input::Key::Ok:
-      if (n && g_open) g_open(pstr(g_books[g_sel].path));
+      if (n && g_open) {
+        const char* path = pstr(g_books[g_sel].path);
+        // The one path validator caps card paths at 120 bytes (sys/fsutil.h); say so instead of ignoring Ok.
+        if (strlen(path) > sys::fsutil::PATH_MAX_LEN) snprintf(g_msg, sizeof g_msg, "Path too long");
+        else if (!g_open(path)) snprintf(g_msg, sizeof g_msg, "Cannot open this book");
+        else return;
+        mark_dirty();
+      }
       return;
     case input::Key::Prev:
     case input::Key::Left:
@@ -341,13 +389,13 @@ void draw() {
       g_dl.item(pstr(g_books[i].title), i == g_sel, v[0] ? v : nullptr);
     }
   }
-  g_dl.footer("Ok open    Prev/Next move    Back home");
+  g_dl.footer(g_msg[0] ? g_msg : "Ok open    Prev/Next move    Back home");
   ui::render(g_dl, fb);
 }
 
 }  // namespace
 
-void library_set_open_handler(void (*fn)(const char* path)) { g_open = fn; }
+void library_set_open_handler(bool (*fn)(const char* path)) { g_open = fn; }
 void library_reset() {
   free_arena();
   g_sel = g_top = 0;
@@ -356,6 +404,7 @@ int library_count() { return (int)g_n; }
 const char* library_path(int i) { return i >= 0 && i < (int)g_n ? pstr(g_books[i].path) : nullptr; }
 const char* library_title(int i) { return i >= 0 && i < (int)g_n ? pstr(g_books[i].title) : nullptr; }
 int library_selected() { return g_sel; }
+const char* library_message() { return g_msg; }
 int library_rows_per_page() { return rows_per_page(); }
 
 const ui::Screen library_screen = {enter, key, nullptr, draw, leave};

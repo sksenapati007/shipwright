@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "apps/shell.h"
+#include "lua/ship_screen.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
 #include "hal/host/hooks.h"
@@ -28,6 +29,9 @@ extern "C" {
 }
 
 typedef std::vector<uint8_t> Bytes;
+namespace apps::shell {
+int home_ship_count();
+}
 namespace H = hal::host;
 namespace sh = apps::shell;
 using apps::Flow;
@@ -217,6 +221,42 @@ void test_boot_gives_home_golden() {
   TEST_ASSERT_EQUAL((int)Mode::Deep, (int)H::display_calls().back().mode);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
   check_golden("home");
+}
+
+static bool card_has(const char* rel) {
+  struct stat st;
+  return stat((g_tmp + "/sd" + rel).c_str(), &st) == 0;
+}
+
+void test_boot_installs_builtin_ships_and_home_lists_them() {
+  TEST_ASSERT_FALSE(card_has("/ships/snake.lua"));
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());  // Home is entered before dg().boot() mounts the card
+  TEST_ASSERT_TRUE_MESSAGE(card_has("/ships/snake.lua"), "built-in ships are written at boot");
+  TEST_ASSERT_TRUE(card_has("/ships/blackjack.lua"));
+  TEST_ASSERT_TRUE_MESSAGE(sh::home_ship_count() >= 2, "Home lists the ships after the mount");
+}
+
+void test_sleep_while_a_ship_runs_docks_it_so_it_can_save() {
+  sh::boot();
+  step(3);
+  const std::string dir = g_tmp + "/sd/ships";
+  mkdir(dir.c_str(), 0755);
+  const std::string src =
+      "-- @ship Saver\n-- @api 1\nfunction ship.render(ui) ui.heading('x') end\n"
+      "function ship.dock() ship.save({docked = true}) end\n";
+  FILE* f = fopen((dir + "/saver.lua").c_str(), "wb");
+  TEST_ASSERT_NOT_NULL(f);
+  fwrite(src.data(), 1, src.size(), f);
+  fclose(f);
+  lua::ship_screen::set_ship("/ships/saver.lua");
+  sh::push(&lua::ship_screen::screen);
+  step(3);
+  TEST_ASSERT_TRUE(lua::ship_screen::active());
+  TEST_ASSERT_FALSE(card_has("/data/ships/saver/state.json"));
+  H::input_push(hal::input::Power, 8);
+  H::input_push(0, 5);
+  TEST_ASSERT_TRUE_MESSAGE(run_until_sleep(700), "Power never slept");
+  TEST_ASSERT_TRUE_MESSAGE(card_has("/data/ships/saver/state.json"), "sleep must dock the running ship");
 }
 
 void test_missing_card_gives_home_nocard() {
@@ -508,6 +548,8 @@ void test_back_held_at_boot_restarts_into_the_other_bank_without_drawing() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_boot_gives_home_golden);
+  RUN_TEST(test_boot_installs_builtin_ships_and_home_lists_them);
+  RUN_TEST(test_sleep_while_a_ship_runs_docks_it_so_it_can_save);
   RUN_TEST(test_missing_card_gives_home_nocard);
   RUN_TEST(test_navigation_to_settings_and_back);
   RUN_TEST(test_unbuilt_home_item_does_nothing);

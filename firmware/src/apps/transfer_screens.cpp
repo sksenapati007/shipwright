@@ -6,6 +6,8 @@
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/usb.h"
+#include "ui/dl.h"
+#include "ui/dl_render.h"
 
 namespace apps {
 namespace shell {
@@ -13,10 +15,20 @@ namespace {
 
 Transfer g_tr;
 UsbDrive g_usb;
+ui::DisplayList g_dl;  // one arena for whichever of the two screens is on top
+bool g_dl_ok = false;
 uint32_t g_last_tick = 0;
 hal::usb::Msc g_last_state = hal::usb::Msc::Idle;
 
+void dl_open() { g_dl_ok = g_dl.alloc(); }
+void dl_close() {
+  g_dl.release();
+  g_dl_ok = false;
+}
+void dl_show(const ui::DisplayList& dl) { ui::render(dl, hal::display::fb(), 0); }
+
 void tr_enter() {
+  dl_open();
   g_tr.enter();
   mark_dirty();
 }
@@ -28,11 +40,14 @@ void tr_key(input::Key k, bool held) {
   }
 }
 void tr_draw() {
-  gfx::Target t(hal::display::fb());
-  g_tr.draw(t);
+  if (!g_dl_ok) return;
+  g_dl.clear();
+  g_tr.build(g_dl);
+  dl_show(g_dl);
 }
 
 void usb_enter() {
+  dl_open();
   g_usb.enter();
   g_last_tick = hal::clock::millis();
   g_last_state = hal::usb::Msc::Idle;
@@ -58,14 +73,18 @@ void usb_tick() {
   }
 }
 void usb_draw() {
-  gfx::Target t(hal::display::fb());
-  g_usb.draw(t);
+  if (!g_dl_ok) return;
+  g_dl.clear();
+  g_usb.build(g_dl);
+  dl_show(g_dl);
 }
 
 }  // namespace
 
-const ui::Screen transfer_screen = {tr_enter, tr_key, nullptr, tr_draw, nullptr};
-const ui::Screen usbdrive_screen = {usb_enter, usb_key, usb_tick, usb_draw, nullptr};
+const ui::Screen transfer_screen = {tr_enter, tr_key, nullptr, tr_draw, dl_close};
+const ui::Screen usbdrive_screen = {usb_enter, usb_key, usb_tick, usb_draw, dl_close};
+
+void transfer_reset() { dl_close(); }
 
 bool usb_drive_active() {
   return stack().top() == &usbdrive_screen && g_usb.phase() == UsbDrive::Phase::Active;

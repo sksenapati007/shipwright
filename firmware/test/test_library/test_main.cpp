@@ -16,14 +16,16 @@
 #include "hal/host/hooks.h"
 #include "hal/power.h"
 #include "sys/fsutil.h"
+#include "sys/watchdog.h"
 
 namespace apps::shell {
-void library_set_open_handler(void (*fn)(const char* path));
+void library_set_open_handler(bool (*fn)(const char* path));
 void library_reset();
 int library_count();
 const char* library_path(int i);
 const char* library_title(int i);
 int library_selected();
+const char* library_message();
 int library_rows_per_page();
 extern const ui::Screen library_screen;
 }  // namespace apps::shell
@@ -60,10 +62,22 @@ static void put_state(const std::string& path, uint32_t size, const char* title,
 }
 
 static std::string g_opened;
-static void on_open(const char* p) { g_opened = p; }
+static bool on_open(const char* p) {
+  g_opened = p;
+  return true;
+}
+static int g_feeds = 0;
+static void count_feed() { g_feeds++; }
+static int shows() {
+  int n = 0;
+  for (auto& c : hal::host::display_calls()) n += c.kind == hal::host::DisplayCall::Show || c.kind == hal::host::DisplayCall::ShowWindow;
+  return n;
+}
 
 void setUp() {
   hal::host::reset_all();
+  sys::watchdog::set_feed(nullptr);
+  g_feeds = 0;
   sh::library_reset();
   sh::library_set_open_handler(nullptr);
   sh::reset();
@@ -250,6 +264,55 @@ void test_selection_stays_in_window() {
   sh::library_screen.leave();
 }
 
+void test_overlong_path_says_so_instead_of_ignoring_ok() {
+  std::string deep = "/books";
+  for (int i = 0; i < 3; i++) deep += "/" + std::string(36, 'a' + i);
+  put(deep + "/long.epub", "x");
+  put("/books/short.epub", "x");
+  mount_card();
+  sh::library_set_open_handler(on_open);
+  sh::push(&sh::home_screen);
+  sh::push(&sh::library_screen);
+  TEST_ASSERT_EQUAL(2, sh::library_count());
+  TEST_ASSERT_TRUE(strlen(sh::library_path(0)) > sys::fsutil::PATH_MAX_LEN);  // sorts first: "long" < "short"
+  press(Key::Ok);
+  TEST_ASSERT_TRUE(g_opened.empty());
+  TEST_ASSERT_EQUAL_STRING("Path too long", sh::library_message());
+  sh::library_screen.draw();  // the notice replaces the footer text
+  press(Key::Next);           // any key clears it
+  TEST_ASSERT_EQUAL_STRING("", sh::library_message());
+  press(Key::Ok);
+  TEST_ASSERT_EQUAL_STRING("/books/short.epub", g_opened.c_str());
+  // a handler that refuses gives a message too
+  sh::library_set_open_handler([](const char*) { return false; });
+  press(Key::Ok);
+  TEST_ASSERT_EQUAL_STRING("Cannot open this book", sh::library_message());
+}
+
+void test_large_scan_shows_working_and_feeds_the_watchdog() {
+  sys::watchdog::set_feed(count_feed);
+  for (int i = 0; i < 250; i++) {
+    char rel[64];
+    snprintf(rel, sizeof rel, "/books/s%02d/b%03d.txt", i % 10, i);
+    put(rel, "x");
+  }
+  mount_card();
+  hal::host::display_clear_calls();
+  sh::library_screen.enter();
+  TEST_ASSERT_EQUAL(250, sh::library_count());
+  TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one Working frame during the scan");
+  TEST_ASSERT_TRUE_MESSAGE(g_feeds >= 10, "the task watchdog is fed along the scan");
+  sh::library_screen.leave();
+}
+
+void test_small_scan_shows_no_working_frame() {
+  small_card();
+  hal::host::display_clear_calls();
+  sh::library_screen.enter();
+  TEST_ASSERT_EQUAL(0, shows());
+  sh::library_screen.leave();
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_scan_recursive_sorted_recent_first);
@@ -259,5 +322,8 @@ int main() {
   RUN_TEST(test_500_books_never_opened);
   RUN_TEST(test_scan_storage_is_psram);
   RUN_TEST(test_selection_stays_in_window);
+  RUN_TEST(test_overlong_path_says_so_instead_of_ignoring_ok);
+  RUN_TEST(test_large_scan_shows_working_and_feeds_the_watchdog);
+  RUN_TEST(test_small_scan_shows_no_working_frame);
   return UNITY_END();
 }

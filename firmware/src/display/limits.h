@@ -4,7 +4,18 @@
 // (FreeInkDisplay src/lut/Ssd1677Luts.h: VGH 0x17, VSH1 0x41, VSH2 0xA8, VSL 0x32, VCOM 0x30). The plan requires
 // checking each limit against the SSD1677 datasheet and recording the page reference here; the datasheet was not
 // available to the implementer, so no page reference exists yet and the stock values are used as the ceiling.
-// If the datasheet is stricter, the stricter value wins.  // TODO(reviewer/user): record datasheet page per limit.
+// If the datasheet is stricter, the stricter value wins.
+//
+// USER DECISION 2026-11-14: the stock values are accepted as the hard ceiling.
+// The user's unit's controller is NOT known yet (X4 Classic ships SSD1677, UC8179 or UC8279 per unit; the FreeInk
+// fallback for units without hw_calib, like this one, is UC8279). The reference below is the ORIGINAL X4 (C3) panel,
+// used only as a sanity check for SSD1677 units:
+// Good Display GDEQ0426T82 spec Rev 1.0 (2023-02-15), p.7 section 7.2 "Panel DC Characteristics":
+// Vgh +20 V (19.5..20.5), Vgl -20 V, VSH +15 V, VSL -15 V, VCOM -2.0 V typ. Decoded with the SSD1680/SSD1681 register
+// encodings (VGH 0x17 = 20 V, VSH1 0x41 = 15 V, VSL 0x32 = -15 V, VCOM 0x30 = -1.2 V), the stock values sit at the
+// panel's rated voltages, never above. UNCONFIRMED: that SSD1677 uses the same register encodings (SSD1677 datasheet
+// not obtained). Tuning may only change timing (TP/RP/frame rate), never exceed these voltages.
+// Applies only if the Phase 1 probe reports an SSD1677; UC8179/UC8279 units get no tuning in v1 (S6).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

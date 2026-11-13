@@ -6,6 +6,8 @@
 
 #include "apps/transfer.h"
 #include "apps/usbdrive.h"
+#include "ui/dl.h"
+#include "ui/dl_render.h"
 #include "hal/host/hooks.h"
 #include "hal/host/usb_host_hooks.h"
 
@@ -43,6 +45,17 @@ static UsbDrive open_active() {
   d.enter();
   d.key(Key::Ok, false);
   return d;
+}
+
+// Builds a screen's display list and renders it, as the shell screens do.
+template <class T>
+static void render_of(const T& screen, uint8_t* fb) {
+  ui::DisplayList dl;
+  TEST_ASSERT_TRUE(dl.alloc());
+  screen.build(dl);
+  TEST_ASSERT_FALSE(dl.overflowed());
+  ui::render(dl, fb);
+  dl.release();
 }
 
 void test_confirm_required() {
@@ -139,31 +152,29 @@ void test_start_failure_remounts_and_shows_error() {
   TEST_ASSERT_EQUAL_INT(0, H::usb_stop_count());
   // the error screen draws something different from the confirm screen
   static uint8_t a[48000], b[48000];
-  memset(a, 0, sizeof a);
-  memset(b, 0, sizeof b);
-  gfx::Target ta(a), tb(b);
-  d.draw(ta);
   UsbDrive c;
   c.enter();
-  c.draw(tb);
+  render_of(d, a);
+  render_of(c, b);
   TEST_ASSERT_TRUE(memcmp(a, b, sizeof a) != 0);
   TEST_ASSERT_EQUAL(UsbDrive::Result::Close, d.key(Key::Back, false));
 }
 
+static int dark_pixels(const uint8_t* fb) {
+  int dark = 0;
+  for (size_t i = 0; i < 48000; i++) dark += (fb[i] != 0xFF);
+  return dark;
+}
+
 void test_draw_each_phase_not_blank() {
   static uint8_t fb[48000];
-  gfx::Target t(fb);
   UsbDrive d;
   d.enter();
-  d.draw(t);
-  int dark = 0;
-  for (uint8_t v : fb) dark += (v != 0xFF);
-  TEST_ASSERT_GREATER_THAN(100, dark);
+  render_of(d, fb);
+  TEST_ASSERT_GREATER_THAN(100, dark_pixels(fb));
   d.key(Key::Ok, false);
-  d.draw(t);
-  dark = 0;
-  for (uint8_t v : fb) dark += (v != 0xFF);
-  TEST_ASSERT_GREATER_THAN(100, dark);
+  render_of(d, fb);
+  TEST_ASSERT_GREATER_THAN(100, dark_pixels(fb));
 }
 
 void test_transfer_menu() {
@@ -180,8 +191,8 @@ void test_transfer_menu() {
   TEST_ASSERT_EQUAL_INT(1, m.selected());
   TEST_ASSERT_EQUAL(Transfer::Action::Back, m.key(Key::Back, false));
   static uint8_t fb[48000];
-  gfx::Target t(fb);
-  m.draw(t);
+  render_of(m, fb);
+  TEST_ASSERT_GREATER_THAN(100, dark_pixels(fb));
 }
 
 int main() {

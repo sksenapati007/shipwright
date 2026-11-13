@@ -13,6 +13,7 @@
 #include "hal/fs.h"
 #include "hal/input.h"
 #include "hal/power.h"
+#include "lua/ship_screen.h"
 #include "sys/settings.h"
 #include "sys/sleep.h"
 #include "sys/timeutil.h"
@@ -38,6 +39,9 @@ Diagnostics& dg() {
   return *g_diag;
 }
 
+// ponytail: the sleep and battery-flat cover is drawn directly into the framebuffer (not ui::DisplayList) because it
+// must render with no PSRAM arena on the way into deep sleep and on a flat battery; upgrade path: a display-list cover
+// with a pre-reserved static arena.
 void draw_sleep_screen(bool flat) {
   using gfx::Font;
   gfx::Target t(hal::display::fb());
@@ -96,6 +100,7 @@ const ui::Screen calibration_screen = {cal_enter, cal_key, nullptr, cal_draw, nu
 uint32_t screen_id(const ui::Screen* s) {
   if (s == &settings_screen || s == &calibration_screen) return kSettings;
   if (s == &diagnostics_screen) return kDiagnostics;
+  if (s == &book_reader::reader_screen) return book_reader::resume_arg() ? kReader : kHome;
   return kHome;
 }
 
@@ -128,6 +133,7 @@ void reset() {
   g_flat = g_flat_drawn = g_sleep_req = false;
   home_reset();
   settings_reset();
+  transfer_reset();
   if (g_log) dg().set_log(g_log);
 }
 
@@ -154,7 +160,9 @@ uint32_t idle_timeout_min() {
 }
 
 [[noreturn]] void sleep_now(bool battery_flat) {
-  sleepmgr::resume_save(screen_id(g_stack.top()), 0);
+  lua::ship_screen::dock_for_sleep();  // a deep sleep ends the VM: ship.dock() is the last chance to ship.save
+  const uint32_t id = screen_id(g_stack.top());
+  sleepmgr::resume_save(id, id == kReader ? book_reader::resume_arg() : 0);
   if (!(battery_flat && g_flat_drawn)) {
     draw_sleep_screen(battery_flat);
     g_policy.on_key();
@@ -165,27 +173,32 @@ uint32_t idle_timeout_min() {
 
 static display::Config load_config() {
   sys::settings::load();  // after the card is mounted; no card: defaults
+  // Home was entered before the card was mounted: install the built-in ships and list /ships before the first frame.
+  home_refresh();
   return display_config();
 }
 
 Flow boot() {
-  library_set_open_handler([](const char* path) { book_reader::open(path); });
+  library_set_open_handler([](const char* path) { return book_reader::open(path); });
   g_boot_ms = hal::clock::millis();
   g_last_activity = g_boot_ms;
   g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);
   g_flat = sleepmgr::battery_flat(hal::power::battery());
   g_stack.push(&home_screen);
   uint32_t id = 0;
-  int32_t arg = 0;
+  int32_t arg = 0, reader_arg = 0;
   if (sleepmgr::resume_load(&id, &arg)) {
     sleepmgr::resume_clear();
     if (id == kSettings) push(&settings_screen);
     else if (id == kDiagnostics) push(&diagnostics_screen);
+    else if (id == kReader) reader_arg = arg;  // reopened below: the book needs the card, which boot mounts
   }
   dg().embed(&g_policy, boot_draw, load_config);
   if (dg().boot() == Flow::Restart) return Flow::Restart;
   if (dg().self_test() == SelfTest::Failed) push(&diagnostics_screen);  // "no other bank": stay on the reason
-  g_last_top = g_stack.top();
+  // Plan 2.6: sleeping in the reader wakes back into that book at its saved page (Back then returns to Home).
+  g_last_top = g_stack.top();  // what the boot flow drew; the reader frame that follows is a screen change (Clean)
+  if (reader_arg && g_stack.top() == &home_screen) book_reader::resume_open(reader_arg);
   return Flow::Run;
 }
 
@@ -232,7 +245,11 @@ Flow loop_once() {
     const bool changed = g_stack.top() != g_last_top;
     g_last_top = g_stack.top();
     g_stack.draw();
-    g_policy.show(changed ? hal::display::Mode::Clean : hal::display::Mode::Fast);
+    hal::display::Mode mode = changed ? hal::display::Mode::Clean : hal::display::Mode::Fast;
+    // ship.refresh('clean') hint (plan 4B): only while a ship screen is on top.
+    if (g_stack.top() == &lua::ship_screen::screen && lua::ship_screen::take_refresh() == lua::api::Refresh::Clean)
+      mode = hal::display::Mode::Clean;
+    g_policy.show(mode);
   }
   g_policy.tick(board::PANEL_IDLE_SLEEP_MS);
   return Flow::Run;

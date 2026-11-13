@@ -36,6 +36,7 @@ constexpr size_t READER_SCRATCH_ARENA = 512 * KiB;
 constexpr size_t READER_GLYPH_CACHE = 512 * KiB;
 constexpr size_t READER_PAGE_INDEX_ARENA = 64 * KiB;
 constexpr size_t LIBRARY_MAX_BOOKS = 2000;          // library scan cap
+constexpr size_t STATE_JSON_MAX = 16 * KiB;           // /data/books/<id8>/state.json: reader and library both read at most this
 constexpr size_t LIBRARY_ARENA = 384 * KiB;           // book records + path/title string pool, Home > Library only
 constexpr size_t BROWSER_HTML_BUFFER = 1 * MiB;
 constexpr size_t NIMBLE_HOST_POOLS = 22 * KiB;

@@ -12,7 +12,7 @@
 namespace apps {
 namespace shell {
 
-enum ScreenId : uint32_t { kHome = 0, kSettings = 1, kDiagnostics = 2, kCalibration = 3 };
+enum ScreenId : uint32_t { kHome = 0, kSettings = 1, kDiagnostics = 2, kCalibration = 3, kReader = 4 };
 
 // Boot flow 2.8 steps 2-6, then Home (or the screen a deep-sleep resume asks for). Restart = the other bank was
 // selected, the caller restarts the chip.
@@ -42,12 +42,14 @@ extern const ui::Screen calibration_screen;
 extern const ui::Screen transfer_screen;
 extern const ui::Screen usbdrive_screen;
 extern const ui::Screen library_screen;
-void library_set_open_handler(void (*fn)(const char* path));  // Ok on a book; shell::boot wires the reader
+void library_set_open_handler(bool (*fn)(const char* path));  // Ok on a book; shell::boot wires the reader
 void library_reset();
 // True while USB Drive is exporting the card: the shell must not sleep then (the drive exits through its own paths).
 bool usb_drive_active();
+void home_refresh();    // rescan /ships (and install the built-ins) once the card is mounted: shell::boot calls it after the mount
 void home_reset();      // selection back to the first row (shell::reset)
 void settings_reset();
+void transfer_reset();  // releases the Transfer / USB Drive frame arena (shell::reset)
 uint32_t screen_id(const ui::Screen* s);
 
 // Settings helpers used by several screens.

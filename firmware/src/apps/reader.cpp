@@ -9,6 +9,7 @@
 #include <epub/ImageProbe.h>
 
 #include "apps/shell.h"
+#include "budget.h"
 #include "gfx/target.h"
 #include "hal/clock.h"
 #include "hal/display.h"
@@ -52,7 +53,7 @@ struct State {
 
 Session g_s;
 State g_st;
-char g_path[128] = "";
+char g_path[sys::fsutil::PATH_MAX_LEN + 1] = "";  // the library refuses longer paths with a message
 Mode g_mode = Mode::Error;
 Position g_cur;       // reading position: first character of the page on screen, survives relayout
 PagePos g_pp;         // the page on screen
@@ -241,7 +242,7 @@ void load_state() {
   char path[64];
   state_path(path, sizeof path);
   std::string raw;
-  if (!sys::fsutil::path_ok(path) || !sys::fsutil::read_file(path, raw, 32 * 1024)) return;
+  if (!sys::fsutil::path_ok(path) || !sys::fsutil::read_file(path, raw, budget::STATE_JSON_MAX)) return;
   if (!parse_state(raw, &g_st)) g_st = State();  // a corrupt file reads as a book never opened
 }
 
@@ -442,6 +443,8 @@ void working_frame(void*) {
     g_dl.note("Laying out the text");
     ui::render(g_dl, fb, 0);
   } else {
+    // ponytail: memory-failure fallback frame drawn directly, since the display list itself failed to allocate;
+    // upgrade path: none needed, this is the last-resort path when no arena exists.
     gfx::Target t(fb);
     t.clear();
     t.text(24, 40, "Working...", gfx::Font::Bold);
@@ -649,6 +652,8 @@ void draw() {
     if (g_mode == Mode::Page) return;  // draw_page may have switched to the error screen
   }
   if (!g_dl_ok) {
+    // ponytail: memory-failure fallback frame drawn directly, since the display list arena could not be allocated;
+    // upgrade path: none needed, this is the last-resort path when no arena exists.
     gfx::Target t(fb);
     t.clear();
     t.text(24, 40, g_err[0] ? g_err : "Reader unavailable", gfx::Font::Bold);
@@ -667,6 +672,30 @@ void draw() {
 }  // namespace
 
 const ui::Screen reader_screen = {enter, key, nullptr, draw, leave};
+
+int32_t resume_arg() {
+  if (!g_s.is_open()) return 0;
+  return (int32_t)(uint32_t)strtoul(g_s.id8(), nullptr, 16);
+}
+
+bool resume_open(int32_t arg) {
+  char id[9];
+  snprintf(id, sizeof id, "%08lx", (unsigned long)(uint32_t)arg);
+  char sp[64];
+  snprintf(sp, sizeof sp, "/data/books/%s/state.json", id);
+  std::string raw;
+  if (!sys::fsutil::path_ok(sp) || !sys::fsutil::read_file(sp, raw, budget::STATE_JSON_MAX)) return false;
+  // The first "path" key is the one save_state() wrote ahead of the title (whose quotes are escaped).
+  const size_t k = raw.find("\"path\":\"");
+  if (k == std::string::npos) return false;
+  std::string path;
+  for (size_t i = k + 8; i < raw.size() && raw[i] != '"'; i++) {
+    if (raw[i] == '\\' && i + 1 < raw.size()) i++;
+    path += raw[i];
+  }
+  if (!sys::fsutil::path_ok(path.c_str())) return false;
+  return open(path.c_str());
+}
 
 bool open(const char* path) {
   if (!path || !*path || strlen(path) >= sizeof g_path) return false;
