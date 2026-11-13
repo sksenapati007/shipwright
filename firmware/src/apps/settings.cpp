@@ -94,7 +94,10 @@ void activate(int i) {
     }
     case kIdle: sys::settings::set_int("sleep.idle_s", next_step(kIdleSteps, 4, (int)idle_timeout_min()) * 60); break;
     case kUsb: sys::settings::set_int("sleep.usb_awake", sys::settings::get_int("sleep.usb_awake", 1) ? 0 : 1); break;
-    case kClean: sys::settings::set_int("disp.clean_every", next_step(kCleanSteps, 4, display_config().clean_every)); break;
+    case kClean:
+      sys::settings::set_int("disp.clean_every", next_step(kCleanSteps, 4, display_config().clean_every));
+      policy().set_config(display_config());  // applies without a reboot
+      break;
     case kFast:
       calibration().begin();
       push(&calibration_screen);

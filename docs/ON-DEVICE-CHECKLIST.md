@@ -123,3 +123,21 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] Failed start (for example no card) shows the error and the card is usable afterwards.
 - [ ] Home > Transfer opens the Transfer menu (needs a card), USB drive shows the confirm screen, and the panel updates Waiting/Connected.
 - [ ] Task watchdog: a deliberate hang in the app task (temporary test build with `for(;;){}` in loop()) restarts the device after about 30 s and the serial port comes back as USB-Serial/JTAG. Calibrate and Diagnostics tier timing must not trip it.
+
+## Phase 3
+
+- [ ] Open a real EPUB and confirm reader::builtin_fonts() finds the three embedded NotoSerif faces (no 'Reader fonts missing').
+- [ ] Time first-open pagination of a large chapter (the 5 MB image-heavy book) and cached reopen. 3A builds a chapter cache blockingly on first access; confirm this is acceptable.
+- [ ] Confirm /cache/books/<id8>/ is created on the card, and that a layout change (text size or justify) prunes old s0000-*.fibp generation files rather than filling the card.
+- [ ] Judge footer legibility and the 40 px footer band on the real panel.
+- [ ] Check image dithering on a real image-heavy EPUB.
+- [ ] Choose the final 4 text sizes (placeholders are 16, 19, 22 and 26 px).
+- [ ] Library: time the scan on a real card with hundreds of books and judge the list row legibility.
+- [ ] Open 3 real EPUBs (one image-heavy, one over 5 MB) and a TXT: first open shows the cover while the first chapter paginates, then page 1; a second open resumes on the saved page without the cover.
+- [ ] Time first-open pagination and page turns (cache reuse on reopen) on each book; note the big one.
+- [ ] Judge ghosting at the default clean_every (8) and after changing it in Settings, then opening a book (applies without a reboot); pick the final default.
+- [ ] Page turns: Next/Right forward, Prev/Left back, across a chapter boundary; Back returns to Library; Ok opens the menu.
+- [ ] Menu: chapter list jump (including an entry with an anchor fragment), add 2 bookmarks, bookmark list jump, long-press Ok deletes a bookmark; check the 600 ms hold feels right.
+- [ ] Change text size through all 4 sizes and toggle justify: the same sentence stays on the page; judge the final sizes (sizes 16/19/22/26 px, one list shared by the pager and the session) and the 40 px footer band.
+- [ ] Check /data/books/<id8>/state.json on the card after reading (progress, bookmarks, no .tmp left); pull power mid-read and confirm the book reopens at the last turned page.
+- [ ] Open a broken or DRM EPUB: the Cannot open book screen appears and Back returns to Library without a crash.

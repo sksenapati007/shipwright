@@ -1,0 +1,694 @@
+#include <climits>
+#include "apps/reader.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+
+#include <epub/ImageProbe.h>
+
+#include "apps/shell.h"
+#include "gfx/target.h"
+#include "hal/clock.h"
+#include "hal/display.h"
+#include "hal/fs.h"
+#include "reader/pager.h"
+#include "sys/fsutil.h"
+#include "sys/settings.h"
+#include "ui/dl.h"
+#include "ui/dl_render.h"
+
+namespace apps {
+namespace book_reader {
+namespace {
+
+using ::reader::Err;
+using ::reader::PagePos;
+using ::reader::Position;
+using ::reader::Session;
+
+constexpr int MAX_MARKS = 32;
+constexpr int LABEL_MAX = 48;
+constexpr int CHAPTER_WINDOW = 200;  // entries per frame of the chapter list (the display list holds 256)
+
+struct Mark {
+  uint16_t spine = 0;
+  uint32_t ch = 0;
+  uint8_t pct = 0;
+  int64_t at = 0;
+  char label[LABEL_MAX] = "";
+};
+
+// /data/books/<id8>/state.json (plan 3.3 schema). ponytail: keys this app does not know are not preserved on
+// rewrite, upgrade path: keep the raw object and patch it like sys::settings does.
+struct State {
+  bool have = false;  // a state file was found (the book was opened before)
+  Position pos;
+  int pct = 0;
+  Mark marks[MAX_MARKS];
+  int n = 0;
+};
+
+Session g_s;
+State g_st;
+char g_path[128] = "";
+Mode g_mode = Mode::Error;
+Position g_cur;       // reading position: first character of the page on screen, survives relayout
+PagePos g_pp;         // the page on screen
+uint32_t g_pages = 0; // pages in the current chapter
+int g_sel = 0;        // selection in the menu / lists
+int g_scroll = 0;
+char g_err[48] = "";
+char g_note[40] = "";
+ui::DisplayList g_dl;
+bool g_dl_ok = false;
+bool g_cover_up = false;  // the cover is the frame on the panel: it stands in for "Working..." on a first open
+
+// ---------------------------------------------------------------------------------------------- state.json
+
+void state_path(char* out, size_t cap) { snprintf(out, cap, "/data/books/%s/state.json", g_s.id8()); }
+
+void put_str(std::string& o, const char* s) {
+  o += '"';
+  for (; *s; s++) {
+    const unsigned char c = (unsigned char)*s;
+    if (c == '"' || c == '\\') {
+      o += '\\';
+      o += (char)c;
+    } else {
+      o += c < 0x20 ? ' ' : (char)c;
+    }
+  }
+  o += '"';
+}
+
+void save_state() {
+  if (!g_s.is_open() || !hal::fs::mounted()) return;
+  char path[64];
+  state_path(path, sizeof path);
+  if (!sys::fsutil::path_ok(path)) return;
+  char b[96];
+  std::string o = "{\"v\":1,\"path\":";
+  put_str(o, g_s.path());
+  o += ",\"title\":";
+  put_str(o, g_s.title());
+  snprintf(b, sizeof b, ",\"spine\":%u,\"char\":%lu,\"pct\":%d,\"updated\":%lld,\"marks\":[", (unsigned)g_cur.spine,
+           (unsigned long)g_cur.ch, g_st.pct, (long long)hal::clock::now());
+  o += b;
+  for (int i = 0; i < g_st.n; i++) {
+    const Mark& m = g_st.marks[i];
+    snprintf(b, sizeof b, "%s{\"spine\":%u,\"char\":%lu,\"pct\":%u,\"label\":", i ? "," : "", (unsigned)m.spine,
+             (unsigned long)m.ch, (unsigned)m.pct);
+    o += b;
+    put_str(o, m.label);
+    snprintf(b, sizeof b, ",\"at\":%lld}", (long long)m.at);
+    o += b;
+  }
+  o += "]}\n";
+  sys::fsutil::write_atomic(path, o.data(), o.size());
+}
+
+struct Cur {
+  const char* p;
+  const char* e;
+};
+void ws(Cur& c) {
+  while (c.p < c.e && (*c.p == ' ' || *c.p == '\n' || *c.p == '\r' || *c.p == '\t')) c.p++;
+}
+bool eat(Cur& c, char ch) {
+  ws(c);
+  if (c.p < c.e && *c.p == ch) {
+    c.p++;
+    return true;
+  }
+  return false;
+}
+// A JSON string (the cursor on the opening quote), truncated to cap-1 bytes.
+bool jstr(Cur& c, char* out, size_t cap) {
+  if (!eat(c, '"')) return false;
+  size_t n = 0;
+  while (c.p < c.e && *c.p != '"') {
+    char ch = *c.p++;
+    if (ch == '\\' && c.p < c.e) {
+      ch = *c.p++;
+      if (ch == 'n' || ch == 't' || ch == 'r') ch = ' ';
+      else if (ch == 'u') {
+        c.p = c.e - c.p >= 4 ? c.p + 4 : c.e;
+        ch = '?';
+      }
+    }
+    if (n + 1 < cap) out[n++] = ch;
+  }
+  if (c.p >= c.e) return false;
+  c.p++;
+  if (cap) out[n] = 0;
+  return true;
+}
+bool skip_value(Cur& c, int depth = 0) {
+  ws(c);
+  if (c.p >= c.e || depth > 8) return false;
+  if (*c.p == '"') {
+    char t[8];
+    return jstr(c, t, sizeof t);
+  }
+  if (*c.p == '{' || *c.p == '[') {
+    const char close = *c.p == '{' ? '}' : ']';
+    c.p++;
+    if (eat(c, close)) return true;
+    for (;;) {
+      if (close == '}') {
+        char k[8];
+        if (!jstr(c, k, sizeof k) || !eat(c, ':')) return false;
+      }
+      if (!skip_value(c, depth + 1)) return false;
+      if (eat(c, close)) return true;
+      if (!eat(c, ',')) return false;
+    }
+  }
+  while (c.p < c.e && *c.p != ',' && *c.p != '}' && *c.p != ']') c.p++;  // number, true, false, null
+  return true;
+}
+bool jnum(Cur& c, double* out) {
+  ws(c);
+  char* end = nullptr;
+  *out = strtod(c.p, &end);
+  if (end == c.p) return false;
+  c.p = end;
+  return true;
+}
+// Calls fn(key) for every member of the object at the cursor; fn consumes the value and returns false on a parse error.
+template <class F>
+bool each_member(Cur& c, F fn) {
+  if (!eat(c, '{')) return false;
+  if (eat(c, '}')) return true;
+  for (;;) {
+    char key[16];
+    if (!jstr(c, key, sizeof key) || !eat(c, ':')) return false;
+    if (!fn(key)) return false;
+    if (eat(c, '}')) return true;
+    if (!eat(c, ',')) return false;
+  }
+}
+
+bool parse_mark(Cur& c, Mark* m) {
+  return each_member(c, [&](const char* k) {
+    double v;
+    if (!strcmp(k, "label")) return jstr(c, m->label, sizeof m->label);
+    if (!strcmp(k, "spine") || !strcmp(k, "char") || !strcmp(k, "pct") || !strcmp(k, "at")) {
+      if (!jnum(c, &v)) return false;
+      if (!strcmp(k, "spine")) m->spine = v < 0 ? 0 : v > 65534 ? 65534 : (uint16_t)v;
+      else if (!strcmp(k, "char")) m->ch = v < 0 ? 0 : (uint32_t)v;
+      else if (!strcmp(k, "pct")) m->pct = v < 0 ? 0 : v > 100 ? 100 : (uint8_t)v;
+      else m->at = (int64_t)v;
+      return true;
+    }
+    return skip_value(c);
+  });
+}
+
+bool parse_state(const std::string& s, State* st) {
+  Cur c{s.c_str(), s.c_str() + s.size()};
+  *st = State();
+  const bool ok = each_member(c, [&](const char* k) {
+    double v;
+    if (!strcmp(k, "spine") || !strcmp(k, "char") || !strcmp(k, "pct")) {
+      if (!jnum(c, &v)) return false;
+      if (!strcmp(k, "spine")) st->pos.spine = v < 0 ? 0 : v > 65534 ? 65534 : (uint16_t)v;
+      else if (!strcmp(k, "char")) st->pos.ch = v < 0 ? 0 : (uint32_t)v;
+      else st->pct = (int)v;
+      return true;
+    }
+    if (!strcmp(k, "marks")) {
+      if (!eat(c, '[')) return false;
+      if (eat(c, ']')) return true;
+      for (;;) {
+        Mark m;
+        if (!parse_mark(c, &m)) return false;
+        if (st->n < MAX_MARKS) st->marks[st->n++] = m;
+        if (eat(c, ']')) return true;
+        if (!eat(c, ',')) return false;
+      }
+    }
+    return skip_value(c);
+  });
+  st->have = ok;
+  return ok;
+}
+
+void load_state() {
+  g_st = State();
+  char path[64];
+  state_path(path, sizeof path);
+  std::string raw;
+  if (!sys::fsutil::path_ok(path) || !sys::fsutil::read_file(path, raw, 32 * 1024)) return;
+  if (!parse_state(raw, &g_st)) g_st = State();  // a corrupt file reads as a book never opened
+}
+
+// ---------------------------------------------------------------------------------------------- position
+
+void set_error(const char* text) {
+  snprintf(g_err, sizeof g_err, "%s", text);
+  g_mode = Mode::Error;
+  g_sel = g_scroll = 0;
+  shell::mark_dirty();
+}
+
+// Progress figure and chapter page count for the page on screen.
+void refresh_counts() {
+  g_st.pct = (int)(g_s.percent(g_pp) + 0.5f);
+  Err e = Err::Ok;
+  g_pages = g_s.chapter_pages(g_pp.spine, &e);
+}
+
+// A page turn: g_cur becomes the first character of the page on screen.
+void sync_cur() {
+  Position p;
+  if (g_s.position_of(g_pp, &p) == Err::Ok) g_cur = p;
+  refresh_counts();
+}
+
+// Finds the page that holds g_cur under the current layout. g_cur itself stays exact (not snapped to the page
+// start), so a chain of size changes does not drift backwards through the text.
+bool relocate() {
+  Err e = g_s.locate(g_cur, &g_pp);
+  if (e != Err::Ok) {
+    set_error(::reader::err_text(e));
+    return false;
+  }
+  refresh_counts();
+  return true;
+}
+
+void goto_position(Position p) {
+  g_cur = p;
+  if (!relocate()) return;
+  g_mode = Mode::Page;
+  save_state();
+  shell::mark_dirty();
+}
+
+void turn(bool forward) {
+  PagePos np = g_pp;
+  if (!(forward ? g_s.next(&np) : g_s.prev(&np))) return;
+  g_pp = np;
+  sync_cur();
+  save_state();  // progress is written on every page turn
+  shell::mark_dirty();
+}
+
+// ---------------------------------------------------------------------------------------------- bookmarks
+
+void make_label(char* out, size_t cap) {
+  out[0] = 0;
+  freeink::book::Page pg;
+  if (g_s.page(g_pp, &pg) == Err::Ok) {
+    size_t n = 0;
+    for (uint16_t i = 0; i < pg.runCount && n < 44; i++) {
+      if (n && n + 1 < cap) out[n++] = ' ';
+      for (uint16_t k = 0; k < pg.runs[i].len && n < 44 && n + 1 < cap; k++) {
+        const char ch = pg.runs[i].text[k];
+        out[n++] = (unsigned char)ch < 0x20 ? ' ' : ch;
+      }
+    }
+    out[n] = 0;
+    while (n > 0 && ((unsigned char)out[n - 1] & 0xC0) == 0x80) out[--n] = 0;  // no half UTF-8 sequence
+    if (n > 0 && ((unsigned char)out[n - 1] & 0x80)) {
+      // a lead byte left alone at the end
+      size_t m = n - 1;
+      if (((unsigned char)out[m] & 0xC0) == 0xC0) out[m] = 0;
+    }
+  }
+  if (!out[0]) snprintf(out, cap, "%s", g_s.chapter_title(g_pp.spine));
+}
+
+void add_mark() {
+  for (int i = 0; i < g_st.n; i++)
+    if (g_st.marks[i].spine == g_cur.spine && g_st.marks[i].ch == g_cur.ch) {
+      snprintf(g_note, sizeof g_note, "Already bookmarked");
+      return;
+    }
+  if (g_st.n >= MAX_MARKS) {
+    snprintf(g_note, sizeof g_note, "Bookmarks full");
+    return;
+  }
+  Mark& m = g_st.marks[g_st.n];
+  m = Mark();
+  m.spine = g_cur.spine;
+  m.ch = g_cur.ch;
+  m.pct = (uint8_t)(g_st.pct < 0 ? 0 : g_st.pct > 100 ? 100 : g_st.pct);
+  m.at = hal::clock::now();
+  make_label(m.label, sizeof m.label);
+  g_st.n++;
+  snprintf(g_note, sizeof g_note, "Bookmark added");
+  save_state();
+}
+
+void delete_mark(int i) {
+  if (i < 0 || i >= g_st.n) return;
+  for (int k = i; k + 1 < g_st.n; k++) g_st.marks[k] = g_st.marks[k + 1];
+  g_st.n--;
+  if (g_sel >= g_st.n) g_sel = g_st.n ? g_st.n - 1 : 0;
+  save_state();
+}
+
+// ---------------------------------------------------------------------------------------------- menu
+
+enum Act : uint8_t { kResume, kChapters, kAddMark, kMarks, kSize, kJustify, kClose };
+Act g_acts[7];
+int g_nacts = 0;
+
+void build_acts() {
+  g_nacts = 0;
+  g_acts[g_nacts++] = kResume;
+  if (g_s.toc_count() > 0) g_acts[g_nacts++] = kChapters;
+  g_acts[g_nacts++] = kAddMark;
+  g_acts[g_nacts++] = kMarks;
+  g_acts[g_nacts++] = kSize;
+  g_acts[g_nacts++] = kJustify;
+  g_acts[g_nacts++] = kClose;
+}
+
+const char* const kSizeNames[::reader::NUM_TEXT_SIZES] = {"Small", "Medium", "Large", "Extra large"};
+
+void open_menu() {
+  build_acts();
+  g_mode = Mode::Menu;
+  g_sel = g_scroll = 0;
+  g_note[0] = 0;
+  shell::mark_dirty();
+}
+
+void open_chapters() {
+  g_mode = Mode::Chapters;
+  g_scroll = 0;
+  g_sel = 0;
+  ::reader::TocRow r;
+  for (uint16_t i = 0; i < g_s.toc_count(); i++)
+    if (g_s.toc(i, &r) && r.spine != 0xFFFF && r.spine <= g_cur.spine) g_sel = i;
+  shell::mark_dirty();
+}
+
+void change_layout(int size, bool justify) {
+  g_s.set_layout(size, justify);
+  sys::settings::set_int("text.size", size);
+  sys::settings::set_bool("text.justify", justify);
+  sys::settings::save();
+  shell::policy().set_config(shell::display_config());  // display settings apply without a reboot
+  relocate();  // same {spine, char} under the new layout
+  shell::mark_dirty();
+}
+
+void activate_menu() {
+  switch (g_acts[g_sel]) {
+    case kResume: g_mode = Mode::Page; break;
+    case kChapters: open_chapters(); return;
+    case kAddMark: add_mark(); break;
+    case kMarks:
+      g_mode = Mode::Marks;
+      g_sel = g_scroll = 0;
+      break;
+    case kSize: change_layout((g_s.size_index() + 1) % ::reader::NUM_TEXT_SIZES, g_s.justify()); return;
+    case kJustify: change_layout(g_s.size_index(), !g_s.justify()); return;
+    case kClose: shell::pop(); return;
+  }
+  shell::mark_dirty();
+}
+
+void move(int count, input::Key k) {
+  if (count <= 0) return;
+  if (k == input::Key::Prev || k == input::Key::Left) g_sel = (g_sel + count - 1) % count;
+  else g_sel = (g_sel + 1) % count;
+  shell::mark_dirty();
+}
+
+bool is_up_down(input::Key k) {
+  return k == input::Key::Prev || k == input::Key::Left || k == input::Key::Next || k == input::Key::Right;
+}
+
+// ---------------------------------------------------------------------------------------------- drawing
+
+// Pagination is about to block (plan 2.4): show "Working..." first, unless the cover is already up.
+void working_frame(void*) {
+  if (g_cover_up) {
+    g_cover_up = false;
+    return;
+  }
+  uint8_t* fb = hal::display::fb();
+  if (g_dl_ok) {
+    g_dl.clear();
+    g_dl.status(g_s.title());
+    g_dl.heading("Working...");
+    g_dl.note("Laying out the text");
+    ui::render(g_dl, fb, 0);
+  } else {
+    gfx::Target t(fb);
+    t.clear();
+    t.text(24, 40, "Working...", gfx::Font::Bold);
+  }
+  shell::policy().on_key();
+  shell::policy().show(hal::display::Mode::Fast);
+}
+
+void draw_cover() {
+  const char* href = g_s.cover_href();
+  if (!href || !g_s.zip()) return;
+  const freeink::book::ZipEntry* ze = g_s.zip()->find(href);
+  if (!ze) return;
+  freeink::book::ImageInfo info;
+  const size_t mark = g_s.scratch().mark();
+  const freeink::book::BookStatus st = freeink::book::probeImage(g_s.source(), *ze, g_s.scratch(), &info);
+  g_s.scratch().release(mark);
+  if (st != freeink::book::BookStatus::Ok || info.width == 0 || info.height == 0) return;
+  // Fit inside the page body, keeping the aspect ratio (a small cover is scaled up to fit).
+  const int maxw = ::reader::PAGE_W - 2 * ::reader::MARGIN_X, maxh = ::reader::BODY_H - 2 * ::reader::MARGIN_TOP;
+  int w = maxw, h = (int)((long)info.height * w / info.width);
+  if (h > maxh) {
+    h = maxh;
+    w = (int)((long)info.width * h / info.height);
+  }
+  if (w < 1 || h < 1) return;
+  freeink::book::PageImage pi{href, (int16_t)((::reader::PAGE_W - w) / 2), (int16_t)((::reader::BODY_H - h) / 2),
+                              (uint16_t)w, (uint16_t)h};
+  freeink::book::Page page{};
+  page.images = &pi;
+  page.imageCount = 1;
+  ::reader::Source src{&g_s.source(), g_s.zip(), &g_s.scratch()};
+  ::reader::render(hal::display::fb(), page, g_s.fonts(), src, nullptr);
+  shell::policy().on_key();
+  shell::policy().show(hal::display::Mode::Clean);
+  g_cover_up = true;
+}
+
+void draw_page() {
+  freeink::book::Page pg;
+  Err e = g_s.page(g_pp, &pg);
+  if (e != Err::Ok) {
+    set_error(::reader::err_text(e));
+    return;
+  }
+  ::reader::Footer f;
+  f.chapter = g_s.chapter_title(g_pp.spine);
+  f.page = (int)g_pp.page + 1;
+  f.pages = (int)g_pages;
+  f.permille = (int)(g_s.percent(g_pp) * 10.f + 0.5f);
+  ::reader::Source src{&g_s.source(), g_s.zip(), &g_s.scratch()};
+  ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, &f);
+}
+
+void build_menu() {
+  g_dl.status(g_s.title());
+  if (g_note[0]) g_dl.note(g_note);
+  char v[24];
+  for (int i = 0; i < g_nacts; i++) {
+    const bool sel = i == g_sel;
+    switch (g_acts[i]) {
+      case kResume: g_dl.item("Resume reading", sel); break;
+      case kChapters: g_dl.item("Chapters", sel); break;
+      case kAddMark: g_dl.item("Add bookmark", sel); break;
+      case kMarks:
+        snprintf(v, sizeof v, "%d", g_st.n);
+        g_dl.item("Bookmarks", sel, v);
+        break;
+      case kSize: g_dl.item("Text size", sel, kSizeNames[g_s.size_index()]); break;
+      case kJustify: g_dl.item("Justify text", sel, g_s.justify() ? "on" : "off"); break;
+      case kClose: g_dl.item("Back to library", sel); break;
+    }
+  }
+  g_dl.footer("Ok select    Prev/Next move    Back to book");
+}
+
+void build_chapters() {
+  g_dl.status("Chapters");
+  const int total = g_s.toc_count();
+  const int start = g_sel > CHAPTER_WINDOW / 2 ? g_sel - CHAPTER_WINDOW / 2 : 0;
+  const int end = start + CHAPTER_WINDOW < total ? start + CHAPTER_WINDOW : total;
+  ::reader::TocRow r;
+  char label[110];
+  for (int i = start; i < end; i++) {
+    if (!g_s.toc((uint16_t)i, &r)) continue;
+    snprintf(label, sizeof label, "%s%s", r.depth ? "  " : "", r.title);
+    g_dl.item(label, i == g_sel);
+  }
+  g_dl.footer("Ok jump    Prev/Next move    Back");
+}
+
+void build_marks() {
+  g_dl.status("Bookmarks");
+  if (g_st.n == 0) {
+    g_dl.note("No bookmarks yet. Add one from the menu.");
+  }
+  char v[8];
+  for (int i = 0; i < g_st.n; i++) {
+    snprintf(v, sizeof v, "%u%%", (unsigned)g_st.marks[i].pct);
+    g_dl.item(g_st.marks[i].label, i == g_sel, v);
+  }
+  g_dl.footer("Ok jump    hold Ok delete    Back");
+}
+
+void build_error() {
+  g_dl.status("Reader");
+  g_dl.heading(g_err[0] ? g_err : "Cannot open book");
+  g_dl.note(g_path);
+  g_dl.footer("Back to library");
+}
+
+// ---------------------------------------------------------------------------------------------- screen
+
+void release_all() {
+  g_s.close();
+  g_dl.release();
+  g_dl_ok = false;
+  g_pages = 0;
+}
+
+void enter() {
+  release_all();
+  g_st = State();
+  g_note[0] = g_err[0] = 0;
+  g_sel = g_scroll = 0;
+  g_mode = Mode::Error;
+  shell::policy().set_config(shell::display_config());  // settings changed since boot apply now
+  g_dl_ok = g_dl.alloc();
+  g_cover_up = false;
+  g_s.set_build_hook(working_frame, nullptr);
+  const Err e = g_s.open(g_path);
+  if (e != Err::Ok) {
+    set_error(::reader::err_text(e));
+    return;
+  }
+  load_state();
+  g_cur = g_st.pos;
+  if (g_cur.spine >= g_s.spine_count()) g_cur = Position();
+  // First open of a book: its cover is shown while the first chapter paginates.
+  if (!g_st.have) draw_cover();
+  g_mode = Mode::Page;
+  const bool located = relocate();
+  g_cover_up = false;
+  if (!located) return;
+  save_state();
+  shell::mark_dirty();
+}
+
+void leave() {
+  if (g_s.is_open()) save_state();
+  release_all();
+  g_mode = Mode::Error;
+}
+
+void key(input::Key k, bool held) {
+  switch (g_mode) {
+    case Mode::Page:
+      if (held) return;
+      if (k == input::Key::Next || k == input::Key::Right) turn(true);
+      else if (k == input::Key::Prev || k == input::Key::Left) turn(false);
+      else if (k == input::Key::Ok) open_menu();
+      else if (k == input::Key::Back) shell::pop();
+      return;
+    case Mode::Menu:
+      if (held) return;
+      if (k == input::Key::Back) g_mode = Mode::Page, g_scroll = 0, shell::mark_dirty();
+      else if (k == input::Key::Ok) activate_menu();
+      else if (is_up_down(k)) move(g_nacts, k);
+      return;
+    case Mode::Chapters:
+      if (held) return;
+      if (k == input::Key::Back) {
+        open_menu();
+      } else if (k == input::Key::Ok) {
+        Position p;
+        if (g_s.toc_position((uint16_t)g_sel, &p) == Err::Ok) goto_position(p);
+      } else if (is_up_down(k)) {
+        move((int)g_s.toc_count(), k);
+      }
+      return;
+    case Mode::Marks:
+      if (k == input::Key::Back && !held) {
+        open_menu();
+      } else if (k == input::Key::Ok && g_sel < g_st.n) {
+        if (held) {
+          delete_mark(g_sel);
+          shell::mark_dirty();
+        } else {
+          goto_position(Position{g_st.marks[g_sel].spine, g_st.marks[g_sel].ch});
+        }
+      } else if (!held && is_up_down(k)) {
+        move(g_st.n, k);
+      }
+      return;
+    case Mode::Error:
+      if (k == input::Key::Back && !held) shell::pop();
+      return;
+  }
+}
+
+void draw() {
+  uint8_t* fb = hal::display::fb();
+  if (g_mode == Mode::Page) {
+    draw_page();
+    if (g_mode == Mode::Page) return;  // draw_page may have switched to the error screen
+  }
+  if (!g_dl_ok) {
+    gfx::Target t(fb);
+    t.clear();
+    t.text(24, 40, g_err[0] ? g_err : "Reader unavailable", gfx::Font::Bold);
+    return;
+  }
+  g_dl.clear();
+  switch (g_mode) {
+    case Mode::Menu: build_menu(); break;
+    case Mode::Chapters: build_chapters(); break;
+    case Mode::Marks: build_marks(); break;
+    default: build_error(); break;
+  }
+  g_scroll = ui::render(g_dl, fb, g_scroll).scroll;
+}
+
+}  // namespace
+
+const ui::Screen reader_screen = {enter, key, nullptr, draw, leave};
+
+bool open(const char* path) {
+  if (!path || !*path || strlen(path) >= sizeof g_path) return false;
+  strcpy(g_path, path);
+  if (!shell::stack().push(&reader_screen)) return false;
+  shell::mark_dirty();
+  return true;
+}
+
+void reset() {
+  release_all();
+  g_st = State();
+  g_path[0] = g_err[0] = g_note[0] = 0;
+  g_mode = Mode::Error;
+  g_cur = Position();
+  g_pp = PagePos();
+  g_sel = g_scroll = 0;
+}
+Mode mode() { return g_mode; }
+Session& session() { return g_s; }
+PagePos page_at() { return g_pp; }
+int mark_count() { return g_st.n; }
+
+}  // namespace book_reader
+}  // namespace apps

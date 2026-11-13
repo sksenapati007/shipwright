@@ -4,6 +4,7 @@
 #include <string.h>
 #include <new>
 
+#include "apps/reader.h"
 #include "apps/settings.h"
 #include "board.h"
 #include "gfx/target.h"
@@ -168,6 +169,7 @@ static display::Config load_config() {
 }
 
 Flow boot() {
+  library_set_open_handler([](const char* path) { book_reader::open(path); });
   g_boot_ms = hal::clock::millis();
   g_last_activity = g_boot_ms;
   g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);

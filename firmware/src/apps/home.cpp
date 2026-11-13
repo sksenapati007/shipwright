@@ -20,7 +20,7 @@ struct Item {
 
 // ponytail: static table, Library/Ships are placeholders until Phases 3-5; replace by a registry the apps add to.
 const Item kItems[] = {
-    {"Library", nullptr, true}, {"Ships", nullptr, true},          {"Transfer", &transfer_screen, true},
+    {"Library", &library_screen, true}, {"Ships", nullptr, true},          {"Transfer", &transfer_screen, true},
     {"Settings", &settings_screen, false}, {"Diagnostics", &diagnostics_screen, false},
 };
 constexpr int kCount = (int)(sizeof kItems / sizeof kItems[0]);
@@ -68,7 +68,10 @@ void draw() {
 
 }  // namespace
 
-void home_reset() { g_list = ui::ListView(); }
+void home_reset() {
+  g_list = ui::ListView();
+  library_reset();
+}
 
 const ui::Screen home_screen = {enter, key, nullptr, draw, nullptr};
 

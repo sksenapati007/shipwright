@@ -1,0 +1,478 @@
+// test_pager (Phase 3, task 3B): pager view renders a laid-out page plus the progress footer. Fixtures are built in
+// memory (stored-ZIP EPUB with a PNG, plain text) so the test needs no files beyond the embedded NotoSerif TTFs.
+// Goldens: page_{justified,ragged,image,txt}.png at the default text size, and _s0/_s2/_s3 for the other three sizes
+// (byte-compared; mismatch writes <name>.actual.png; UPDATE_GOLDEN=1 rewrites).
+#include <climits>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <string>
+#include <sys/stat.h>
+#include <unity.h>
+#include <vector>
+
+#include "gfx/png_out.h"
+#include "gfx/target.h"
+#include "reader/pager.h"
+
+using namespace freeink::book;
+using freeink::font::TtfFont;
+typedef std::vector<uint8_t> Bytes;
+
+static uint8_t g_fb[gfx::NATIVE_STRIDE * gfx::NATIVE_H];
+
+void setUp() {}
+void tearDown() {}
+
+// ---------- file helpers ----------
+static bool read_file(const std::string& p, Bytes& out) {
+  FILE* f = fopen(p.c_str(), "rb");
+  if (!f) return false;
+  uint8_t buf[4096];
+  size_t n;
+  out.clear();
+  while ((n = fread(buf, 1, sizeof buf, f)) > 0) out.insert(out.end(), buf, buf + n);
+  fclose(f);
+  return true;
+}
+static void write_file(const std::string& path, const Bytes& b) {
+  FILE* f = fopen(path.c_str(), "wb");
+  TEST_ASSERT_NOT_NULL(f);
+  fwrite(b.data(), 1, b.size(), f);
+  fclose(f);
+}
+static void check_golden(const std::string& name) {
+  static uint8_t logical[gfx::LOGICAL_STRIDE * gfx::H];
+  gfx::to_logical(g_fb, logical);
+  Bytes now(gfx::png_size_bound(gfx::W, gfx::H, gfx::LOGICAL_STRIDE));
+  size_t n = gfx::png_encode(logical, gfx::W, gfx::H, gfx::LOGICAL_STRIDE, now.data(), now.size());
+  TEST_ASSERT_TRUE(n > 0);
+  now.resize(n);
+  const std::string path = "test/golden/" + name + ".png";
+  if (getenv("UPDATE_GOLDEN")) {
+    mkdir("test/golden", 0755);
+    write_file(path, now);
+    return;
+  }
+  Bytes want;
+  if (!read_file(path, want)) {
+    write_file("test/golden/" + name + ".actual.png", now);
+    TEST_FAIL_MESSAGE("golden missing (run with UPDATE_GOLDEN=1)");
+  }
+  if (want != now) {
+    write_file("test/golden/" + name + ".actual.png", now);
+    TEST_FAIL_MESSAGE("golden mismatch; see <name>.actual.png");
+  }
+}
+
+// ---------- in-memory book source ----------
+class MemSource : public BookSource {
+ public:
+  explicit MemSource(const Bytes& b) : b_(b) {}
+  int32_t readAt(uint64_t off, void* dst, uint32_t len) override {
+    if (off >= b_.size()) return 0;
+    size_t n = b_.size() - (size_t)off;
+    if (n > len) n = len;
+    memcpy(dst, b_.data() + off, n);
+    return (int32_t)n;
+  }
+  uint64_t size() const override { return b_.size(); }
+
+ private:
+  const Bytes& b_;
+};
+
+// ---------- stored-ZIP builder ----------
+static uint32_t crc32(const uint8_t* d, size_t n) {
+  uint32_t c = 0xFFFFFFFFu;
+  for (size_t i = 0; i < n; i++) {
+    c ^= d[i];
+    for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+  }
+  return ~c;
+}
+static void put16(Bytes& b, uint32_t v) { b.push_back(v & 255); b.push_back((v >> 8) & 255); }
+static void put32(Bytes& b, uint32_t v) { put16(b, v & 0xFFFF); put16(b, v >> 16); }
+
+struct ZipFile { std::string name; Bytes data; };
+static Bytes make_zip(const std::vector<ZipFile>& files) {
+  Bytes out, cd;
+  for (const ZipFile& f : files) {
+    const uint32_t off = (uint32_t)out.size();
+    const uint32_t crc = crc32(f.data.data(), f.data.size());
+    put32(out, 0x04034b50); put16(out, 20); put16(out, 0); put16(out, 0); put16(out, 0); put16(out, 0x21);
+    put32(out, crc); put32(out, (uint32_t)f.data.size()); put32(out, (uint32_t)f.data.size());
+    put16(out, (uint32_t)f.name.size()); put16(out, 0);
+    out.insert(out.end(), f.name.begin(), f.name.end());
+    out.insert(out.end(), f.data.begin(), f.data.end());
+    put32(cd, 0x02014b50); put16(cd, 20); put16(cd, 20); put16(cd, 0); put16(cd, 0); put16(cd, 0); put16(cd, 0x21);
+    put32(cd, crc); put32(cd, (uint32_t)f.data.size()); put32(cd, (uint32_t)f.data.size());
+    put16(cd, (uint32_t)f.name.size()); put16(cd, 0); put16(cd, 0); put16(cd, 0); put16(cd, 0); put32(cd, 0);
+    put32(cd, off);
+    cd.insert(cd.end(), f.name.begin(), f.name.end());
+  }
+  const uint32_t cd_off = (uint32_t)out.size();
+  out.insert(out.end(), cd.begin(), cd.end());
+  put32(out, 0x06054b50); put16(out, 0); put16(out, 0); put16(out, (uint32_t)files.size());
+  put16(out, (uint32_t)files.size()); put32(out, (uint32_t)cd.size()); put32(out, cd_off); put16(out, 0);
+  return out;
+}
+static Bytes B(const std::string& s) { return Bytes(s.begin(), s.end()); }
+
+// A 200x120 1-bit test picture: black frame, diagonal cross and a checker block.
+static Bytes make_png() {
+  const int w = 200, h = 120, stride = (w + 7) / 8;
+  Bytes rows((size_t)stride * h, 0xFF);
+  auto black = [&](int x, int y) { rows[(size_t)y * stride + (x >> 3)] &= (uint8_t)~(0x80 >> (x & 7)); };
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      const bool edge = x < 3 || y < 3 || x >= w - 3 || y >= h - 3;
+      const bool diag = abs(x * h / w - y) < 2 || abs((w - 1 - x) * h / w - y) < 2;
+      const bool chk = x >= 70 && x < 130 && y >= 40 && y < 80 && (((x / 6) + (y / 6)) & 1);
+      if (edge || diag || chk) black(x, y);
+    }
+  Bytes png(gfx::png_size_bound(w, h, stride));
+  png.resize(gfx::png_encode(rows.data(), w, h, stride, png.data(), png.size()));
+  return png;
+}
+
+static const char* SENTENCES[] = {
+    "The ship rode low in the water as the tide turned against her, and the crew went quiet.",
+    "Nobody aboard had expected the harbour to be so empty at that hour of the morning.",
+    "A thin rope of smoke rose from the chandler's chimney, the only sign of life on the quay.",
+    "She had been built to carry timber, not secrets, but the cargo below said otherwise.",
+    "By noon the wind had swung round to the north and the long, grey swell began to build.",
+    "The captain consulted his charts twice, then folded them away and said nothing at all.",
+};
+static std::string paragraph(int i, int n) {
+  std::string s;
+  for (int k = 0; k < n; k++) {
+    s += SENTENCES[(i + k) % 6];
+    s += ' ';
+  }
+  return s;
+}
+static std::string chapter_xhtml(bool with_image) {
+  std::string x =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>c</title>"
+      "</head><body><h1>The Long Swell</h1>";
+  for (int i = 0; i < 14; i++) {
+    if (with_image && i == 1) x += "<p><img src=\"pic.png\" alt=\"chart\"/></p>";
+    x += "<p>";
+    if (i == 2) x += "<em>Italic opening words</em> and <strong>bold ones</strong> before the plain text. ";
+    x += paragraph(i, 3 + (i % 3)) + "</p>";
+  }
+  return x + "</body></html>";
+}
+static Bytes make_epub(bool with_image) {
+  std::string opf =
+      "<?xml version=\"1.0\"?><package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"u\">"
+      "<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"u\">x</dc:identifier>"
+      "<dc:title>Pager Fixture</dc:title><dc:language>en</dc:language></metadata><manifest>"
+      "<item id=\"c1\" href=\"c1.xhtml\" media-type=\"application/xhtml+xml\"/>"
+      "<item id=\"pic\" href=\"pic.png\" media-type=\"image/png\"/></manifest><spine><itemref idref=\"c1\"/></spine>"
+      "</package>";
+  std::string cont =
+      "<?xml version=\"1.0\"?><container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">"
+      "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles>"
+      "</container>";
+  std::vector<ZipFile> f = {{"mimetype", B("application/epub+zip")},
+                            {"META-INF/container.xml", B(cont)},
+                            {"OEBPS/content.opf", B(opf)},
+                            {"OEBPS/c1.xhtml", B(chapter_xhtml(with_image))},
+                            {"OEBPS/pic.png", make_png()}};
+  return make_zip(f);
+}
+static Bytes make_txt() {
+  std::string s;
+  for (int i = 0; i < 20; i++) s += paragraph(i, 3 + (i % 4)) + "\n\n";
+  return B(s);
+}
+
+// ---------- fonts ----------
+struct Fonts {
+  Bytes data[3];
+  std::vector<uint8_t> glyph[3];
+  freeink::font::Arena arena[3];
+  TtfFont ttf[3];
+  FontChain chain;
+  void load() {
+    const char* paths[3] = {"assets/fonts/NotoSerif/NotoSerif-Regular.ttf", "assets/fonts/NotoSerif/NotoSerif-Bold.ttf",
+                            "assets/fonts/NotoSerif/NotoSerif-Italic.ttf"};
+    const uint8_t flags[3] = {StyleNone, StyleBold, StyleItalic};
+    for (int i = 0; i < 3; i++) {
+      TEST_ASSERT_TRUE_MESSAGE(read_file(paths[i], data[i]), "NotoSerif missing");
+      glyph[i].resize(128 * 1024);
+      arena[i].init(glyph[i].data(), glyph[i].size());
+      TEST_ASSERT_TRUE(ttf[i].init(data[i].data(), (uint32_t)data[i].size(), arena[i]));
+      TEST_ASSERT_TRUE(chain.add(&ttf[i], flags[i]));
+    }
+  }
+};
+static Fonts* g_fonts;
+
+// ---------- page production ----------
+struct Pick : PageSink {
+  uint32_t want_page = 0, seen = 0;
+  bool want_image = false;
+  uint32_t image_page = 0xFFFFFFFFu;
+  int max_baseline = 0, max_img_bottom = 0;
+  // render target
+  const reader::Source* src = nullptr;
+  const reader::Footer* footer = nullptr;
+  bool rendered = false;
+  reader::Result result;
+  bool onPage(const Page& p) override {
+    for (uint16_t i = 0; i < p.runCount; i++)
+      if (p.runs[i].baselineY > max_baseline) max_baseline = p.runs[i].baselineY;
+    for (uint16_t i = 0; i < p.imageCount; i++)
+      if (p.images[i].y + (int)p.images[i].height > max_img_bottom) max_img_bottom = p.images[i].y + p.images[i].height;
+    if (p.imageCount > 0 && image_page == 0xFFFFFFFFu) image_page = seen;
+    const bool target = want_image ? (p.imageCount > 0) : (seen == want_page);
+    seen++;
+    if (target && !rendered) {
+      result = reader::render(g_fb, p, g_fonts->chain, *src, footer);
+      rendered = true;
+    }
+    return true;
+  }
+};
+
+static std::vector<uint8_t> g_book_mem(128 * 1024), g_scratch_mem(512 * 1024);
+
+struct Case {
+  bool txt = false, image = false, justify = false;
+  int size = reader::DEFAULT_TEXT_SIZE;
+  uint32_t page = 1;
+};
+
+// Lays out the chapter and renders the chosen page into g_fb. Returns the pick for inspection.
+static Pick produce(const Case& c, const reader::Footer* footer, Bytes* keep) {
+  Bytes& file = *keep;
+  file = c.txt ? make_txt() : make_epub(c.image);
+  MemSource src(file);
+  freeink::font::Arena book(g_book_mem.data(), g_book_mem.size());
+  freeink::font::Arena scratch(g_scratch_mem.data(), g_scratch_mem.size());
+  LayoutParams lp;
+  reader::apply_geometry(lp);
+  lp.baseSizePx = reader::TEXT_SIZES_PX[c.size];
+  lp.font = &g_fonts->chain;
+  lp.defaultAlign = c.justify ? TextAlign::Justify : TextAlign::Left;
+  static Book bk;
+  reader::Source rs;
+  Pick pick;
+  pick.want_page = c.page;
+  pick.want_image = c.image;
+  pick.footer = footer;
+  if (c.txt) {
+    pick.src = &rs;  // no zip: TXT has no images
+    TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)ChapterLayout::layoutPlainText(src, lp, scratch, pick));
+  } else {
+    TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)bk.open(src, book, scratch));
+    rs.source = &src;
+    rs.zip = &bk.zip();
+    rs.scratch = &scratch;
+    pick.src = &rs;
+    const ManifestItem* item = bk.spineItem(0);
+    TEST_ASSERT_NOT_NULL(item);
+    const ZipEntry* e = bk.zip().find(item->href);
+    TEST_ASSERT_NOT_NULL(e);
+    TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok,
+                          (int)ChapterLayout::layout(src, bk.zip(), *e, e->name, lp, scratch, pick));
+  }
+  TEST_ASSERT_TRUE_MESSAGE(pick.rendered, "target page was not produced");
+  return pick;
+}
+
+static int ink_in(int x0, int y0, int x1, int y1) {  // logical rect, black pixel count
+  int n = 0;
+  for (int y = y0; y < y1; y++)
+    for (int x = x0; x < x1; x++) {
+      int nx, ny;
+      gfx::to_native(x, y, board::UI_ORIENTATION, &nx, &ny);
+      n += !((g_fb[ny * gfx::NATIVE_STRIDE + (nx >> 3)] >> (7 - (nx & 7))) & 1);
+    }
+  return n;
+}
+
+static const char* size_suffix(int s) {
+  static const char* sfx[4] = {"_s0", "", "_s2", "_s3"};
+  return sfx[s];
+}
+
+static void golden_set(const char* base, Case c, const char* chapter) {
+  for (int s = 0; s < reader::NUM_TEXT_SIZES; s++) {
+    c.size = s;
+    reader::Footer f;
+    f.chapter = chapter;
+    f.page = (int)c.page + 1;
+    f.pages = 12;
+    f.permille = 370 + s * 40;
+    Bytes keep;
+    Pick p = produce(c, &f, &keep);
+    TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)p.result.images);
+    TEST_ASSERT_EQUAL_UINT32(0, p.result.missing_glyphs);
+    TEST_ASSERT_TRUE(ink_in(0, 0, reader::PAGE_W, reader::BODY_H) > 800);
+    TEST_ASSERT_TRUE(ink_in(0, reader::BODY_H, reader::PAGE_W, reader::PAGE_H) > 100);  // footer present
+    check_golden(std::string(base) + size_suffix(s));
+  }
+}
+
+void test_golden_justified() { Case c; c.justify = true; golden_set("page_justified", c, "Chapter 1: The Long Swell"); }
+void test_golden_ragged() { Case c; golden_set("page_ragged", c, "Chapter 1: The Long Swell"); }
+void test_golden_image() { Case c; c.image = true; c.justify = true; golden_set("page_image", c, "Chapter 1: The Long Swell"); }
+void test_golden_txt() { Case c; c.txt = true; c.justify = true; golden_set("page_txt", c, "pager_fixture.txt"); }
+
+void test_text_stays_above_footer_at_all_sizes() {
+  for (int s = 0; s < reader::NUM_TEXT_SIZES; s++) {
+    Case c; c.size = s; c.image = true; c.justify = true;
+    Bytes keep;
+    Pick p = produce(c, nullptr, &keep);
+    TEST_ASSERT_TRUE(p.max_baseline > 0 && p.max_baseline < reader::BODY_H);
+    TEST_ASSERT_TRUE(p.max_img_bottom <= reader::BODY_H);
+    // Without a footer the band is blank.
+    TEST_ASSERT_EQUAL_INT(0, ink_in(0, reader::BODY_H, reader::PAGE_W, reader::PAGE_H));
+  }
+}
+
+void test_justify_changes_right_edge() {
+  Case c; c.page = 1;
+  Bytes keep;
+  produce(c, nullptr, &keep);
+  const int ragged = ink_in(reader::PAGE_W - reader::MARGIN_X - 4, 0, reader::PAGE_W - reader::MARGIN_X, reader::BODY_H);
+  c.justify = true;
+  produce(c, nullptr, &keep);
+  const int just = ink_in(reader::PAGE_W - reader::MARGIN_X - 4, 0, reader::PAGE_W - reader::MARGIN_X, reader::BODY_H);
+  TEST_ASSERT_TRUE_MESSAGE(just > ragged * 2, "justified text should reach the right margin on most lines");
+}
+
+void test_image_page_has_picture_ink() {
+  Case c; c.image = true;
+  Bytes keep;
+  Pick p = produce(c, nullptr, &keep);
+  TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)p.result.images);
+  TEST_ASSERT_TRUE(p.max_img_bottom > 0);
+  // The picture has a heavy black frame, so its band carries a lot of ink.
+  TEST_ASSERT_TRUE(ink_in(reader::MARGIN_X, 0, reader::PAGE_W - reader::MARGIN_X, reader::BODY_H) > 3000);
+}
+
+void test_missing_image_source_draws_outline_not_crash() {
+  // A page with an image but no source: placeholder frame, status reported.
+  struct S : PageSink {
+    reader::Result r;
+    bool done = false;
+    bool onPage(const Page& p) override {
+      if (p.imageCount > 0 && !done) {
+        reader::Source none;
+        r = reader::render(g_fb, p, g_fonts->chain, none, nullptr);
+        done = true;
+      }
+      return true;
+    }
+  } sink;
+  Bytes file = make_epub(true);
+  MemSource src(file);
+  freeink::font::Arena book(g_book_mem.data(), g_book_mem.size());
+  freeink::font::Arena scratch(g_scratch_mem.data(), g_scratch_mem.size());
+  Book bk;
+  TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)bk.open(src, book, scratch));
+  LayoutParams lp;
+  reader::apply_geometry(lp);
+  lp.font = &g_fonts->chain;
+  const ZipEntry* e = bk.zip().find(bk.spineItem(0)->href);
+  ChapterLayout::layout(src, bk.zip(), *e, e->name, lp, scratch, sink);
+  TEST_ASSERT_TRUE(sink.done);
+  TEST_ASSERT_EQUAL_INT((int)BookStatus::NotFound, (int)sink.r.images);
+  TEST_ASSERT_TRUE(ink_in(0, 0, reader::PAGE_W, reader::BODY_H) > 200);
+}
+
+void test_scratch_mark_restored_after_images() {
+  Bytes file = make_epub(true);
+  MemSource src(file);
+  freeink::font::Arena book(g_book_mem.data(), g_book_mem.size());
+  freeink::font::Arena scratch(g_scratch_mem.data(), g_scratch_mem.size());
+  Book bk;
+  TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)bk.open(src, book, scratch));
+  const size_t before = scratch.mark();
+  struct S : PageSink {
+    reader::Source rs;
+    bool done = false;
+    bool onPage(const Page& p) override {
+      if (p.imageCount > 0 && !done) {
+        reader::render(g_fb, p, g_fonts->chain, rs, nullptr);
+        done = true;
+      }
+      return true;
+    }
+  } sink;
+  sink.rs.source = &src;
+  sink.rs.zip = &bk.zip();
+  sink.rs.scratch = &scratch;
+  LayoutParams lp;
+  reader::apply_geometry(lp);
+  lp.font = &g_fonts->chain;
+  const ZipEntry* e = bk.zip().find(bk.spineItem(0)->href);
+  // Layout manages its own scratch; render must leave the arena as it found it.
+  TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)ChapterLayout::layout(src, bk.zip(), *e, e->name, lp, scratch, sink));
+  TEST_ASSERT_TRUE(sink.done);
+  TEST_ASSERT_EQUAL_UINT32((uint32_t)before, (uint32_t)scratch.mark());
+}
+
+void test_footer_text_and_truncation() {
+  char b[8];
+  reader::percent_text(0, b, sizeof b); TEST_ASSERT_EQUAL_STRING("0%", b);
+  reader::percent_text(375, b, sizeof b); TEST_ASSERT_EQUAL_STRING("37%", b);
+  reader::percent_text(1000, b, sizeof b); TEST_ASSERT_EQUAL_STRING("100%", b);
+  reader::percent_text(5000, b, sizeof b); TEST_ASSERT_EQUAL_STRING("100%", b);
+  reader::percent_text(-4, b, sizeof b); TEST_ASSERT_EQUAL_STRING("0%", b);
+
+  // A very long (multi-byte) title is cut to fit and never touches the right-hand counter or the margins.
+  std::string title;
+  for (int i = 0; i < 40; i++) title += "Zażółć gęślą ";
+  memset(g_fb, 0xFF, sizeof g_fb);
+  gfx::Target t(g_fb);
+  reader::Footer f;
+  f.chapter = title.c_str(); f.page = 3; f.pages = 9; f.permille = 500;
+  reader::draw_footer(t, f);
+  const int top = reader::BODY_H;
+  TEST_ASSERT_EQUAL_INT(0, ink_in(0, 0, reader::PAGE_W, top));                       // nothing above the band
+  TEST_ASSERT_EQUAL_INT(0, ink_in(0, top, reader::MARGIN_X, reader::PAGE_H));        // left gutter clear
+  TEST_ASSERT_EQUAL_INT(0, ink_in(reader::PAGE_W - reader::MARGIN_X, top, reader::PAGE_W, reader::PAGE_H));
+  // Bar fill: half of the track is black on the bar row.
+  const int track = reader::PAGE_W - 2 * reader::MARGIN_X;
+  TEST_ASSERT_TRUE(ink_in(reader::MARGIN_X, top + 4, reader::MARGIN_X + track / 2 - 2, top + 7) >= (track / 2 - 2) * 3);
+  // 0 % has no fill; empty chapter and no counter draw only the rule, bar and percent.
+  memset(g_fb, 0xFF, sizeof g_fb);
+  reader::Footer e; e.permille = 0;
+  reader::draw_footer(t, e);
+  TEST_ASSERT_EQUAL_INT(0, ink_in(reader::MARGIN_X, top + 4, reader::PAGE_W - reader::MARGIN_X, top + 5));
+}
+
+void test_geometry() {
+  LayoutParams lp;
+  lp.baseSizePx = 33;
+  reader::apply_geometry(lp);
+  TEST_ASSERT_EQUAL_INT(480, lp.pageWidth);
+  TEST_ASSERT_EQUAL_INT(800 - reader::FOOTER_H, lp.pageHeight);
+  TEST_ASSERT_EQUAL_INT(33, lp.baseSizePx);
+  TEST_ASSERT_EQUAL_INT(4, reader::NUM_TEXT_SIZES);
+}
+
+int main(int, char**) {
+  static Fonts fonts;
+  fonts.load();
+  g_fonts = &fonts;
+  UNITY_BEGIN();
+  RUN_TEST(test_geometry);
+  RUN_TEST(test_footer_text_and_truncation);
+  RUN_TEST(test_text_stays_above_footer_at_all_sizes);
+  RUN_TEST(test_justify_changes_right_edge);
+  RUN_TEST(test_image_page_has_picture_ink);
+  RUN_TEST(test_missing_image_source_draws_outline_not_crash);
+  RUN_TEST(test_scratch_mark_restored_after_images);
+  RUN_TEST(test_golden_justified);
+  RUN_TEST(test_golden_ragged);
+  RUN_TEST(test_golden_image);
+  RUN_TEST(test_golden_txt);
+  return UNITY_END();
+}

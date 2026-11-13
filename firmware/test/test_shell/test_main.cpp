@@ -258,7 +258,8 @@ void test_navigation_to_settings_and_back() {
 void test_unbuilt_home_item_does_nothing() {
   sh::boot();
   step(3);
-  tap(hal::input::Ok);  // Library: not built yet
+  tap(hal::input::Next);  // Ships: not built yet
+  tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
 }
 

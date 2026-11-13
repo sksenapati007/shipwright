@@ -41,6 +41,9 @@ extern const ui::Screen diagnostics_screen;
 extern const ui::Screen calibration_screen;
 extern const ui::Screen transfer_screen;
 extern const ui::Screen usbdrive_screen;
+extern const ui::Screen library_screen;
+void library_set_open_handler(void (*fn)(const char* path));  // Ok on a book; shell::boot wires the reader
+void library_reset();
 // True while USB Drive is exporting the card: the shell must not sleep then (the drive exits through its own paths).
 bool usb_drive_active();
 void home_reset();      // selection back to the first row (shell::reset)
