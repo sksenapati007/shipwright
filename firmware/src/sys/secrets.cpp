@@ -85,6 +85,10 @@ const char* message(Result r) {
     case Result::NoSpace: return "Storage full";
     case Result::BadSsid: return "Network name is not valid";
     case Result::BadPsk: return "Password has unsupported characters";
+    case Result::BadName: return "Account name is not valid";
+    case Result::TooMany: return "Six accounts are saved: remove one first";
+    case Result::TooBig: return "Account entry is over 384 bytes";
+    case Result::BadValue: return "Account entry is not valid";
   }
   return "";
 }
@@ -207,6 +211,177 @@ int wifi_pick(const hal::net::Ap* aps, int n, Wifi* out) {
       }
   if (best >= 0 && out) *out = s[best_slot].w;
   return best;
+}
+
+// ---- accounts ----
+
+namespace {
+
+// Points at the value of field `name` in a flat JSON object (spaces around the colon allowed), or null.
+const char* field(const char* js, const char* name) {
+  char pat[16];
+  snprintf(pat, sizeof pat, "\"%s\"", name);
+  const char* p = strstr(js, pat);
+  if (!p) return nullptr;
+  p += strlen(pat);
+  while (*p == ' ') p++;
+  if (*p != ':') return nullptr;
+  p++;
+  while (*p == ' ') p++;
+  return p;
+}
+
+// Copies the string at p (just after the opening quote) un-escaped into out, cut to cap - 1. False when unterminated.
+bool read_str(const char* p, char* out, size_t cap) {
+  size_t n = 0;
+  while (*p && *p != '"') {
+    if (*p == '\\') {
+      p++;
+      if (!*p) return false;
+    }
+    if (n + 1 < cap) out[n++] = *p;
+    p++;
+  }
+  out[n] = 0;
+  return *p == '"';
+}
+
+bool str_field(const char* js, const char* name, char* out, size_t cap) {
+  const char* p = field(js, name);
+  if (!p || *p != '"') return false;
+  return read_str(p + 1, out, cap);
+}
+
+// Number of strings in the "hosts" array and the first of them. False when the field is not an array of strings.
+bool hosts_of(const char* js, int* count, char* first, size_t cap) {
+  const char* p = field(js, "hosts");
+  if (!p || *p != '[') return false;
+  p++;
+  int n = 0;
+  first[0] = 0;
+  for (;;) {
+    while (*p == ' ' || *p == ',') p++;
+    if (*p == ']') break;
+    if (*p != '"') return false;
+    char tmp[40];
+    if (!read_str(p + 1, n == 0 ? first : tmp, n == 0 ? cap : sizeof tmp)) return false;
+    n++;
+    p++;
+    while (*p && *p != '"') p += (*p == '\\' && p[1]) ? 2 : 1;
+    if (*p != '"') return false;
+    p++;
+  }
+  *count = n;
+  return true;
+}
+
+bool acct_key(const char* k) { return !strncmp(k, "acct.", 5) && acct_name_ok(k); }
+
+int acct_keys(char out[][16], int max) {
+  char all[32][16];
+  const int n = hal::kv::keys(kNs, all, 32);
+  int m = 0;
+  for (int i = 0; i < n && m < max; i++)
+    if (acct_key(all[i])) memcpy(out[m++], all[i], 16);
+  for (int i = 1; i < m; i++)  // insertion sort by name
+    for (int j = i; j > 0 && strcmp(out[j], out[j - 1]) < 0; j--) {
+      char t[16];
+      memcpy(t, out[j], 16);
+      memcpy(out[j], out[j - 1], 16);
+      memcpy(out[j - 1], t, 16);
+    }
+  return m;
+}
+
+}  // namespace
+
+bool acct_name_ok(const char* name) {
+  if (!name) return false;
+  const size_t n = strlen(name);
+  if (n < 6 || n > kAcctNameMax || strncmp(name, "acct.", 5)) return false;
+  for (size_t i = 5; i < n; i++) {
+    const char c = name[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+  }
+  return true;
+}
+
+int acct_count() {
+  char k[kAcctMax + 8][16];
+  return acct_keys(k, kAcctMax + 8);
+}
+
+bool acct_exists(const char* name) {
+  if (!acct_name_ok(name)) return false;
+  char v[kAcctValueMax + 1];
+  return hal::kv::get(kNs, name, v, sizeof v);
+}
+
+Result acct_set(const char* name, const char* value_json) {
+  if (!acct_name_ok(name)) return Result::BadName;
+  if (!value_json) return Result::BadValue;
+  const size_t n = strlen(value_json);
+  if (n > kAcctValueMax) return Result::TooBig;
+  if (n < 2 || value_json[0] != '{') return Result::BadValue;
+  char tok[8];
+  const char* t = field(value_json, "token");
+  int hn = 0;
+  char h1[4];
+  if (!t || *t != '"' || t[1] == '"' || !str_field(value_json, "token", tok, sizeof tok)) return Result::BadValue;
+  if (!hosts_of(value_json, &hn, h1, sizeof h1) || hn < 1) return Result::BadValue;
+  if (!acct_exists(name) && acct_count() >= kAcctMax) return Result::TooMany;
+  return hal::kv::set(kNs, name, value_json) ? Result::Ok : Result::NoSpace;
+}
+
+Result acct_put_bearer(const char* name, const char* label, const char* host, const char* token, int64_t added) {
+  if (!acct_name_ok(name)) return Result::BadName;
+  if (!label || !host || !host[0] || !token || !token[0]) return Result::BadValue;
+  char val[kAcctValueMax + 1];
+  size_t len = 0;
+  auto lit = [&](const char* s) {
+    const size_t k = strlen(s);
+    if (len + k >= sizeof val) return false;
+    memcpy(val + len, s, k);
+    len += k;
+    return true;
+  };
+  char num[24];
+  snprintf(num, sizeof num, "%lld", (long long)added);
+  const bool fit = lit("{\"label\":\"") && put_esc(val, sizeof val, len, label) && lit("\",\"hosts\":[\"") &&
+                   put_esc(val, sizeof val, len, host) && lit("\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \",\"token\":\"") &&
+                   put_esc(val, sizeof val, len, token) && lit("\",\"added\":") && lit(num) && lit("}");
+  if (!fit) return Result::TooBig;
+  val[len] = 0;
+  const Result r = acct_set(name, val);
+  memset(val, 0, sizeof val);
+  return r;
+}
+
+int acct_list(Account* out, int max) {
+  char keys[kAcctMax + 8][16];
+  const int n = acct_keys(keys, kAcctMax + 8);
+  int m = 0;
+  for (int i = 0; i < n && m < max; i++) {
+    char val[kAcctValueMax + 16];
+    if (!hal::kv::get(kNs, keys[i], val, sizeof val)) continue;
+    Account a = {};
+    memcpy(a.name, keys[i], 16);
+    if (!str_field(val, "label", a.label, sizeof a.label)) a.label[0] = 0;
+    if (!hosts_of(val, &a.hosts, a.host, sizeof a.host)) {
+      a.hosts = 0;
+      a.host[0] = 0;
+    }
+    const char* ad = field(val, "added");
+    a.added = ad ? (int64_t)strtoll(ad, nullptr, 10) : 0;
+    memset(val, 0, sizeof val);
+    out[m++] = a;
+  }
+  return m;
+}
+
+bool acct_del(const char* name) {
+  if (!acct_name_ok(name)) return false;
+  return hal::kv::del(kNs, name);
 }
 
 }  // namespace secrets

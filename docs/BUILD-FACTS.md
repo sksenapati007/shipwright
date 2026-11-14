@@ -64,8 +64,26 @@ Board marker `SHIPWRIGHT-BOARD-V1:x4c;` present in the image: **yes**.
 
 | Region | Sections | Bytes | Ceiling |
 |---|---|---|---|
-| Internal DRAM | `.dram0.data` 35052 + `.dram0.bss` 104832 | 139884 | 140000 |
+| Internal DRAM | `.dram0.data` 27980 + `.dram0.bss` 97744 | 125724 | 140000 |
 | IRAM code | `.iram0.text` | 104735 | 120000 |
+
+DRAM margin: 14276 bytes (ceiling 140000 minus 125724).
 
 `scripts/size_gate.py` fails the build over either ceiling. Re-record with `python3 scripts/size_gate.py firmware/.pio/build/x4c/firmware.bin --record-facts`.
 <!-- static-ram:end -->
+
+## DRAM moves (task 8M, Phase 8 head-room)
+
+Internal DRAM was 139,980 of the 140,000-byte ceiling before Phase 8. The ceiling is unchanged; the largest Shipwright-owned
+static buffers moved out of `.dram0.data/.bss` (linker map symbol sizes, bytes). `CONFIG_SPIRAM_ALLOW_BSS_EXT_MEM` is not set in
+the prebuilt core, so `EXT_RAM_BSS_ATTR` is not an option: moves are allocate-once PSRAM blocks (`hal::power::psram_alloc`) or one shared heap object.
+
+| Symbol | Before | After | Where it lives now |
+|---|---|---|---|
+| `sys::reminders::g_items` (`Item[kMax]`) | 5120 | 4 (pointer) | PSRAM, allocated by `load()`, freed by `reset()` |
+| `sys::focuslog::g_tasks` (`Task[kMaxTasks]`) | 1536 | 4 (pointer) | PSRAM, allocated by `todo_load()`/`todo_add()`, freed by `todo_reset()` |
+| `apps::browser/wifi/reminders_app/focus::g_kb` + `apps::settings::g_pkeys` (5 x `ui::Keyboard`, `.data`) | 5 x 1416 = 7080 | 0 | one heap `ui::shared_keyboard()` (1416, created on first use; only one screen types at a time) |
+| `apps::notes` chapter titles (`TitleEnt g_titles[16]`) | 16 x 34 = 544 | 4 (pointer) | PSRAM table of `MAX_NOTES` (500) x 66, freed in `reset()`: the export keeps every chapter heading |
+
+DRAM margin: .dram0.data + .bss went 139,980 -> 125,724 bytes (-14,256), a margin of **14,276 bytes** (gate requires 12,000 head-room by the lead).
+

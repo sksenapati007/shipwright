@@ -13,98 +13,136 @@ default I used so work could continue. Change any default and I will apply it.
 1. **Bottom key-hint slot order.** The four hint labels are laid out as Back, OK, Left, Right (left to right),
    following the X4 front-key order in CrossPoint. Do they sit over the matching physical keys on your unit?
    *Default:* Back, OK, Left, Right. *Where to change:* `KEY_SLOTS` in `firmware/src/ui/chrome.cpp`.
+    **Answer (14 Nov):** Back, OK, Left, Right (keep).
 2. **Launcher keys.** On Home, RIGHT pins/unpins an entry and LEFT moves up. Is that comfortable, or should
    LEFT/RIGHT page through the list and pinning move to a long press of OK?
    *Default:* RIGHT = pin, LEFT = up.
+    **Answer (14 Nov):** RIGHT pins, LEFT moves up (keep).
 3. **Safety audit before first flash.** I proposed an independent Opus audit of the install/boot/recovery code
    plus a dry run of the installer against a fake flash loaded with your real backup image
    (`backup/x4s3-backup-1.bin`, read locally, NVS never printed). May I use the backup for that?
    *Default:* not done; the installer is tested only against a synthetic image.
+    **Answer (14 Nov):** Do both: independent Opus audit + installer dry run against the real backup image (local only, NVS never printed). Scheduled in Phase 9.
 4. **Panel controller.** Your unit's controller (UC8279, UC8179 or SSD1677) is only known after the Phase 1
    on-device session (`[XTDET] X4C:` line). Fast custom waveforms are possible only on SSD1677 in v1.
    After v1, do you want a measured "fast waveform" project for an UltraChip controller?
    *Default:* factory waveforms (DU fast partial refresh) on UltraChip.
+    **Answer (14 Nov):** Factory waveforms in v1; a measured fast-waveform project after v1, with a factory fallback.
 5. **On-device update overwrites the fallback (plan R7).** Updating from the SD card or Dock replaces the bank
    that holds CrossPoint. USB updates keep CrossPoint. Keep on-device update (with a warning) or go USB-only?
    *Default:* keep it, behind an explicit warning.
+    **Answer (14 Nov):** Keep on-device update, with a clear warning that CrossPoint will be replaced. USB update stays the default.
 6. **USB Drive and the USB pins (plan R9).** USB Drive uses CrossPoint's handoff function, which briefly drives
    GPIO19/20 to hand the port back to USB-Serial/JTAG. Accept this one exception, or remove USB Drive?
    *Default:* accepted, confined to `usb_esp32.cpp`.
+    **Answer (14 Nov):** Keep USB Drive (the one GPIO19/20 exception in usb_esp32.cpp).
 7. **Manual download mode (plan R8).** Holding the upper side key during a hardware reset is UNVERIFIED on this
    board. The Phase 1 checklist has a non-destructive test. Please run it before relying on USB Drive.
 
 ### Accounts, services and hosting
-
+    **Answer (14 Nov):** VERIFIED by the user: holding the upper side key during reset and then flashing over USB recovered the device from a non-booting SnailOS to CrossPoint. Remove the UNVERIFIED label from this step.
 8. **Where should Dock (the ship catalogue) and Harbor (the companion web app) be hosted?** Plan default is
    GitHub Pages of your repository; the code uses `https://example.invalid/dock/` until you name one.
    *Default:* placeholder; tell me the repo or domain.
+    **Answer (14 Nov):** GitHub Pages under user sksenapati007: https://sksenapati007.github.io/shipwright/ (Dock catalogue at .../dock/, Harbor at the site root or .../harbor/). Replace the example.invalid placeholder.
 9. **Pages relay.** Agent pages go through ntfy (public `ntfy.sh` or your own server) with a random 128-bit
    topic. The relay operator can read messages. Self-host, or add shared-key encryption of message bodies?
    *Default:* public ntfy.sh, no extra encryption.
+    **Answer (14 Nov):** Public ntfy.sh with end-to-end encryption of message bodies using a shared key that Harbor sets up (the relay cannot read the text).
 10. **GitHub sign-in.** Primary path is a fine-grained personal access token sent from Harbor. The QR "device
     flow" sign-in needs a GitHub OAuth app client ID that you register. Do you want to register one?
     *Default:* token path only; QR screen says "Add a token in Harbor".
+    **Answer (14 Nov):** Token from Harbor only. No GitHub OAuth app; the QR screen says 'Add a token in Harbor'.
 11. **Google (Calendar, Gmail, Drive snapshots).** Harbor signs in with Google Identity Services using your own
     Google Cloud client ID. Do you have one, or should Calendar rely on `.ics` import only?
     *Default:* `.ics` import works without Google; Google features wait for your client ID.
+    **Answer (14 Nov):** Add a step-by-step guide for creating a Google Cloud OAuth client ID. Harbor asks for the ID the first time a Google feature is used. No ID is committed.
 12. **Stocks ship data source.** Free quote APIs usually need a key or rate-limit heavily. Which provider
     (e.g. one with a free key you register), and which tickers by default?
     *Default:* ship built with a configurable provider URL and no default key.
+    **Answer (14 Nov):** No default data source; the user sets one later (add a guide with free providers). Default symbols (user): leading Indian stocks on NSE/BSE: indices ^NSEI (NIFTY 50) and ^BSESN (SENSEX) plus large caps RELIANCE.NS, TCS.NS, HDFCBANK.NS, INFY.NS, ICICIBANK.NS. The user may replace them.
 13. **Analytics ship.** What should it chart: Plausible, Google Analytics, GitHub repo traffic, or a JSON URL?
     *Default:* generic "chart a JSON URL" ship.
+    **Answer (14 Nov):** Generic JSON URL (keep).
 14. **News headlines lock screen.** Which RSS/Atom feeds should be preset, if any?
     *Default:* none; you add feeds in Settings or Harbor.
 
 ### Product behaviour (defaults chosen during the build)
-
+    **Answer (14 Nov):** Preset feeds: Indian news, world news and tech news (about 3 feeds each, max 10 total; verify each URL works before shipping). The user can edit the list later.
 15. **Open Wi-Fi networks are never auto-joined** (protects against fake hotspots with a known name). You can
     still join them by hand. *Default:* keep.
+    **Answer (14 Nov):** Never auto-join open networks (keep).
 16. **Reader defaults.** Mono font + Roomy spacing (matches the SnailOS look you shared); Serif and Normal in
     Settings. *Default:* Mono + Roomy.
+    **Answer (14 Nov):** Serif + Normal is the new default for book text (Noto Serif, normal spacing). Mono and Roomy stay as options.
 17. **Languages.** v1 is Latin-script only (fonts subset to Latin + Latin Extended + typographic punctuation;
     saves ~1.2 MB). Greek, Cyrillic or CJK books would show missing-glyph boxes. *Default:* Latin only.
+    **Answer (14 Nov):** Add Devanagari (Hindi) for book text. Needs a Noto Devanagari font and complex-script shaping (conjuncts, vowel-sign reordering); plan a shaping step and test with real Hindi EPUBs. Greek/Cyrillic: not requested.
 18. **Wi-Fi password field** shows the password in clear while typing (the keyboard widget has no masked mode).
     *Default:* clear text, noted for a later masked mode.
+    **Answer (14 Nov):** Mask the password: dots for each letter, the last typed letter shows briefly.
 19. **Lock screen live refresh.** GitHub issues / News every 30 min, Weather hourly, skipped below 20 % battery.
     *Default:* as listed; interval adjustable in Settings.
+    **Answer (14 Nov):** Quiet hours on by default, 23:00-07:00, with a Settings page to change the start and end times (and to switch them off).
 20. **Git identity.** Commits use a repo-local identity "Shubhendu Kumar" with your account email. Change with
     `git config user.name/user.email` in `shipwright/` if you want something else.
+    **Answer (14 Nov):** Use name 'catchshubu' and email 12647032+sksenapati007@users.noreply.github.com (set 14 Nov for future commits). Existing unpushed commits keep the old identity unless the user asks for a rewrite.
 21. **Greek and Cyrillic in the reader.** The font subset (5.5a) removed Greek and Cyrillic. Adding U+0370-03FF
     and U+0400-04FF costs about 100-150 KB of flash. Do you read books in these scripts?
     *Default:* Latin only.
+    **Answer (14 Nov):** Not requested (see Q17: Latin + Devanagari).
 22. **Grey patterns that stay.** Text no longer uses dither. These grey (dotted) patterns stay: the keyboard
     backdrop, the Blackjack red suits and the card back. Lua list hairlines become solid in 5.5b.
     *Default:* keep the patterns listed.
+    **Answer (14 Nov):** Keep the grey patterns (keyboard backdrop, Blackjack red suits, card back).
 23. **Dock catalogue URL.** There is no Settings row to type the Dock URL yet (it needs a keyboard screen). Harbor
     can send it in Phase 6. *Default:* set it from Harbor or in `/data/settings.json`.
     *Answered (6G):* Harbor now has a "Dock catalogue URL" field that writes `/data/backup/patch.json` (only
     `dock_url`), applied at the device's next start.
+    **Answer (14 Nov):** Resolved by Q8: the default Dock URL becomes https://sksenapati007.github.io/shipwright/dock/ ; Harbor can still change it.
 24. **Status line.** Your shell has no PS1, so the Claude Code status line is not set. Tell me what to show.
     *Recommended:* model · directory · git branch · context % used.
+    **Answer (14 Nov):** Status line set up 14 Nov: model · dir (branch) · ctx % · usage left · local time · IST time (~/.claude/statusline-command.sh).
 26. **GPIO0 as a light-sleep wake key.** The upper side key (GPIO0, a strap pin) can wake the device from light
     sleep. The chip reads strap pins only at reset, so this should be safe. Please confirm on the device.
     *Default:* GPIO0 is a wake source. *Where to change:* `kKeyPins` in `hal/esp32/power_esp32.cpp`.
+    **Answer (14 Nov):** Keep GPIO0 as a wake key; confirm on device that normal restarts are not affected.
 27. **Diagnostics Power page.** Hold Right on Diagnostics to open the Power page, hold Left to go back. Do you want
     a visible hint for this? *Default:* no hint.
+    **Answer (14 Nov):** Add a visible 'hold → power' hint on the Diagnostics key-hint bar.
 28. **Internal fast RAM (IRAM) limit.** IRAM code grew from 83 KB to 105 KB in Phase 6. The limit in
     `scripts/size_gate.py` went from 100 KB to 120 KB. The cause of the growth is not traced yet.
     *Default:* accept 120 KB; I trace the growth in Phase 9.
+    **Answer (14 Nov):** Accept the 120 KB IRAM limit now; trace the growth in Phase 9.
 29. **Harbor install limits.** Harbor installs only ships from the Dock catalogue (no books or art), and lists only
     the top folder of /books. *Default:* accept for v1.
+    **Answer (14 Nov):** Harbor shows /books subfolders and uploads EPUB/TXT into any folder (Dock stays ships only).
 30. **Blockfall as a built-in game.** Blockfall is written to /ships on every card, next to Snake and Blackjack.
     *Default:* built in. Say if you prefer it only in the Dock catalogue.
+    **Answer (14 Nov):** Keep Blockfall built in.
 31. **Home has 14 built-in rows.** Settings and Diagnostics are below the first screen. In Phase 7.5 I group the
     rows (Reading, Tools, System) and give Clock, Timer and Focus different icons. Tell me your preferred order.
+    **Answer (14 Nov):** Superseded by Q35 'Home size'.
 32. **Landscape reading scope.** Only the book page turns to landscape. The reader menu, search, notes and
     dictionary stay portrait. Word lookup and highlights are not available in landscape, and underlines are not
     drawn there. *Default:* accept for v1.
+    **Answer (14 Nov):** Accept for v1: landscape for book pages only.
 33. **Landscape key hints.** In landscape the key hints are a legend along the bottom, in key order. They are not
     next to the physical keys. The flipped landscape is only in Settings. Check on the device.
+    **Answer (14 Nov):** Keep the bottom legend in landscape.
 34. **Internal RAM.** Internal DRAM was 139,980 of 140,000 bytes after Phase 7.5. Phase 8 starts with a task that
     moves buffers to PSRAM to free at least 12 KB. *Default:* keep the 140,000-byte limit.
+    **Answer (14 Nov):** Resolved: 8M freed RAM (125.7 KB used). User then chose to LOWER the internal DRAM gate to 130 KB (apply in Phase 8.5, free RAM so the margin stays >= 4 KB under 130 KB).
+35. **Home size.** After Phase 8, Home has 20 built-in rows. In Phase 8.5 I plan to keep Reading and Tools on
+    Home and move the connected apps (News, Pages, Messages, Companion, Gmail, Drive, GitHub) into one "Connect"
+    entry that opens its own list. Pinned entries stay on top. *Default:* as described. Tell me another order.
+    **Answer (14 Nov):** Connect folder as planned: Home = pinned, Reading (Now Reading, Library, Browser, Dock), Tools, one 'Connect' entry (News, Pages, Messages, Companion, Gmail, Drive, GitHub), System, then ships.
 25. **Safe mode key combination.** Hold the bottom Left and Right keys during boot to start in safe mode.
     Back held at boot still starts the other firmware. Is this combination easy to press on your unit?
     *Default:* Left + Right at boot.
+    **Answer (14 Nov):** LEFT + RIGHT at boot (keep).
+36. **Old commit identity.** **Answer (14 Nov):** Rewrite the author of all existing commits to catchshubu and the
+    GitHub noreply address after Phase 9, before the first push.
 
 ## Decisions taken without you (autonomous run)
 
@@ -119,6 +157,7 @@ default I used so work could continue. Change any default and I will apply it.
 - 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
   on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
 - 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14: Phase 8 agents 8A, 8B, 8D, 8G, 8L and 8X wrote some code before their tests (test-first order not followed). The tests exist and are not weakened.
 - 2026-11-14: In-book search gets a Back-to-cancel key, and the file manager asks twice before it deletes a
   top-level folder such as /books or /ships (Phase 8 fixes from the 7.5 review).
 - 2026-11-14: Harbor time sync will keep the city that you chose on the device when the device rule already gives
@@ -153,4 +192,5 @@ default I used so work could continue. Change any default and I will apply it.
 | 6 | BLE sync, Harbor PWA, settings backup/restore, Dock URL from Harbor | (this commit) |
 | 7 | Clock, calendar, weather, Focus (to-do + Pomodoro), Reminders, Timer, city time zones with DST, Blockfall, Stocks. Image 3.12 MB | (this commit) |
 | 7.5 | Reader+: library and in-book search, StarDict dictionary, highlights and notes (export), reading stats, landscape reading, file manager, grouped Home. Image 3.17 MB | (this commit) |
-| 8 | Connections, GitHub, Pages, Messages, Companion, lock screen options, RSS, Gmail/Drive, Analytics | running |
+| 8 | Connections, GitHub ship, Pages over ntfy, Messages, Companion, 7 lock screen options with quiet wake, RSS/News, Gmail/Drive snapshots, Analytics; DRAM freed (127.2 KB). Image 3.24 MB | (this commit) |
+| 8.5 | (running) Now Reading + Reading Stats redesign, Coin toss ship, and all answered DEVLOG items (hosting, encryption, defaults, Home Connect folder, 130 KB DRAM gate) | queued |

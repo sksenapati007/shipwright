@@ -23,6 +23,7 @@ int g_pages = 0;
 char g_title_id[9] = "";
 char g_title[kTitleCap] = "";
 timeutil::Tz g_tz;
+int g_lines = -1;  // lines in the log, kept incrementally; -1 = not counted yet (counted once from the file)
 
 void copy_str(char* dst, size_t cap, const char* src) {
   size_t n = strlen(src);
@@ -139,11 +140,16 @@ void close_session(int64_t now) {
   snprintf(tail_s, sizeof tail_s, ",\"s\":%lld,\"e\":%lld,\"p\":%d}", (long long)g_start, (long long)end, g_pages);
   line += tail_s;
   if (!fsutil::jsonl_append(LOG_PATH, line.c_str())) return;
-  std::string all;
-  if (fsutil::read_file(LOG_PATH, all)) {
-    int n = 0;
-    each_line(all, [&](const std::string&) { n++; });
-    if (n > kKeepSessions + 40) fsutil::jsonl_trim(LOG_PATH, kKeepSessions);  // trim in batches, not every time
+  if (g_lines < 0) {  // first session since boot: one read to count what is already there (the new line included)
+    std::string all;
+    g_lines = 0;
+    if (fsutil::read_file(LOG_PATH, all)) each_line(all, [&](const std::string&) { g_lines++; });
+  } else {
+    g_lines++;
+  }
+  if (g_lines > kKeepSessions + 40) {  // trim in batches, not every time
+    fsutil::jsonl_trim(LOG_PATH, kKeepSessions);
+    g_lines = kKeepSessions;
   }
   write_summary(end);
 }
@@ -188,6 +194,7 @@ void reset() {
   g_start = g_last = 0;
   g_pages = 0;
   g_tz = timeutil::Tz{};
+  g_lines = -1;
 }
 
 bool compute(int64_t now, const timeutil::Tz& tz, Stats* out) {

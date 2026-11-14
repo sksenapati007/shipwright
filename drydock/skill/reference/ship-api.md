@@ -153,7 +153,7 @@ end
 | `ship.every(ms)` | Pulse interval, clamped to 250..60000; `0` turns pulses off |
 | `ship.later(fn)` | Run `fn` once after the next frame is on the panel. The place for fetches |
 | `ship.fetch(url, opts)` | Blocking HTTP or HTTPS request, returns `status, data, err`. Raises inside `launch` and `render` |
-| `ship.account(name)` | `true` when that account is linked. Always `false` for now. Ships never see tokens |
+| `ship.account(name)` | `true` when that account is linked. Accepts `"github"` or `"acct.github"`. Ships never see tokens |
 | `ship.link(name)` | In `press` or `later` only: opens the Connections screen for that account |
 | `ship.refresh("fast" or "clean")` | Waveform hint for the next paint |
 | `ship.now()` | Unix seconds |
@@ -247,8 +247,10 @@ end
   response that does not fit the 1 MiB Lua heap returns `"low memory"`.
 - Errors: `"offline"`, `"low memory"`, `"too large"`, `"not linked"`, `"host not allowed"`, `"bad json"`.
 - Coming in a later release (they raise "not available yet" now): `pick = {"a", "b.c"}` keeps only those dotted
-  JSON fields; `rows = "items"` with `each = function(row) ... end` streams an array and stops on `return false`;
-  `account = "github"` adds the user's credentials for hosts on that account's list.
+  JSON fields; `rows = "items"` with `each = function(row) ... end` streams an array and stops on `return false`.
+- `account = "github"` (or `"acct.github"`) adds the user's credentials for hosts on that account's list. The error is
+  `"not linked"` when the account is missing or unusable, and `"host not allowed"` when the URL is not https or its host
+  is not on the account's list. Credentials are sent only to the requested host, never to a host a redirect points at.
 - `drydock lint` serves canned fixtures for every literal URL: a 64 KB JSON document, HTTP 500, and offline (D011).
   Always handle `status ~= 200` and `nil`.
 

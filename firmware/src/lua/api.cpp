@@ -2,10 +2,12 @@
 
 #include "lua/api.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <string>
 
 extern "C" {
@@ -17,18 +19,24 @@ extern "C" {
 #include "budget.h"
 #include "hal/clock.h"
 #include "hal/fs.h"
+#include "hal/kv.h"
 #include "hal/net.h"
 #include "hal/power.h"
 #include "net/jsonfilter.h"
 #include "sys/fsutil.h"
 #include "sys/log.h"
 #include "sys/radio.h"
+#include "sys/secrets.h"
 
 // Lua errors are longjmps: no C++ object with a destructor may be alive across a call that can raise one (any
 // lua_push*/lua_new*/luaL_* that allocates). Each service below does its C++ work in a helper that returns before the
 // results are pushed.
 
 namespace lua::api {
+// Accounts (plan 3.1, 8B). 0: *hdr = "Name: prefix+token" (the ONLY place the token is copied, never into Lua);
+// 1: not linked or the record is unusable; 2: the URL is not https or its host is not on the account's list.
+// hdr is zeroed on any failure. Defined after the anonymous namespace; the tests call it directly.
+int account_header(const char* account, const char* url, char* hdr, size_t cap);
 namespace {
 
 enum class Ctx : uint8_t { Idle, Launch, Render, Press, Pulse, Later, Dock };
@@ -670,6 +678,187 @@ int ship_stash(lua_State* L) {
   return 2;
 }
 
+// ---------------------------------------------------------------- accounts
+
+// "github" or "acct.github" -> "acct.github". False when it is not a valid account name.
+bool acct_key(const char* name, char* out, size_t cap) {
+  if (!name || !*name) return false;
+  const int n = strncmp(name, "acct.", 5) == 0 ? snprintf(out, cap, "%s", name) : snprintf(out, cap, "acct.%s", name);
+  return n > 0 && (size_t)n < cap && sys::secrets::acct_name_ok(out);
+}
+
+// The fields of an account record that a request needs. Everything is a fixed buffer (no heap, no Lua).
+struct Acct {
+  char header[40];
+  char prefix[24];
+  char token[sys::secrets::kAcctValueMax + 1];
+  char hosts[6][40];
+  int nhosts;
+  bool have_header, have_prefix, have_token;
+  Acct() { memset((void*)this, 0, sizeof *this); }
+  ~Acct() { memset((void*)this, 0, sizeof *this); }
+};
+
+const char* ws(const char* p) {
+  while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+  return p;
+}
+
+// p at an opening quote. Decodes into out (cut to cap-1, `*cut` set when cut), leaves p after the closing quote.
+bool jstr(const char*& p, char* out, size_t cap, bool* cut) {
+  if (*p != '"') return false;
+  p++;
+  size_t n = 0;
+  if (cut) *cut = false;
+  while (*p && *p != '"') {
+    char c = *p++;
+    if (c == '\\') {
+      const char e = *p++;
+      if (!e) return false;
+      switch (e) {
+        case 'n': c = '\n'; break;
+        case 'r': c = '\r'; break;
+        case 't': c = '\t'; break;
+        case 'b': c = '\b'; break;
+        case 'f': c = '\f'; break;
+        case 'u':
+          for (int i = 0; i < 4 && isxdigit((unsigned char)*p); i++) p++;
+          c = '?';
+          break;
+        default: c = e;  // " \\ /
+      }
+    }
+    if (n + 1 < cap) out[n++] = c;
+    else if (cut) *cut = true;
+  }
+  out[n] = 0;
+  if (*p != '"') return false;
+  p++;
+  return true;
+}
+
+// Skips any JSON value (strings with escapes, nested containers, scalars).
+bool jskip(const char*& p, int depth) {
+  p = ws(p);
+  if (depth > 6) return false;
+  if (*p == '"') {
+    char tmp[2];
+    return jstr(p, tmp, sizeof tmp, nullptr);
+  }
+  if (*p == '{' || *p == '[') {
+    const char close = *p == '{' ? '}' : ']';
+    p = ws(p + 1);
+    if (*p == close) {
+      p++;
+      return true;
+    }
+    for (;;) {
+      if (close == '}') {
+        char k[2];
+        if (!jstr(p = ws(p), k, sizeof k, nullptr)) return false;
+        p = ws(p);
+        if (*p++ != ':') return false;
+      }
+      if (!jskip(p, depth + 1)) return false;
+      p = ws(p);
+      if (*p == close) {
+        p++;
+        return true;
+      }
+      if (*p++ != ',') return false;
+    }
+  }
+  if (!*p) return false;
+  while (*p && *p != ',' && *p != '}' && *p != ']') p++;  // number, true, false, null
+  return true;
+}
+
+// Reads the top-level members of the record only (a field name inside another string or array is never matched).
+bool acct_parse(const char* js, Acct* a) {
+  const char* p = ws(js);
+  if (*p++ != '{') return false;
+  p = ws(p);
+  if (*p == '}') return true;
+  for (;;) {
+    char key[16];
+    bool cut = false;
+    p = ws(p);
+    if (!jstr(p, key, sizeof key, &cut)) return false;
+    p = ws(p);
+    if (*p++ != ':') return false;
+    p = ws(p);
+    if (!cut && !strcmp(key, "header")) {
+      if (!jstr(p, a->header, sizeof a->header, &cut) || cut) return false;
+      a->have_header = true;
+    } else if (!cut && !strcmp(key, "prefix")) {
+      if (!jstr(p, a->prefix, sizeof a->prefix, &cut) || cut) return false;
+      a->have_prefix = true;
+    } else if (!cut && !strcmp(key, "token")) {
+      if (!jstr(p, a->token, sizeof a->token, &cut) || cut) return false;
+      a->have_token = true;
+    } else if (!cut && !strcmp(key, "hosts")) {
+      if (*p++ != '[') return false;
+      p = ws(p);
+      while (*p != ']') {
+        char h[40];
+        if (!jstr(p, h, sizeof h, &cut)) return false;
+        if (!cut && a->nhosts < 6) snprintf(a->hosts[a->nhosts++], sizeof a->hosts[0], "%s", h);
+        p = ws(p);
+        if (*p == ',') p = ws(p + 1);
+        else if (*p != ']') return false;
+      }
+      p++;
+    } else if (!jskip(p, 0)) {
+      return false;
+    }
+    p = ws(p);
+    if (*p == '}') return true;
+    if (*p++ != ',') return false;
+  }
+}
+
+// The host of an https URL, lowercased, port dropped. False for anything else, userinfo included.
+bool https_host(const char* url, char* out, size_t cap) {
+  if (strncasecmp(url, "https://", 8) != 0) return false;
+  const char* a = url + 8;
+  size_t n = 0;
+  while (a[n] && a[n] != '/' && a[n] != '?' && a[n] != '#') n++;  // the authority
+  if (n == 0) return false;
+  size_t hn = n;
+  for (size_t i = 0; i < n; i++) {
+    if (a[i] == '@' || a[i] == '\\' || (unsigned char)a[i] <= 0x20) return false;
+    if (a[i] == ':') {
+      hn = i;
+      break;
+    }
+  }
+  if (hn < n) {  // :port, digits only, 1 to 65535
+    long port = 0;
+    if (n - hn - 1 == 0 || n - hn - 1 > 5) return false;
+    for (size_t i = hn + 1; i < n; i++) {
+      if (a[i] < '0' || a[i] > '9') return false;
+      port = port * 10 + (a[i] - '0');
+    }
+    if (port < 1 || port > 65535) return false;
+  }
+  if (hn == 0 || hn + 1 > cap) return false;
+  for (size_t i = 0; i < hn; i++) out[i] = (char)tolower((unsigned char)a[i]);
+  out[hn] = 0;
+  return true;
+}
+
+bool header_name_ok(const char* s) {
+  if (!*s) return false;
+  for (; *s; s++)
+    if (!isalnum((unsigned char)*s) && *s != '-') return false;
+  return true;
+}
+bool value_ok(const char* s) {  // no control characters: a CR or LF would split the header
+  for (; *s; s++)
+    if ((unsigned char)*s < 0x20 || *s == 0x7f) return false;
+  return true;
+}
+
 // ---------------------------------------------------------------- fetch
 
 struct Coll {
@@ -912,7 +1101,7 @@ int ship_fetch(lua_State* L) {
   const char* method = "GET";
   const char* body = nullptr;
   size_t body_len = 0;
-  bool account = false;
+  const char* account_name = nullptr;  // stays on the Lua stack (the option value), so the pointer is valid
   net::jsonfilter::Picks picks;
   bool have_pick = false;
   const char* rows_path = nullptr;
@@ -958,15 +1147,29 @@ int ship_fetch(lua_State* L) {
     }
     if ((rows_path != nullptr) != (each_idx != 0)) return luaL_argerror(L, 2, "rows and each go together");
     lua_getfield(L, 2, "account");
-    account = !lua_isnil(L, -1);
+    if (!lua_isnil(L, -1)) {
+      if (lua_type(L, -1) != LUA_TSTRING) return luaL_argerror(L, 2, "account is a connection name such as \"github\"");
+      account_name = lua_tostring(L, -1);
+    }
   }
   const bool filtered = have_pick || rows_path;
   const char* err = nullptr;
   sys::radio::Status rs = sys::radio::Status::Ok;
   int status = 0;
   Coll c;
-  if (account) {
-    err = "not linked";  // no accounts exist before 8B
+  // The auth header lives in this stack buffer only (never in a Lua string) and is wiped on every way out.
+  struct AuthLine {
+    char s[sys::secrets::kAcctValueMax + 64];
+    AuthLine() { s[0] = 0; }
+    ~AuthLine() { memset(s, 0, sizeof s); }
+  } auth;
+  if (account_name) {
+    const int ar = account_header(account_name, url, auth.s, sizeof auth.s);
+    if (ar == 1) err = "not linked";
+    else if (ar == 2) err = "host not allowed";
+  }
+  if (err) {
+    // refused before the radio is touched
   } else if (hal::power::psram_free() < budget::PSRAM_FREE_FLOOR) {
     err = "low memory";
   } else if ((rs = sys::radio::wifi_acquire()) != sys::radio::Status::Ok) {
@@ -983,6 +1186,7 @@ int ship_fetch(lua_State* L) {
     static const char* const JSON_T = "Content-Type: application/json";
     static const char* const TEXT_T = "Content-Type: text/plain";
     if (body) rq.hdr[0] = (body_len && (body[0] == '{' || body[0] == '[')) ? JSON_T : TEXT_T;
+    if (account_name) rq.hdr[1] = auth.s;
     status = hal::net::http(rq, coll_sink, &c, budget::FETCH_RESPONSE_MAX);
     sys::radio::wifi_release();  // the 60 s linger keeps repeated fetches cheap
     if (c.err == 1 || status == -3) err = "too large";
@@ -1091,8 +1295,9 @@ int ship_link(lua_State* L) {
 }
 
 int ship_account(lua_State* L) {
-  luaL_checkstring(L, 1);
-  lua_pushboolean(L, 0);  // ponytail: no connections exist before 8B, upgrade path: look the account up in sys/secrets.
+  const char* name = luaL_checkstring(L, 1);
+  char key[sys::secrets::kAcctNameMax + 2];
+  lua_pushboolean(L, acct_key(name, key, sizeof key) && sys::secrets::acct_exists(key));
   return 1;
 }
 
@@ -1191,6 +1396,32 @@ bool invoke(Ctx c, int nargs) {
 }
 
 }  // namespace
+
+int account_header(const char* account, const char* url, char* hdr, size_t cap) {
+  if (hdr && cap) hdr[0] = 0;
+  char key[sys::secrets::kAcctNameMax + 2];
+  if (!hdr || !cap || !url || !acct_key(account, key, sizeof key)) return 1;
+  char raw[sys::secrets::kAcctValueMax + 8];
+  Acct a;
+  int rc = 1;
+  if (hal::kv::get(sys::secrets::kNs, key, raw, sizeof raw) && acct_parse(raw, &a) && a.have_token && a.nhosts > 0 &&
+      header_name_ok(a.have_header ? a.header : "Authorization") && value_ok(a.token) && value_ok(a.prefix)) {
+    char host[48];
+    bool listed = false;
+    if (https_host(url, host, sizeof host)) {
+      for (int i = 0; i < a.nhosts && !listed; i++) listed = strcasecmp(a.hosts[i], host) == 0;
+    }
+    if (!listed) {
+      rc = 2;
+    } else {
+      const int n = snprintf(hdr, cap, "%s: %s%s", a.have_header ? a.header : "Authorization", a.prefix, a.token);
+      if (n > 0 && (size_t)n < cap) rc = 0;
+      else memset(hdr, 0, cap);
+    }
+  }
+  memset(raw, 0, sizeof raw);
+  return rc;
+}
 
 namespace {
 bool g_have_seed = false;

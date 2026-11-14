@@ -32,7 +32,7 @@ const char* const kRepName[3] = {"none", "daily", "weekly"};
 Phase g_phase = Phase::List;
 int g_sel = 0, g_top = 0;
 char g_msg[48] = "";
-ui::Keyboard g_kb;
+ui::Keyboard& g_kb_ref() { return ui::shared_keyboard(); }  // shared heap keyboard (8M DRAM move)
 char g_title[R::kTitleCap] = "";
 Pick g_pick = {2026, 1, 1, 9, 0, 0, 0};
 // Menu (Done / Snooze / Delete / Cancel) for the selected reminder
@@ -198,7 +198,7 @@ void key_list(input::Key k, bool held) {
         if (R::count() >= R::kMax) {
           say("List full");
         } else {
-          g_kb.open("Reminder title", "", R::kTitleCap - 1, true);
+          g_kb_ref().open("Reminder title", "", R::kTitleCap - 1, true);
           g_title[0] = 0;
           g_phase = Phase::Title;
         }
@@ -212,14 +212,14 @@ void key_list(input::Key k, bool held) {
 }
 
 void key_title(input::Key k, bool held) {
-  const ui::Keyboard::Result r = g_kb.key(k, held);
+  const ui::Keyboard::Result r = g_kb_ref().key(k, held);
   if (r == ui::Keyboard::Result::Cancel) {
     g_phase = Phase::List;
   } else if (r == ui::Keyboard::Result::Submit) {
-    if (!g_kb.text()[0]) {
+    if (!g_kb_ref().text()[0]) {
       say("Type a title first");
     } else {
-      snprintf(g_title, sizeof g_title, "%s", g_kb.text());
+      snprintf(g_title, sizeof g_title, "%s", g_kb_ref().text());
       pick_init();
       g_msg[0] = 0;
       g_phase = Phase::Picker;
@@ -235,7 +235,7 @@ void key_picker(input::Key k, bool held) {
   switch (k) {
     case input::Key::Back:
       if (held) return;
-      g_kb.open("Reminder title", g_title, R::kTitleCap - 1, true);
+      g_kb_ref().open("Reminder title", g_title, R::kTitleCap - 1, true);
       g_phase = Phase::Title;
       break;
     case input::Key::Prev: g_pick.field = g_pick.field == 0 ? 5 : g_pick.field - 1; break;
@@ -332,7 +332,7 @@ void draw_list(Painter& p) {
 
 void draw_title() {
   ui::Canvas c(hal::display::fb());
-  g_kb.draw(c, ui::chrome::TOP_H, false);
+  g_kb_ref().draw(c, ui::chrome::TOP_H, false);
   Painter p(hal::display::fb());
   sysui::top_bar(p, "New reminder");
   sysui::hint_bar(p, "cancel", "type", "", "");
@@ -411,7 +411,7 @@ void reset() {
   g_title[0] = 0;
   g_menu = ui::Dialog();
   g_menu_id = 0;
-  g_kb = ui::Keyboard();
+  g_kb_ref() = ui::Keyboard();
 }
 
 }  // namespace reminders_app

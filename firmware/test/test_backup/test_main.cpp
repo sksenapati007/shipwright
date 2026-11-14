@@ -171,6 +171,14 @@ static void seed_settings() {
   sys::settings::save();
 }
 
+void test_lock_screen_keys_validate() {
+  bk::Parsed p;
+  const char* ok = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"news\",\"lock.every\":-1,\"lock.quiet\":true}}";
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(ok, strlen(ok), &p)));
+  const char* bad = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"hologram\"}}";
+  TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(bad, strlen(bad), &p))) != 0);
+}
+
 void test_build_saves_whitelisted_settings_and_no_secrets() {
   seed_settings();
   sys::secrets::wifi_save("HomeNet", "hunter2hunter2");
@@ -530,6 +538,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_vectors_file_agrees_with_the_validator);
   RUN_TEST(test_harbor_keep_is_not_restorable_nor_exported);
+  RUN_TEST(test_lock_screen_keys_validate);
   RUN_TEST(test_build_saves_whitelisted_settings_and_no_secrets);
   RUN_TEST(test_restore_round_trip_merges_and_leaves_secrets_alone);
   RUN_TEST(test_stamp_and_create_name);

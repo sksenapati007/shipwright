@@ -4,6 +4,23 @@
   "base": "https://example.invalid/dock/",
   "items": [
     {
+      "id": "analytics",
+      "kind": "ship",
+      "title": "Analytics",
+      "summary": "Chart any numeric series from a JSON URL you configure (no default URL).",
+      "author": "Shipwright",
+      "version": "1.0.0",
+      "api": 1,
+      "tags": [
+        "finance",
+        "chart"
+      ],
+      "accounts": [],
+      "path": "ships/analytics.lua",
+      "size": 8423,
+      "sha256": "56ec88a6d122615b99d330573cb6aaaeeb0dcc7258b61c313bf4f9b7a4db703a"
+    },
+    {
       "id": "blackjack",
       "kind": "ship",
       "title": "Blackjack",
@@ -36,6 +53,25 @@
       "path": "ships/blockfall.lua",
       "size": 7287,
       "sha256": "ddb43ee1ef98e30445cede7ccd67b9ed785761f3aa0af3dd4e846ba75097bba1"
+    },
+    {
+      "id": "github",
+      "kind": "ship",
+      "title": "GitHub",
+      "summary": "Open issues, review requests and notifications from GitHub. Sign in under Connections.",
+      "author": "Shipwright",
+      "version": "1.0.0",
+      "api": 1,
+      "tags": [
+        "tool",
+        "dev"
+      ],
+      "accounts": [
+        "github"
+      ],
+      "path": "ships/github.lua",
+      "size": 8098,
+      "sha256": "3ec11d83fd8d727d4105bf53d7ee033e4a194ea39d2e92fdf0cbdd240521d8f0"
     },
     {
       "id": "snake",

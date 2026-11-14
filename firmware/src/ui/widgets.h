@@ -137,5 +137,8 @@ class Keyboard {
 // A Keyboard (about 1.4 KB) kept on the heap instead of in static DRAM: created on first use and stored in `slot`.
 // For screens that type text rarely, so internal DRAM stays under the size_gate ceiling.
 Keyboard& lazy_keyboard(Keyboard*& slot);
+// One heap Keyboard shared by the Wi-Fi, Browser, Reminders, Focus and Settings screens (only one is ever open).
+// Callers reset it with `shared_keyboard() = Keyboard()` when they enter, as they did with their own copy.
+Keyboard& shared_keyboard();
 
 }  // namespace ui

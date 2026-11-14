@@ -570,6 +570,40 @@ void test_search_jump_lands_on_the_hit_in_landscape() {
   check_page_in_geometry(reader::Orient::Landscape);
 }
 
+// Back between chapters stops the search: partial results are kept, shown with "Search stopped", and the Back that
+// stopped it does not also leave the results.
+static void press_back_at_chapter_two(int chapter, int) {
+  if (chapter == 2) H::input_push(hal::input::Back, 1);
+}
+void test_back_stops_the_search_and_keeps_the_partial_results() {
+  boot_shell();
+  open_book("epub3_nav.epub");
+  br::set_search_progress_hook(press_back_at_chapter_two);
+  search_in_book("xacfs");
+  br::set_search_progress_hook(nullptr);
+  TEST_ASSERT_EQUAL((int)br::Mode::Results, (int)br::mode());
+  step(3);
+  check_golden("reader_plus_search_stopped");
+  tap(BACK);  // the swallowed release of the stopping Back
+  TEST_ASSERT_EQUAL((int)br::Mode::Results, (int)br::mode());
+  tap(OK);  // the hit found before the stop is still there
+  TEST_ASSERT_EQUAL((int)br::Mode::Page, (int)br::mode());
+  TEST_ASSERT_EQUAL_UINT16(1, br::page_at().spine);
+  TEST_ASSERT_NOT_NULL(strstr(page_text().c_str(), "xacfs"));
+}
+
+// Select mode has its own hint bar instead of the reading one (shelf / page counter / prev / next).
+void test_select_mode_shows_its_own_hint_bar() {
+  boot_shell();
+  open_book("epub3_nav.epub");
+  menu_choose(M_LOOKUP);
+  TEST_ASSERT_EQUAL((int)br::Mode::Select, (int)br::mode());
+  step(3);
+  check_golden("reader_plus_select_hints");
+  tap(BACK);
+  TEST_ASSERT_EQUAL((int)br::Mode::Page, (int)br::mode());
+}
+
 // ---------------------------------------------------------------------------------------------- dictionary
 
 void test_dictionary_push_and_pop_returns_to_the_same_page() {
@@ -604,6 +638,8 @@ int main() {
   RUN_TEST(test_full_menu_last_row_is_not_clipped);
   RUN_TEST(test_search_jump_lands_on_the_hit_in_portrait);
   RUN_TEST(test_search_jump_lands_on_the_hit_in_landscape);
+  RUN_TEST(test_back_stops_the_search_and_keeps_the_partial_results);
+  RUN_TEST(test_select_mode_shows_its_own_hint_bar);
   RUN_TEST(test_dictionary_push_and_pop_returns_to_the_same_page);
   return UNITY_END();
 }

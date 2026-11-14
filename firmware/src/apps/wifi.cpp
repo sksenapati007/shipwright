@@ -53,7 +53,7 @@ char g_conn[sec::kSsidMax + 1] = "";
 char g_target[sec::kSsidMax + 1] = "";  // network being joined / forgotten
 char g_psk[sec::kPskMax + 1] = "";
 bool g_target_open = false;
-ui::Keyboard g_kb;
+ui::Keyboard& g_kb_ref() { return ui::shared_keyboard(); }  // shared heap keyboard (8M DRAM move)
 
 void set_phase(Phase p) {
   g_phase = p;
@@ -245,7 +245,7 @@ void key_list(input::Key k, bool held) {
         snprintf(g_target, sizeof g_target, "%s", r.ssid);
         char prompt[48];
         snprintf(prompt, sizeof prompt, "Password: %.30s", r.ssid);
-        g_kb.open(prompt, "", sec::kPskMax, true);
+        g_kb_ref().open(prompt, "", sec::kPskMax, true);
         g_msg[0] = 0;
         set_phase(Phase::Password);
       }
@@ -262,12 +262,12 @@ void key(input::Key k, bool held) {
       return;  // blocking work in tick(); keys are ignored meanwhile
     case Phase::List: key_list(k, held); return;
     case Phase::Password: {
-      const ui::Keyboard::Result r = g_kb.key(k, held);
+      const ui::Keyboard::Result r = g_kb_ref().key(k, held);
       if (r == ui::Keyboard::Result::Cancel) {
         g_msg[0] = 0;
         set_phase(Phase::List);
       } else if (r == ui::Keyboard::Result::Submit) {
-        submit_password(g_kb.text());
+        submit_password(g_kb_ref().text());
       } else if (r == ui::Keyboard::Result::Changed) {
         g_msg[0] = 0;
         shell::mark_dirty();
@@ -341,7 +341,7 @@ void draw_list(Painter& p) {
 void draw() {
   if (g_phase == Phase::Password) {
     ui::Canvas c(hal::display::fb());
-    g_kb.draw(c, ui::chrome::TOP_H, false);
+    g_kb_ref().draw(c, ui::chrome::TOP_H, false);
     Painter p(hal::display::fb());  // the SDK keyboard's prompt slot draws nothing on this target: draw it here
     sysui::top_bar(p, "Wi-Fi");
     sysui::hint_bar(p, "cancel", "type", "", "");

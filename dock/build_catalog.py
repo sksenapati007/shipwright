@@ -30,6 +30,8 @@ META = {
     "snake": {"summary": "Classic snake on a dot-grid board. Arrows steer, OK pauses.", "author": "Shipwright", "tags": ["game", "arcade"]},
     "blockfall": {"summary": "Falling-blocks puzzle on a 10x20 dot grid. Move, turn, drop, clear rows.", "author": "Shipwright", "tags": ["game", "puzzle"]},
     "blackjack": {"summary": "Beat the dealer to 21. Hit, stand and double down.", "author": "Shipwright", "tags": ["game", "cards"]},
+    "analytics": {"summary": "Chart any numeric series from a JSON URL you configure (no default URL).", "author": "Shipwright", "tags": ["finance", "chart"]},
+    "github": {"summary": "Open issues, review requests and notifications from GitHub. Sign in under Connections.", "author": "Shipwright", "tags": ["tool", "dev"]},
     "stocks": {"summary": "Day chart with MA10 and MA20 for any JSON price endpoint you configure (no key built in).", "author": "Shipwright", "tags": ["finance", "chart"]},
 }
 

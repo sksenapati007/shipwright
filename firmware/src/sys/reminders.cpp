@@ -7,13 +7,16 @@
 #include <algorithm>
 #include <string>
 
+#include <new>
+
 #include "hal/fs.h"
+#include "hal/power.h"
 #include "sys/alarm.h"
 #include "sys/fsutil.h"
 
 namespace sys::reminders {
 namespace {
-Item g_items[kMax];
+Item* g_items = nullptr;  // PSRAM (8M DRAM move), allocated once by load()
 int g_n = 0;
 bool g_loaded = false;
 uint32_t g_next_id = 1;
@@ -124,13 +127,13 @@ bool mutate(F f) {
   Item backup[kMax];
   const int bn = g_n;
   const uint32_t bid = g_next_id;
-  memcpy(backup, g_items, sizeof g_items);
+  memcpy(backup, g_items, sizeof(Item) * kMax);
   if (!f()) {
     return false;
   }
   sort_items();
   if (save()) return true;
-  memcpy(g_items, backup, sizeof g_items);
+  memcpy(g_items, backup, sizeof(Item) * kMax);
   g_n = bn;
   g_next_id = bid;
   return false;
@@ -172,6 +175,8 @@ int64_t next_due_after(const timeutil::Tz& tz, int64_t due, Repeat rep, int64_t 
 int64_t effective_due(const Item& it) { return it.snooze > it.due ? it.snooze : it.due; }
 
 void reset() {
+  if (g_items) hal::power::psram_free_block(g_items);
+  g_items = nullptr;
   g_n = 0;
   g_loaded = false;
   g_next_id = 1;
@@ -182,6 +187,11 @@ bool load() {
   g_n = 0;
   g_next_id = 1;
   g_loaded = false;
+  if (!g_items) {
+    void* m = hal::power::psram_alloc(sizeof(Item) * kMax);
+    if (!m) return false;
+    g_items = new (m) Item[kMax];
+  }
   if (!hal::fs::mounted()) return false;
   std::string text;
   if (hal::fs::exists(PATH) || hal::fs::exists("/data/reminders.jsonl.tmp")) {

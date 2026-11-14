@@ -29,7 +29,7 @@ constexpr uint32_t kFocus = 0, kBreak = 1;
 Phase g_phase = Phase::List;
 int g_sel = 0, g_top = 0;
 char g_msg[48] = "";
-ui::Keyboard g_kb;
+ui::Keyboard& g_kb_ref() { return ui::shared_keyboard(); }  // shared heap keyboard (8M DRAM move)
 ui::Dialog g_menu;
 char g_menu_title[F::kLabelCap] = "";
 char g_menu_msg[48] = "";
@@ -173,7 +173,7 @@ void key_list(input::Key k, bool held) {
         if (F::todo_count() >= F::kMaxTasks) {
           say("List full");
         } else {
-          g_kb.open("New task", "", F::kLabelCap - 1, true);
+          g_kb_ref().open("New task", "", F::kLabelCap - 1, true);
           g_phase = Phase::Title;
         }
       } else if (const F::Task* t = F::todo_at(g_sel - 2)) {
@@ -186,14 +186,14 @@ void key_list(input::Key k, bool held) {
 }
 
 void key_title(input::Key k, bool held) {
-  const ui::Keyboard::Result r = g_kb.key(k, held);
+  const ui::Keyboard::Result r = g_kb_ref().key(k, held);
   if (r == ui::Keyboard::Result::Cancel) {
     g_phase = Phase::List;
   } else if (r == ui::Keyboard::Result::Submit) {
-    if (!g_kb.text()[0]) {
+    if (!g_kb_ref().text()[0]) {
       say("Type a task first");
     } else {
-      const uint32_t id = F::todo_add(g_kb.text());
+      const uint32_t id = F::todo_add(g_kb_ref().text());
       if (id) {
         for (int i = 0; i < F::todo_count(); i++)
           if (F::todo_at(i)->id == id) g_sel = i + 2;
@@ -332,7 +332,7 @@ void draw_list(Painter& p) {
 
 void draw_title() {
   ui::Canvas c(hal::display::fb());
-  g_kb.draw(c, ui::chrome::TOP_H, false);
+  g_kb_ref().draw(c, ui::chrome::TOP_H, false);
   Painter p(hal::display::fb());
   sysui::top_bar(p, "New task");
   sysui::hint_bar(p, "cancel", "type", "", "");
@@ -439,7 +439,7 @@ void reset() {
   g_shown = -1;
   g_menu = ui::Dialog();
   g_menu_id = 0;
-  g_kb = ui::Keyboard();
+  g_kb_ref() = ui::Keyboard();
 }
 
 }  // namespace focus

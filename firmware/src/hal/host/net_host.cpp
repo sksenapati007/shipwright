@@ -23,6 +23,7 @@ bool g_live = false, g_on = false, g_joined = false, g_join_ok = true, g_assume 
 std::vector<hal::net::Ap> g_aps;
 int64_t g_ntp = 0;
 std::vector<hal::host::NetCall> g_calls;
+void (*g_activity)() = nullptr;
 
 bool read_file(const std::string& path, std::string& out) {
   FILE* f = fopen(path.c_str(), "rb");
@@ -46,6 +47,20 @@ int deliver(int status, const std::string& body, hal::net::Sink sink, void* ctx,
 
 int g_popens = 0;
 
+// Same authority (host[:port]) in both URLs; mirrors the device HAL's cross-host header rule.
+bool same_host(const char* a, const char* b) {
+  auto auth = [](const char* u, size_t* n) {
+    const char* p = strstr(u, "://");
+    p = p ? p + 3 : u;
+    *n = strcspn(p, "/?#");
+    return p;
+  };
+  size_t na, nb;
+  const char* pa = auth(a, &na);
+  const char* pb = auth(b, &nb);
+  return na == nb && strncasecmp(pa, pb, na) == 0;
+}
+
 bool safe_url(const char* u) {
   // ponytail: live mode only; http(s) scheme only (no option or file:// injection), nothing that could break out of single quotes; replace curl with a socket client if live use grows.
   if (strncmp(u, "http://", 7) != 0 && strncmp(u, "https://", 8) != 0) return false;
@@ -65,6 +80,7 @@ void net_reset() {
   g_aps.clear();
   g_ntp = 0;
   g_calls.clear();
+  g_activity = nullptr;
   g_popens = 0;
 }
 int net_popen_count() { return g_popens; }
@@ -95,10 +111,12 @@ void net_set_aps(const std::vector<net::Ap>& aps) { g_aps = aps; }
 void net_set_join_result(bool ok) { g_join_ok = ok; }
 void net_set_ntp_time(int64_t unix) { g_ntp = unix; }
 const std::vector<NetCall>& net_calls() { return g_calls; }
+void net_set_activity_hook(void (*fn)()) { g_activity = fn; }
 }  // namespace hal::host
 
 namespace hal::net {
 bool wifi_on() {
+  if (g_activity) g_activity();
   if (!g_wifi_on_ok) return false;
   g_on = true;
   return true;
@@ -124,6 +142,7 @@ bool joined() { return g_on && (g_joined || g_assume); }
 
 int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
   if (!r.url) return -1;
+  if (g_activity) g_activity();
   // Redirects are followed here like the device HAL does (net::next_hop): up to kMaxRedirects hops, relative
   // Location resolved, no https -> http downgrade. Every request, hop included, is recorded in net_calls().
   char url[::net::kMaxUrl + 1];
@@ -131,7 +150,13 @@ int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
   strcpy(url, r.url);
   const char* method = r.method ? r.method : "GET";
   for (int hops = 0;; hops++) {
-    g_calls.push_back({method, url});
+    {
+      hal::host::NetCall nc{method, url, {}};
+      const bool same = same_host(r.url, url);
+      for (int i = 0; i < 6 && r.hdr[i]; i++)
+        if (same || strncasecmp(r.hdr[i], "Content-Type:", 13) == 0) nc.hdrs.push_back(r.hdr[i]);
+      g_calls.push_back(nc);
+    }
     auto it = g_fx.find(url);
     if (it == g_fx.end()) break;
     if (::net::is_redirect_status(it->second.status) && !it->second.location.empty()) {

@@ -11,7 +11,9 @@ install into one project instead of your home directory, `--force` to overwrite,
 
 A ship is one Lua file (131,072 bytes or less) that draws a screen with `ui.*` calls and reacts to five keys. The
 OS owns the e-ink panel; you only describe the frame. Read `reference/ship-api.md` before writing: it lists every
-call, limit and lint rule. Start from an example:
+call, limit and lint rule. To page the user from a session (ask a question, wait for the answer, continue a thread), read
+`reference/pages.md` and use `drydock/page/shipwright-page` (run it from the repo path).
+Start from an example:
 
 - `examples/hello.lua`: smallest ship, one `render` function.
 - `examples/counter.lua`: keys, a selection, save and restore.

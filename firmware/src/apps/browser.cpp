@@ -86,7 +86,7 @@ std::vector<Mark> g_marks;
 bool g_marks_loaded = false;
 std::vector<Item> g_items;
 int g_sel = 0, g_scroll = 0;
-ui::Keyboard g_kb;
+ui::Keyboard& g_kb_ref() { return ui::shared_keyboard(); }  // shared heap keyboard (8M DRAM move)
 Mode g_entry_from = Mode::Home;
 
 // ---------------------------------------------------------------------------------------------- small helpers
@@ -737,7 +737,7 @@ void start_page(const char* url, bool prefer_net) {
 
 void open_entry(Mode from) {
   g_entry_from = from;
-  g_kb.open("Search or enter address", "", 120, true);
+  g_kb_ref().open("Search or enter address", "", 120, true);
   g_mode = Mode::Entry;
   shell::mark_dirty();
 }
@@ -927,14 +927,14 @@ void key(input::Key k, bool held) {
       }
       return;
     case Mode::Entry: {
-      const ui::Keyboard::Result r = g_kb.key(k, held);
+      const ui::Keyboard::Result r = g_kb_ref().key(k, held);
       if (r == ui::Keyboard::Result::Cancel) {
         g_mode = g_entry_from;
         if (g_mode == Mode::Page && !g_s.is_open()) g_mode = Mode::Home;
         shell::mark_dirty();
       } else if (r == ui::Keyboard::Result::Submit) {
         char text[ui::Keyboard::TEXT_CAP];
-        snprintf(text, sizeof text, "%s", g_kb.text());
+        snprintf(text, sizeof text, "%s", g_kb_ref().text());
         submit_entry(text);
       } else if (r != ui::Keyboard::Result::None) {
         shell::mark_dirty();
@@ -956,7 +956,7 @@ void draw() {
     case Mode::Page: draw_page(); if (g_mode == Mode::Error) draw_error(); break;
     case Mode::Entry: {
       ui::Canvas c(hal::display::fb());
-      g_kb.draw(c, ui::chrome::TOP_H, false);
+      g_kb_ref().draw(c, ui::chrome::TOP_H, false);
       ui::chrome::Painter p(hal::display::fb());
       sysui::top_bar(p, "Browser");
       sysui::hint_bar(p, "cancel", "type", "", "");

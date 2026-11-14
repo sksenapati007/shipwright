@@ -27,6 +27,11 @@ constexpr int HINT_SLOT_W = SCREEN_W / HINT_SLOTS;
 constexpr int HINT_PAD = 8;        // a hint label may use its slot minus this
 constexpr int STATUS_LINE_H = 34;  // optional line above the hint bar
 
+// ---- QR sign-in screen (Connections) ----
+constexpr int QR_BOX = 296;    // square the QR code is drawn in
+constexpr int QR_TOP = 16;     // content top to the box
+constexpr int BLOCK_GAP = 18;  // between stacked blocks of text
+
 // ---- columns ----
 constexpr int ICON_PX = gfx::ICON_PX;
 constexpr int ICON_PX_2X = gfx::ICON_PX_2X;

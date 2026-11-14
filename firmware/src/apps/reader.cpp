@@ -19,6 +19,7 @@
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
+#include "hal/input.h"
 #include "hal/net.h"
 #include "hal/power.h"
 #include "reader/notes.h"
@@ -89,6 +90,8 @@ ui::Keyboard& kbd() { return ui::lazy_keyboard(g_kbp); }
 ::reader::search::Search g_search;
 char g_query[::reader::search::QUERY_MAX + 1] = "";  // last in-book search text (prefills the keyboard)
 void (*g_progress_hook)(int, int) = nullptr;
+bool g_search_stopped = false;  // Back cut the search short: the partial results are shown with "Search stopped"
+bool g_swallow_back = false;    // the Back that stopped it is still down: its release must not leave the results
 MenuEntry g_entries[MAX_MENU_ENTRIES];
 int g_nentries = 0;
 ::reader::select::Selector g_selector;  // Mode::Select: the word cursor on the current page
@@ -474,15 +477,23 @@ void run_search() {
     return;
   }
   g_s.set_build_hook(search_build_hook, nullptr);
+  g_search_stopped = false;
   uint32_t last = 0;
   bool first = true;
-  do {
+  for (;;) {
     const uint32_t now = hal::clock::millis();
     const bool show = first || now - last >= kSearchFrameMs;
     draw_searching(g_search.chapter() + 1, g_search.chapters(), show);
     if (show) last = now;
     first = false;
-  } while (g_search.step());
+    if (!g_search.step()) break;
+    // Back between chapters stops the search; what was found so far stays.
+    if (hal::input::raw() & hal::input::Back) {
+      g_search_stopped = true;
+      g_swallow_back = true;
+      break;
+    }
+  }
   g_s.set_build_hook(working_frame, nullptr);
   g_mode = Mode::Results;
   g_sel = g_scroll = 0;
@@ -594,6 +605,10 @@ void draw_page() {
     ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, nullptr, g_s.orientation());
     g_selector.draw(hal::display::fb());
     ::reader::draw_chrome(hal::display::fb(), f, g_s.orientation());
+    // Select mode has its own hints (selection is portrait only): Left/Right = previous/next word; Up/Down keys move lines.
+    ui::chrome::Painter hp(hal::display::fb());
+    if (g_selector.extending()) sysui::hint_bar(hp, "cancel", "done", "prev", "next");
+    else sysui::hint_bar(hp, "back", "select", "prev", "next");
     return;
   }
   ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, &f, g_s.orientation());
@@ -692,7 +707,8 @@ void draw_results() {
   const char* const hints[4] = {"edit", n ? "jump" : "", "up", "down"};
   char st[48];
   if (n > 0) {
-    if (g_search.capped()) snprintf(st, sizeof st, "First %d matches", n);
+    if (g_search_stopped) snprintf(st, sizeof st, "Search stopped, %d found", n);
+    else if (g_search.capped()) snprintf(st, sizeof st, "First %d matches", n);
     else snprintf(st, sizeof st, "%d of %d matches", g_sel + 1, n);
     char head[64];
     snprintf(head, sizeof head, "Search: %.40s", g_query);
@@ -704,7 +720,7 @@ void draw_results() {
   char l1[64];
   snprintf(l1, sizeof l1, "Nothing found for \"%.40s\"", g_query);
   sysui::draw_note(p, ui::chrome::Painter::content_rect(), nullptr, "No matches",
-                   g_search.err() != Err::Ok ? "The search stopped early." : l1);
+                   g_search_stopped ? "Search stopped" : g_search.err() != Err::Ok ? "The search stopped early." : l1);
   sysui::top_bar(p, g_s.title());
   sysui::hint_bar(p, hints[0], "", "", "");
 }
@@ -757,6 +773,7 @@ void release_all() {
   rn::close();
   g_selector.end();
   g_search.release();
+  g_search_stopped = g_swallow_back = false;
   g_s.close();
   g_pages = 0;
 }
@@ -936,6 +953,10 @@ void key(input::Key k, bool held) {
       return;
     }
     case Mode::Results:
+      if (g_swallow_back) {
+        g_swallow_back = false;
+        if (k == input::Key::Back) return;
+      }
       if (held) return;
       if (k == input::Key::Back) {
         open_search_kb();

@@ -1,0 +1,435 @@
+#include "sys/quietwake.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <new>
+#include <string>
+
+#include "hal/clock.h"
+#include "hal/fs.h"
+#include "hal/kv.h"
+#include "hal/net.h"
+#include "hal/power.h"
+#include "hal/wake.h"
+#include "net/feeds.h"
+#include "net/jsonfilter.h"
+#include "net/openmeteo.h"
+#include "sys/alarm.h"
+#include "sys/fsutil.h"
+#include "sys/perf.h"
+#include "sys/powerlog.h"
+#include "sys/radio.h"
+#include "sys/safemode.h"
+#include "sys/secrets.h"
+#include "sys/settings.h"
+#include "sys/watchdog.h"
+
+namespace lua::api {
+// lua/api.cpp (8B): "Name: prefix+token" for a listed https host. The token is copied into `hdr` only.
+int account_header(const char* account, const char* url, char* hdr, size_t cap);
+}
+
+namespace sys::quietwake {
+namespace {
+
+constexpr const char* kNs = "sw";
+constexpr size_t kGhBodyMax = 96 * 1024;  // search response (six issues are about 30 KB)
+Hooks g_hooks = {nullptr, nullptr, nullptr};
+
+int64_t kv_i64(const char* key) {
+  char v[24];
+  if (!hal::kv::get(kNs, key, v, sizeof v)) return 0;
+  return (int64_t)strtoll(v, nullptr, 10);
+}
+void kv_put_i64(const char* key, int64_t x) {
+  char v[24];
+  snprintf(v, sizeof v, "%lld", (long long)x);
+  hal::kv::set(kNs, key, v);
+}
+bool cancelled() { return g_hooks.cancel && g_hooks.cancel(); }
+int hour_of(int64_t utc) { return g_hooks.local_hour ? g_hooks.local_hour(utc) : -1; }
+
+struct ModeDef {
+  const char* key;
+  const char* label;
+};
+const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"todo", "Todo list"}, {"reminders", "Reminders"},
+                               {"github", "GitHub issues"}, {"weather", "Weather"}, {"news", "News headlines"},
+                               {"book", "Current book"}};
+
+}  // namespace
+
+const char* mode_key(Mode m) { return kDefs[(int)m < kModes ? (int)m : 0].key; }
+const char* mode_label(Mode m) { return kDefs[(int)m < kModes ? (int)m : 0].label; }
+Mode mode() {
+  char v[16];
+  if (!sys::settings::get_str("lock.mode", v, sizeof v)) return Mode::Ship;
+  for (int i = 0; i < kModes; i++)
+    if (!strcmp(v, kDefs[i].key)) return (Mode)i;
+  return Mode::Ship;
+}
+void set_mode(Mode m) { sys::settings::set_str("lock.mode", mode_key(m)); }
+Mode next_mode(Mode m) { return (Mode)(((int)m + 1) % kModes); }
+bool is_live(Mode m) { return m == Mode::GitHub || m == Mode::Weather || m == Mode::News; }
+
+int every_setting() {
+  const int v = sys::settings::get_int("lock.every", kEveryDefault);
+  return v == 0 || v == 10 || v == 30 || v == 60 ? v : kEveryDefault;
+}
+void set_every(int v) {
+  sys::settings::set_int("lock.every", v);  // -1 (kEveryDefault) is stored as is; every_setting() maps it back
+}
+int next_every(int cur) {
+  switch (cur) {
+    case kEveryDefault: return 10;
+    case 10: return 30;
+    case 30: return 60;
+    case 60: return 0;
+    default: return kEveryDefault;
+  }
+}
+const char* every_label(int v) {
+  switch (v) {
+    case 10: return "10 min";
+    case 30: return "30 min";
+    case 60: return "60 min";
+    case 0: return "On wake";
+    default: return "Default";
+  }
+}
+int interval_min(Mode m, int setting) {
+  if (!is_live(m)) return 0;
+  if (setting == kEveryDefault) return m == Mode::Weather ? 60 : 30;
+  return setting;  // 0 = on wake: no timed wake
+}
+int interval_min(Mode m) { return interval_min(m, every_setting()); }
+void every_text(Mode m, int setting, char* out, size_t cap) {
+  if (setting == kEveryDefault) snprintf(out, cap, "Default, %d min", interval_min(m, setting) ? interval_min(m, setting) : 30);
+  else if (setting == 0) snprintf(out, cap, "On wake");
+  else snprintf(out, cap, "%d min", setting);
+}
+bool quiet_hours_enabled() { return sys::settings::get_bool("lock.quiet"); }
+void set_quiet_hours(bool on) { sys::settings::set_bool("lock.quiet", on); }
+bool in_quiet_hours(int h) { return h >= kQuietFromHour || (h >= 0 && h < kQuietToHour); }
+
+Skip skip_reason(const SkipIn& in) {
+  if (in.batt_ok && in.pct < kMinBatteryPct && !in.charging) return Skip::LowBattery;
+  if (in.safe_mode) return Skip::SafeMode;
+  if (in.quiet_enabled && in.local_hour >= 0 && in_quiet_hours(in.local_hour)) return Skip::QuietHours;
+  if (!in.clock_ok) return Skip::NoClock;
+  if (in.saved_wifi <= 0) return Skip::NoWifi;
+  return Skip::None;
+}
+Skip skip_now(int64_t now) {
+  SkipIn in;
+  const hal::power::Batt b = hal::power::battery();
+  in.batt_ok = b.ok;
+  in.pct = b.pct;
+  in.charging = b.charging;
+  in.safe_mode = sys::safemode::active() || sys::safemode::radios_blocked();
+  in.quiet_enabled = quiet_hours_enabled();
+  in.local_hour = hour_of(now);
+  in.saved_wifi = sys::secrets::wifi_count();
+  in.clock_ok = hal::clock::rtc_ok();
+  return skip_reason(in);
+}
+const char* skip_text(Skip s) {
+  switch (s) {
+    case Skip::LowBattery: return "low battery";
+    case Skip::SafeMode: return "safe mode";
+    case Skip::QuietHours: return "quiet hours";
+    case Skip::NoWifi: return "no saved Wi-Fi";
+    case Skip::NoClock: return "no clock";
+    default: return "";
+  }
+}
+
+void set_hooks(const Hooks& h) { g_hooks = h; }
+void reset() { g_hooks = Hooks{nullptr, nullptr, nullptr}; }
+
+// ---------------------------------------------------------------- scheduling
+bool pending(int64_t now) {
+  if (!hal::wake::timer_wake() || !hal::clock::rtc_ok()) return false;
+  const int64_t next = kv_i64("lk_next");
+  if (next <= 0 || now < next - kSlackS) return false;
+  sys::alarm::load();  // idempotent; an alarm due now or very soon is the normal UI's business
+  sys::alarm::Kind k;
+  sys::alarm::Alarm a;
+  if (sys::alarm::next_due(now + kAlarmGuardS, &k, &a)) return false;
+  return true;
+}
+
+int64_t next_wake() { return kv_i64("lk_next"); }
+bool last_offline() {
+  char v[4];
+  return hal::kv::get(kNs, "lk_off", v, sizeof v) && v[0] == '1';
+}
+void set_last_offline(bool v) { hal::kv::set(kNs, "lk_off", v ? "1" : "0"); }
+
+bool arm_next(int64_t now) {
+  const Mode m = mode();
+  const int iv = interval_min(m);
+  if (iv <= 0 || !hal::clock::rtc_ok() || sys::safemode::active()) {
+    hal::kv::del(kNs, "lk_next");
+    return false;
+  }
+  const int64_t span = (int64_t)iv * 60;
+  const int64_t last = kv_i64("lk_try");
+  int64_t due = last > 0 ? last + span : now + kMinDelayS;
+  if (due > now + span) due = now + span;  // the clock moved back
+  if (quiet_hours_enabled() && g_hooks.local_hour) {
+    // ponytail: walks forward in 15 minute steps until the quiet window is over, upgrade path: compute the end directly.
+    for (int i = 0; i < 40 && in_quiet_hours(hour_of(due)); i++) due += 15 * 60;
+  }
+  int64_t delay = due - now;
+  if (delay < kMinDelayS) delay = kMinDelayS;
+  // The slow RC oscillator drifts: wake up to 90 s early, the slack in pending() accepts that.
+  int64_t early = delay / 64;
+  if (early > 90) early = 90;
+  const int64_t armed = delay - early;
+  kv_put_i64("lk_next", now + delay);
+  sys::alarm::Kind k;
+  sys::alarm::Alarm a;
+  if (sys::alarm::next_future(now, &k, &a) && a.due - now <= delay) return true;  // the alarm's timer is sooner
+  return hal::wake::arm_timer((uint32_t)(armed < 1 ? 1 : armed));
+}
+
+// ---------------------------------------------------------------- GitHub cache
+namespace {
+void sanitize(char* s) {
+  for (; *s; s++)
+    if ((unsigned char)*s < 0x20) *s = ' ';
+}
+// Value of a string field ("title":"...") in compact picked JSON; escapes decoded, \u becomes '?'.
+bool jstr(const char* j, const char* key, char* out, size_t cap) {
+  char pat[24];
+  snprintf(pat, sizeof pat, "\"%s\":", key);
+  const char* p = strstr(j, pat);
+  if (!p) return false;
+  p += strlen(pat);
+  while (*p == ' ') p++;
+  if (*p != '"') return false;
+  size_t n = 0;
+  for (p++; *p && *p != '"'; p++) {
+    char c = *p;
+    if (c == '\\' && p[1]) {
+      p++;
+      c = *p;
+      if (c == 'n' || c == 't' || c == 'r') c = ' ';
+      else if (c == 'u') {
+        c = '?';
+        for (int i = 0; i < 4 && p[1]; i++) p++;
+      }
+    }
+    if (n + 1 < cap) out[n++] = c;
+  }
+  out[n] = 0;
+  return true;
+}
+bool jnum(const char* j, const char* key, long* out) {
+  char pat[24];
+  snprintf(pat, sizeof pat, "\"%s\":", key);
+  const char* p = strstr(j, pat);
+  if (!p) return false;
+  char* e;
+  const long v = strtol(p + strlen(pat), &e, 10);
+  if (e == p + strlen(pat)) return false;
+  *out = v;
+  return true;
+}
+struct GhCtx {
+  GhItem* out;
+  int max, n;
+};
+bool gh_row(void* ctx, const char* json, size_t) {
+  GhCtx* c = static_cast<GhCtx*>(ctx);
+  if (c->n >= c->max) return false;
+  GhItem& it = c->out[c->n];
+  memset(&it, 0, sizeof it);
+  if (!jstr(json, "title", it.title, sizeof it.title) || !it.title[0]) return true;  // skip rows without a title
+  char repo[96] = "";
+  jstr(json, "repository_url", repo, sizeof repo);
+  const char* r = strstr(repo, "/repos/");
+  r = r ? r + 7 : "";
+  long num = 0;
+  const bool have_num = jnum(json, "number", &num);
+  if (r[0] && have_num) snprintf(it.meta, sizeof it.meta, "%s #%ld", r, num);
+  else if (have_num) snprintf(it.meta, sizeof it.meta, "#%ld", num);
+  else snprintf(it.meta, sizeof it.meta, "%s", r);
+  c->n++;
+  return true;
+}
+}  // namespace
+
+bool github_parse(const char* json, size_t n, GhItem* out, int max, int* count) {
+  static const char* const kPaths[] = {"title", "number", "repository_url"};
+  net::jsonfilter::Picks pk;
+  for (const char* p : kPaths) pk.path[pk.n++] = p;
+  GhCtx c{out, max, 0};
+  size_t rows = 0;
+  const net::jsonfilter::Result r = net::jsonfilter::rows(json, n, "items", &pk, gh_row, &c, &rows);
+  if (r != net::jsonfilter::Result::Ok) return false;
+  *count = c.n;
+  return true;
+}
+
+bool github_save(const GhItem* items, int n, int64_t fetched) {
+  std::string t = "SWLK1 " + std::to_string((long long)fetched) + "\n";
+  for (int i = 0; i < n; i++) {
+    GhItem it = items[i];
+    sanitize(it.title);
+    sanitize(it.meta);
+    t += it.title;
+    t += '\t';
+    t += it.meta;
+    t += '\n';
+  }
+  return sys::fsutil::write_atomic(kGithubCache, t.data(), t.size());
+}
+
+bool github_load(GhItem* out, int max, int* n, int64_t* fetched) {
+  std::string t;
+  *n = 0;
+  if (!hal::fs::mounted() || !sys::fsutil::read_file(kGithubCache, t, 16 * 1024)) return false;
+  if (t.compare(0, 6, "SWLK1 ") != 0) return false;
+  size_t nl = t.find('\n');
+  if (nl == std::string::npos) return false;
+  *fetched = (int64_t)strtoll(t.c_str() + 6, nullptr, 10);
+  size_t pos = nl + 1;
+  while (pos < t.size() && *n < max) {
+    size_t e = t.find('\n', pos);
+    if (e == std::string::npos) e = t.size();
+    const std::string line = t.substr(pos, e - pos);
+    pos = e + 1;
+    const size_t tab = line.find('\t');
+    if (line.empty() || tab == std::string::npos) continue;
+    GhItem& it = out[*n];
+    memset(&it, 0, sizeof it);
+    snprintf(it.title, sizeof it.title, "%s", line.substr(0, tab).c_str());
+    snprintf(it.meta, sizeof it.meta, "%s", line.substr(tab + 1).c_str());
+    (*n)++;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- fetching
+namespace {
+struct Body {
+  uint8_t* buf;
+  size_t n;
+  bool over;
+};
+bool body_sink(void* ctx, const uint8_t* p, size_t n) {
+  Body* b = static_cast<Body*>(ctx);
+  if (cancelled()) return false;
+  if (b->n + n > kGhBodyMax) {
+    b->over = true;
+    return false;
+  }
+  memcpy(b->buf + b->n, p, n);
+  b->n += n;
+  return true;
+}
+
+bool fetch_github(int64_t now) {
+  char hdr[512];
+  if (lua::api::account_header("github", kGithubUrl, hdr, sizeof hdr) != 0) return false;  // not linked
+  Body b{static_cast<uint8_t*>(hal::power::psram_alloc(kGhBodyMax + 1)), 0, false};
+  bool ok = false;
+  if (b.buf) {
+    hal::net::Req rq = {};
+    rq.method = "GET";
+    rq.url = kGithubUrl;
+    rq.hdr[0] = "Accept: application/vnd.github+json";
+    rq.hdr[1] = "User-Agent: Shipwright";
+    rq.hdr[2] = hdr;
+    const int st = hal::net::http(rq, body_sink, &b, kGhBodyMax + 1);
+    if (st == 200 && !b.over) {
+      b.buf[b.n] = 0;
+      GhItem items[kGhMax];
+      int cnt = 0;
+      if (github_parse(reinterpret_cast<const char*>(b.buf), b.n, items, kGhMax, &cnt)) ok = github_save(items, cnt, now);
+    }
+    hal::power::psram_free_block(b.buf);
+  }
+  memset(hdr, 0, sizeof hdr);  // the token must not outlive the request
+  return ok;
+}
+
+bool fetch_weather() {
+  net::openmeteo::Place pl;
+  if (!net::openmeteo::load_place(pl)) return false;
+  char u[8];
+  sys::settings::get_str("weather.units", u, sizeof u);
+  net::openmeteo::Weather w;
+  return net::openmeteo::refresh(pl, !strcmp(u, "us"), w) == net::openmeteo::Err::Ok;
+}
+
+bool fetch_news() {
+  net::feeds::Feed feeds[net::feeds::kMaxFeeds];
+  const int nf = net::feeds::load_feeds(feeds, net::feeds::kMaxFeeds);
+  if (nf <= 0) return false;
+  using net::feeds::Headline;
+  void* m = hal::power::psram_alloc(sizeof(Headline) * net::feeds::kMaxHeadlines);
+  if (!m) return false;
+  Headline* tab = new (m) Headline[net::feeds::kMaxHeadlines];
+  int cnt = 0;
+  int64_t fetched = 0;
+  const net::feeds::Err e = net::feeds::refresh(feeds, nf, tab, net::feeds::kMaxHeadlines, &cnt, &fetched);
+  hal::power::psram_free_block(m);
+  return e == net::feeds::Err::Ok;
+}
+}  // namespace
+
+Result refresh(Mode m, int64_t now) {
+  Result r;
+  r.live = is_live(m);
+  r.skip = skip_now(now);
+  if (now > 0) kv_put_i64("lk_try", now);
+  if (!r.live) return r;
+  if (r.skip != Skip::None) {
+    r.offline = true;
+    set_last_offline(true);
+    return r;
+  }
+  sys::watchdog::feed();
+  sys::perf::Boost boost;
+  bool ok = false;
+  if (cancelled()) {
+    r.cancelled = true;
+    return r;
+  }
+  if (sys::radio::wifi_acquire() == sys::radio::Status::Ok) {
+    // ponytail: the HAL join takes no channel or BSSID, so every wake scans first; upgrade path: remember the last
+    // channel and BSSID in NVS and pass them through a join variant in hal/net.h.
+    const bool up = hal::net::joined() || (g_hooks.autojoin && g_hooks.autojoin(8000));
+    sys::watchdog::feed();
+    if (up && !cancelled()) {
+      switch (m) {
+        case Mode::GitHub: ok = fetch_github(now); break;
+        case Mode::Weather: ok = fetch_weather(); break;
+        case Mode::News: ok = fetch_news(); break;
+        default: break;
+      }
+    }
+    sys::radio::wifi_release();
+  }
+  if (cancelled()) r.cancelled = true;
+  r.fetched = ok;
+  r.offline = !ok;
+  if (!r.cancelled) set_last_offline(!ok);
+  return r;
+}
+
+void record_wake(Mode m, const Result& r, int64_t now) {
+  sys::powerlog::poll();
+  if (!hal::fs::mounted()) return;
+  char line[160];
+  const hal::power::Batt b = hal::power::battery();
+  snprintf(line, sizeof line, "{\"t\":%lld,\"wake\":\"lock\",\"mode\":\"%s\",\"ok\":%d,\"off\":%d,\"skip\":\"%s\",\"pct\":%u}",
+           (long long)now, mode_key(m), r.fetched ? 1 : 0, r.offline ? 1 : 0, skip_text(r.skip), b.ok ? b.pct : 0);
+  sys::fsutil::jsonl_append(sys::powerlog::kPath, line);
+}
+
+}  // namespace sys::quietwake

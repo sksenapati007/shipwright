@@ -36,6 +36,7 @@ extern "C" {
 #include "lua/api.h"
 #include "lua/vm.h"
 #include "sys/fsutil.h"
+#include "sys/secrets.h"
 #include "ui/dl.h"
 
 namespace drydock {
@@ -59,6 +60,7 @@ struct Finding {
 struct Lint {
   std::string file;       // path as given by the user (used in messages)
   std::string src;
+  std::string accounts;  // the @accounts header value: linked connections are seeded for the fetch passes
   std::string card_path;  // "/ships/<name>.lua" inside the temp card
   std::string tmp, sd, fx_dir, ship_dir;
   uint64_t seed = 1;
@@ -565,8 +567,39 @@ std::vector<std::string> source_urls() {
   return urls;
 }
 
+// Link every @accounts entry with a fake token whose host list covers the hosts the source names, so ship.account()
+// is true and ship.fetch{account=} reaches the canned fixtures. The token is a dummy and never leaves the process.
+void seed_accounts() {
+  if (g.accounts.empty()) return;
+  std::vector<std::string> hosts;
+  for (const std::string& u : source_urls()) {
+    size_t b = u.find("://") + 3;
+    size_t e = u.find_first_of("/?#", b);
+    std::string h = u.substr(b, e == std::string::npos ? std::string::npos : e - b);
+    if (h.size() >= 40) continue;
+    if (std::find(hosts.begin(), hosts.end(), h) == hosts.end() && hosts.size() < 6) hosts.push_back(h);
+  }
+  if (hosts.empty()) return;
+  std::string hs = "[";
+  for (size_t i = 0; i < hosts.size(); i++) hs += (i ? ",\"" : "\"") + hosts[i] + "\"";
+  hs += "]";
+  size_t i = 0;
+  while (i < g.accounts.size()) {
+    size_t e = g.accounts.find_first_of(", \t", i);
+    if (e == std::string::npos) e = g.accounts.size();
+    std::string n = g.accounts.substr(i, e - i);
+    i = e + 1;
+    if (n.empty()) continue;
+    if (n.compare(0, 5, "acct.") != 0) n = "acct." + n;
+    const std::string val = "{\"label\":\"lint\",\"hosts\":" + hs +
+                            ",\"header\":\"Authorization\",\"prefix\":\"Bearer \",\"token\":\"lint-token\",\"added\":1}";
+    sys::secrets::acct_set(n.c_str(), val.c_str());
+  }
+}
+
 bool write_fixtures(Fx fx) {
   if (fx == Fx::None) return true;
+  seed_accounts();
   const std::string name = fx == Fx::Json ? "fx_json.json" : "fx_500.json";
   write_all(g.fx_dir + "/big.json", json64k());
   write_all(g.fx_dir + "/err.json", "{\"error\":\"server error\"}");
@@ -1055,6 +1088,7 @@ int lint_main(int argc, char** argv) {
   }
 
   const Header h = parse_header(g.src);
+  g.accounts = h.accounts;
   check_header(h);
   check_removed_globals();
   if (g.src.size() <= budget::LUA_SOURCE_MAX) check_compile();
@@ -1067,8 +1101,8 @@ int lint_main(int argc, char** argv) {
       r.run();
       saw_save = r.saw_save;
     }
-    // ponytail: D011 serves fixtures, but ship.account() is false until Connections (8B), so @accounts are not linked here yet;
-    // upgrade path: link every @accounts entry through the engine's account hook once 8B adds one.
+    // ponytail: D011 links every @accounts entry with a dummy token whose hosts are the URLs in the source (seed_accounts),
+    // so fetch{account=} reaches the fixtures; upgrade path: a per-account host list from the header if ships need one.
     if (fetches && !g.had_error) {
       Runner r(Pass{"fetch-json", "D011", Fx::Json, g.frames, false, false, 0.85});
       r.run();

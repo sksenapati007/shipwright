@@ -83,6 +83,9 @@ bool g_target_dir = false;
 // menu: which action each dialog option stands for
 enum class Act : uint8_t { Delete, Rename, Move, More, NewFolder, Sort };
 Act g_acts[ui::Dialog::MAX_OPTIONS];
+bool g_confirm_move = false;  // the ConfirmSystem dialog on screen asks about moving out of /data, not deleting
+// "/books", "/ships", "/cache", "/update", "/dict", "/backup" ...: a folder directly under the card root.
+bool top_level_dir(const char* path, bool is_dir) { return is_dir && path[0] == '/' && path[1] && !strchr(path + 1, '/'); }
 const char* g_opts[ui::Dialog::MAX_OPTIONS];
 int g_nacts = 0;
 fo::Tally g_tally;
@@ -530,6 +533,7 @@ void close_picker() {
   g_phase = FilesPhase::List;
 }
 
+void do_move_now();
 void do_move() {
   char to[DIR_CAP + NAME_CAP + 2];
   if (!fo::join(g_pick.dir, g_target_name, to, sizeof to)) {
@@ -538,6 +542,26 @@ void do_move() {
   }
   if (strcmp(g_pick.dir, g_main.dir) == 0) {
     say("Already in this folder");
+    return;
+  }
+  // Moving out of /data or moving a main folder asks a second time (main folders are refused by fileops today; the
+  // check stays so a future change cannot skip the question).
+  if ((fo::is_system(g_target) && !fo::is_system(g_pick.dir)) || top_level_dir(g_target, g_target_dir)) {
+    static const char* const o[2] = {"Cancel", "Continue"};
+    snprintf(g_dlg_msg, sizeof g_dlg_msg, "%s is a Shipwright system item. Moving it out of /data can break settings or saved places.",
+             g_target_name);
+    open_dialog("Move system item", g_dlg_msg, o, 2, 0);
+    g_confirm_move = true;
+    g_phase = FilesPhase::ConfirmSystem;
+    return;
+  }
+  do_move_now();
+}
+
+void do_move_now() {
+  char to[DIR_CAP + NAME_CAP + 2];
+  if (!fo::join(g_pick.dir, g_target_name, to, sizeof to)) {
+    say("Path too long");
     return;
   }
   draw_working("Moving", 1);
@@ -614,17 +638,26 @@ void key_dialog(input::Key k, bool held) {
   const FilesPhase was = g_phase;
   g_phase = FilesPhase::List;
   if (r.kind == ui::Dialog::Kind::Cancel) {
+    if (was == FilesPhase::ConfirmSystem && g_confirm_move) close_picker();
+    g_confirm_move = false;
     mark_dirty();
     return;
   }
   if (was == FilesPhase::Menu || was == FilesPhase::More) {
     switch (g_acts[r.index]) {
       case Act::Delete:
+        g_confirm_move = false;
         if (fo::is_system(g_target)) {
           static const char* const o[2] = {"Cancel", "Continue"};
           snprintf(g_dlg_msg, sizeof g_dlg_msg,
                    "%s belongs to Shipwright. Deleting it can lose settings, saved places or reading progress.", g_target_name);
           open_dialog("System file", g_dlg_msg, o, 2, 0);
+          g_phase = FilesPhase::ConfirmSystem;
+        } else if (top_level_dir(g_target, g_target_dir)) {
+          static const char* const o[2] = {"Cancel", "Continue"};
+          snprintf(g_dlg_msg, sizeof g_dlg_msg, "%s is one of Shipwright's main folders. Deleting it removes everything in it.",
+                   g_target_name);
+          open_dialog("Main folder", g_dlg_msg, o, 2, 0);
           g_phase = FilesPhase::ConfirmSystem;
         } else {
           ask_delete();
@@ -649,7 +682,17 @@ void key_dialog(input::Key k, bool held) {
         break;
     }
   } else if (was == FilesPhase::ConfirmSystem) {
-    if (r.index == 1) ask_delete();  // second confirm: the normal one (with the folder counts)
+    if (g_confirm_move) {
+      g_confirm_move = false;
+      if (r.index == 1) {
+        g_phase = FilesPhase::Picker;  // an error keeps the picker open, as before
+        do_move_now();
+      } else {
+        close_picker();
+      }
+    } else if (r.index == 1) {
+      ask_delete();  // second confirm: the normal one (with the folder counts)
+    }
   } else if (was == FilesPhase::Confirm) {
     if (r.index == 1) do_delete();
   }

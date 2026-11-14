@@ -7,6 +7,12 @@
 #include <string.h>
 
 #include "apps/browser.h"
+#include "apps/companion.h"
+#include "apps/drive.h"
+#include "apps/gmail.h"
+#include "apps/messages.h"
+#include "apps/news.h"
+#include "apps/pages.h"
 #include "apps/calendar.h"
 #include "apps/clock.h"
 #include "apps/reminders.h"
@@ -63,9 +69,15 @@ constexpr int kSecPinned = 5;
 const Item kItems[] = {
     {"Library", "library", &library_screen, true, 0},
     {"Browser", "globe", &apps::browser::browser_screen, true, 0},
+    {"News", "message", &apps::news::news_screen, true, 0},
     {"Dock", "download", &dock_screen, true, 0},
     {"Calendar", "calendar", &apps::calendar::calendar_screen, true, 1},
     {"Weather", "cloud-sun", &weather_screen, true, 1},
+    {"Pages", "message", &pages_screen, true, 1},
+    {"Messages", "chat", &apps::shell::messages_screen, false, 1},
+    {"Companion", "bell", &apps::shell::companion_screen, false, 1},
+    {"Gmail", "gmail", &apps::gmail::gmail_screen, false, 1},
+    {"Drive", "drive", &apps::drive::drive_screen, false, 1},
     {"Clock", "clock", &apps::clock::shell_screens::clock_screen, false, 1},
     {"Timer", "timer", &timer_screen, false, 1},
     {"Reminders", "bell", &reminders_screen, true, 1},

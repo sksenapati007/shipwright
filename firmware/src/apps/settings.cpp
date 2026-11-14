@@ -9,6 +9,8 @@
 #include "apps/settings.h"
 
 #include "apps/shell.h"
+#include "apps/connections.h"
+#include "apps/news.h"
 #include "apps/sysui.h"
 #include "gfx/target.h"
 #include "input/keys.h"
@@ -20,6 +22,7 @@
 #include "sys/backup.h"
 #include "sys/cardcheck.h"
 #include "sys/crash.h"
+#include "sys/quietwake.h"
 #include "sys/radio.h"
 #include "sys/reset.h"
 #include "sys/safemode.h"
@@ -221,7 +224,7 @@ char g_pq[32];
 bool g_pkb = false;
 int g_pscroll = 0;
 ui::ListView g_plist;
-ui::Keyboard g_pkeys;
+ui::Keyboard& g_pkeys_ref() { return ui::shared_keyboard(); }  // shared heap keyboard (8M DRAM move)
 
 void pick_filter() {
   const size_t n = tzdb::search(g_pq, g_pres, tzdb::kCityMax);
@@ -243,11 +246,11 @@ void pick_enter() {
 }
 void pick_key(input::Key k, bool held) {
   if (g_pkb) {
-    const ui::Keyboard::Result r = g_pkeys.key(k, held);
+    const ui::Keyboard::Result r = g_pkeys_ref().key(k, held);
     if (r == ui::Keyboard::Result::Cancel) {
       g_pkb = false;
     } else if (r == ui::Keyboard::Result::Submit) {
-      snprintf(g_pq, sizeof g_pq, "%s", g_pkeys.text());
+      snprintf(g_pq, sizeof g_pq, "%s", g_pkeys_ref().text());
       g_pkb = false;
       pick_filter();
       g_pscroll = 0;
@@ -265,7 +268,7 @@ void pick_key(input::Key k, bool held) {
   if (k != input::Key::Ok) return;
   const int sel = g_plist.selected();
   if (sel == 0) {
-    g_pkeys.open("", g_pq, sizeof g_pq - 1, false);
+    g_pkeys_ref().open("", g_pq, sizeof g_pq - 1, false);
     g_pkb = true;
   } else if (sel == 1) {
     const timeutil::Tz tz = load_tz();
@@ -287,7 +290,7 @@ void pick_draw() {
   Painter p(hal::display::fb());
   if (g_pkb) {
     ui::Canvas c(hal::display::fb());
-    g_pkeys.draw(c, ui::chrome::TOP_H, false);
+    g_pkeys_ref().draw(c, ui::chrome::TOP_H, false);
     Painter kp(hal::display::fb());
     sysui::top_bar(kp, "Time zone");
     sysui::hint_bar(kp, "cancel", "type", "", "");
@@ -790,10 +793,88 @@ void backup_draw() {
 }
 const ui::Screen backup_screen = {backup_enter, backup_key, nullptr, backup_draw, nullptr};
 
+// ---- Lock screen page (Settings > Lock screen): what the sleep screen shows, how often live pages refresh ----
+// Keys: lock.mode, lock.every, lock.quiet (sys/quietwake.h). Ship art is the original sleep screen and the default.
+enum LockRow { kLockMode, kLockEvery, kLockQuiet, kLockRows };
+char g_lvals[kLockRows][48];
+ui::ListView g_llist;
+
+void lock_row(int i, ui::ListView::Row* out) {
+  namespace Q = sys::quietwake;
+  static const char* const labels[kLockRows] = {"Show on lock screen", "Update every", "Quiet hours"};
+  out->label = labels[i];
+  char* v = g_lvals[i];
+  v[0] = 0;
+  const Q::Mode m = Q::mode();
+  switch (i) {
+    case kLockMode: snprintf(v, sizeof g_lvals[0], "%s", Q::mode_label(m)); break;
+    case kLockEvery:
+      if (!Q::is_live(m)) snprintf(v, sizeof g_lvals[0], "Not needed for this page");
+      else Q::every_text(m, Q::every_setting(), v, sizeof g_lvals[0]);
+      break;
+    case kLockQuiet:
+      snprintf(v, sizeof g_lvals[0], "%s", Q::quiet_hours_enabled() ? "On, no updates 22:00 to 07:00" : "Off");
+      break;
+    default: break;
+  }
+  out->value = v;
+}
+void lock_enter() {
+  g_llist.set(kLockRows, [](void*, int i, ui::ListView::Row* o) { lock_row(i, o); }, nullptr);
+  mark_dirty();
+}
+void lock_key(input::Key k, bool held) {
+  namespace Q = sys::quietwake;
+  if (held) return;
+  if (k == input::Key::Back) {
+    pop();
+    return;
+  }
+  if (g_llist.key(k)) mark_dirty();
+  if (k != input::Key::Ok) return;
+  switch (g_llist.selected()) {
+    case kLockMode: Q::set_mode(Q::next_mode(Q::mode())); break;
+    case kLockEvery:
+      if (!Q::is_live(Q::mode())) return;
+      Q::set_every(Q::next_every(Q::every_setting()));
+      break;
+    case kLockQuiet: Q::set_quiet_hours(!Q::quiet_hours_enabled()); break;
+    default: return;
+  }
+  sys::settings::save();
+  mark_dirty();
+}
+void lock_draw() {
+  using ui::chrome::Painter;
+  static const char* const kIcons[kLockRows] = {"moon", "clock", "bell"};
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Lock screen");
+  int y = Painter::content_rect().y;
+  y = sysui::draw_para(p, ui::layout::MARGIN, y + ui::layout::INTRO_GAP, ui::layout::CONTENT_W,
+                       "Shown while the device sleeps. Live pages update by themselves in sleep, on saved Wi-Fi.") +
+      ui::layout::INTRO_GAP;
+  for (int i = 0; i < kLockRows; i++) {
+    ui::ListView::Row r;
+    lock_row(i, &r);
+    sysui::Row sr;
+    sr.icon = kIcons[i];
+    sr.label = r.label;
+    sr.sub = r.value;
+    sr.two_line = true;
+    sr.selected = i == g_llist.selected();
+    sr.chevron = false;
+    sr.rule = true;
+    y += sysui::draw_row(p, y, sr);
+  }
+  sysui::hint_bar(p, "back", "change", "up", "down");
+}
+const ui::Screen lock_page_screen = {lock_enter, lock_key, nullptr, lock_draw, nullptr};
+
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kRows };
 
 char g_vals[kRows][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
@@ -819,7 +900,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen"};
   out->label = labels[i];
   char* v = g_vals[i];
   v[0] = 0;
@@ -846,6 +927,9 @@ void row(void*, int i, ui::ListView::Row* out) {
       snprintf(v, sizeof g_vals[0], "%s", sys::safemode::active() ? "On. Ok restarts normally" : "Off. Hold Left+Right at power on");
       break;
     case kReset: snprintf(v, sizeof g_vals[0], "Settings or everything"); break;
+    case kConnections: snprintf(v, sizeof g_vals[0], "Accounts and sign-in"); break;
+    case kNewsFeeds: snprintf(v, sizeof g_vals[0], "Add or remove feeds"); break;
+    case kLock: snprintf(v, sizeof g_vals[0], "%s", sys::quietwake::mode_label(sys::quietwake::mode())); break;
     case kAbout: snprintf(v, sizeof g_vals[0], "%s", version::VERSION); break;
     default: break;
   }
@@ -890,6 +974,9 @@ void activate(int i) {
       }
       return;
     case kReset: push(&reset_screen); return;
+    case kConnections: push(&connections_screen); return;
+    case kNewsFeeds: apps::news::open_feeds(); return;
+    case kLock: push(&lock_page_screen); return;
     default: return;
   }
   sys::settings::save();
@@ -919,7 +1006,7 @@ void leave() { g_active = false; }
 void draw() {
   if (!g_active) return;
   using ui::chrome::Painter;
-  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor", "folder"};
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor", "folder", "github", "message", "moon"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Settings");
@@ -952,7 +1039,7 @@ void draw() {
     sr.sub = r.value;
     sr.two_line = true;
     sr.selected = i == sel;
-    sr.chevron = i == kTime || i == kFast || i == kDiag || i == kCard || i == kCrash || i == kBackup || i == kReset;
+    sr.chevron = i == kTime || i == kFast || i == kDiag || i == kCard || i == kCrash || i == kBackup || i == kReset || i == kConnections || i == kNewsFeeds || i == kLock;
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);
   }
@@ -964,6 +1051,7 @@ void draw() {
 void settings_reset() {
   g_list = ui::ListView();
   g_tlist = ui::ListView();
+  g_llist = ui::ListView();
   g_rlist = ui::ListView();
   g_rstage = RStage::Choose;
   g_blist = ui::ListView();

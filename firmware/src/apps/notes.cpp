@@ -9,6 +9,7 @@
 #include "apps/sysui.h"
 #include "hal/clock.h"
 #include "hal/display.h"
+#include "hal/power.h"
 #include "reader/notes.h"
 #include "ui/chrome.h"
 #include "ui/layout.h"
@@ -41,19 +42,22 @@ char g_book_id[16] = "";
 char g_book_title[48] = "";
 
 // Chapter titles per spine, snapshotted while the reader session is still open (its leave() closes it before this
-// screen takes over). ponytail: 16 distinct chapters per book on this screen (titles cut to 31 chars, DRAM ceiling), a bigger table or a spine->title file.
+// screen takes over). One PSRAM table (8M: was a 16-entry DRAM array), one entry per note at most, so every note's chapter
+// heading is known for the notes.md export. Titles are cut to 63 chars.
 struct TitleEnt {
   uint16_t spine;
-  char title[32];
+  char title[64];
 };
-constexpr int TITLE_CAP = 16;
-TitleEnt g_titles[TITLE_CAP];
+constexpr int TITLE_CAP = ::reader::notes::MAX_NOTES;
+TitleEnt* g_titles = nullptr;
 int g_ntitles = 0;
 
 void snap_title(uint16_t spine) {
   for (int i = 0; i < g_ntitles; i++)
     if (g_titles[i].spine == spine) return;
   if (g_ntitles >= TITLE_CAP) return;
+  if (!g_titles) g_titles = (TitleEnt*)hal::power::psram_alloc(sizeof(TitleEnt) * TITLE_CAP);
+  if (!g_titles) return;
   ::reader::Session& s = book_reader::session();
   if (!s.is_open() || strcmp(s.id8(), rn::id8()) != 0) return;
   const char* t = s.chapter_title(spine);
@@ -352,6 +356,8 @@ void reset() {
   g_jump = false;
   g_book_id[0] = g_book_title[0] = 0;
   g_ntitles = 0;
+  if (g_titles) hal::power::psram_free_block(g_titles);
+  g_titles = nullptr;
   g_edit_new = false;
   g_range = ::reader::select::Range();
   g_dialog = ui::Dialog();

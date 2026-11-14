@@ -90,6 +90,7 @@ def check_ram(sections, dram_max=DRAM_MAX, iram_max=IRAM_MAX):
     else:
         print("size_gate: ok: internal DRAM %d bytes <= ceiling %d (.dram0.data %d + .dram0.bss %d)" % (
             dram, dram_max, sections[".dram0.data"], sections[".dram0.bss"]))
+        print("size_gate: DRAM margin: %d bytes" % (dram_max - dram))
     if iram > iram_max:
         print("size_gate: FAIL: IRAM text (.iram0.text) %d bytes > ceiling %d (over by %d)" % (iram, iram_max, iram - iram_max))
         rc = 1
@@ -139,6 +140,8 @@ def record_facts(elf_path, tool=None):
         "|---|---|---|---|",
         "| Internal DRAM | `.dram0.data` %d + `.dram0.bss` %d | %d | %d |" % (sec[".dram0.data"], sec[".dram0.bss"], dram, DRAM_MAX),
         "| IRAM code | `.iram0.text` | %d | %d |" % (iram, IRAM_MAX),
+        "",
+        "DRAM margin: %d bytes (ceiling %d minus %d)." % (DRAM_MAX - dram, DRAM_MAX, dram),
         "",
         "`scripts/size_gate.py` fails the build over either ceiling. Re-record with `python3 scripts/size_gate.py "
         "firmware/.pio/build/x4c/firmware.bin --record-facts`.",

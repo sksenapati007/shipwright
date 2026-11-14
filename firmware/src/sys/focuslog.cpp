@@ -7,12 +7,22 @@
 #include <algorithm>
 #include <string>
 
+#include <new>
+
 #include "hal/fs.h"
+#include "hal/power.h"
 #include "sys/fsutil.h"
 
 namespace sys::focuslog {
 namespace {
-Task g_tasks[kMaxTasks];
+Task* g_tasks = nullptr;  // PSRAM (8M DRAM move)
+bool alloc_tasks() {
+  if (g_tasks) return true;
+  void* m = hal::power::psram_alloc(sizeof(Task) * kMaxTasks);
+  if (!m) return false;
+  g_tasks = new (m) Task[kMaxTasks];
+  return true;
+}
 int g_n = 0;
 uint32_t g_next_id = 1;
 
@@ -160,11 +170,13 @@ int summarize(Range r, int64_t now, const timeutil::Tz& tz, Total* out, int max,
 void todo_reset() {
   g_n = 0;
   g_next_id = 1;
-  for (Task& t : g_tasks) t = Task{};
+  if (g_tasks) hal::power::psram_free_block(g_tasks);
+  g_tasks = nullptr;
 }
 
 bool todo_load() {
   todo_reset();
+  if (!alloc_tasks()) return false;
   if (!hal::fs::mounted()) return false;
   std::string all;
   if (!fsutil::read_file(TODO_PATH, all)) return true;  // no file yet: empty list
@@ -192,9 +204,9 @@ const Task* todo_find(uint32_t id) {
 }
 
 uint32_t todo_add(const char* title) {
-  if (!title || !title[0] || g_n >= kMaxTasks) return 0;
+  if (!title || !title[0] || g_n >= kMaxTasks || !alloc_tasks()) return 0;
   Task backup[kMaxTasks];
-  memcpy(backup, g_tasks, sizeof g_tasks);
+  memcpy(backup, g_tasks, sizeof(Task) * kMaxTasks);
   const int n = g_n;
   Task& t = g_tasks[g_n++];
   t = Task{};
@@ -202,7 +214,7 @@ uint32_t todo_add(const char* title) {
   trim_to(t.title, kLabelCap, title);
   todo_sort();
   if (!todo_save()) {  // a failed write leaves memory = file
-    memcpy(g_tasks, backup, sizeof g_tasks);
+    memcpy(g_tasks, backup, sizeof(Task) * kMaxTasks);
     g_n = n;
     return 0;
   }
@@ -210,8 +222,9 @@ uint32_t todo_add(const char* title) {
 }
 
 bool todo_toggle(uint32_t id) {
+  if (!g_tasks) return false;
   Task backup[kMaxTasks];
-  memcpy(backup, g_tasks, sizeof g_tasks);
+  memcpy(backup, g_tasks, sizeof(Task) * kMaxTasks);
   bool found = false;
   for (int i = 0; i < g_n; i++)
     if (g_tasks[i].id == id) {
@@ -221,15 +234,16 @@ bool todo_toggle(uint32_t id) {
   if (!found) return false;
   todo_sort();
   if (!todo_save()) {
-    memcpy(g_tasks, backup, sizeof g_tasks);
+    memcpy(g_tasks, backup, sizeof(Task) * kMaxTasks);
     return false;
   }
   return true;
 }
 
 bool todo_remove(uint32_t id) {
+  if (!g_tasks) return false;
   Task backup[kMaxTasks];
-  memcpy(backup, g_tasks, sizeof g_tasks);
+  memcpy(backup, g_tasks, sizeof(Task) * kMaxTasks);
   const int n = g_n;
   int j = 0;
   for (int i = 0; i < g_n; i++)
@@ -237,7 +251,7 @@ bool todo_remove(uint32_t id) {
   if (j == g_n) return false;
   g_n = j;
   if (!todo_save()) {
-    memcpy(g_tasks, backup, sizeof g_tasks);
+    memcpy(g_tasks, backup, sizeof(Task) * kMaxTasks);
     g_n = n;
     return false;
   }

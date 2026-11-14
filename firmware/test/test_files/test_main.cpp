@@ -322,6 +322,70 @@ static void test_system_files_locked_and_double_confirm() {
   TEST_ASSERT_FALSE(has("/data/settings.json"));
 }
 
+static void test_main_folder_delete_asks_twice() {
+  select("cache");
+  k(Key::Ok, true);
+  choose(0);  // Delete
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::ConfirmSystem);
+  draw();
+  check_golden("files_confirm_main_folder");
+  k(Key::Ok);  // Cancel
+  TEST_ASSERT_TRUE(has("/cache/x.bin"));
+  select("cache");
+  k(Key::Ok, true);
+  choose(0);
+  choose(1);  // Continue: the normal confirm with the counts
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::Confirm);
+  TEST_ASSERT_TRUE(has("/cache/x.bin"));
+  choose(1);  // Delete
+  TEST_ASSERT_FALSE(has("/cache/x.bin"));
+}
+
+// Moves /data/settings.json into /ships through the picker.
+static void move_settings_to_ships() {
+  enter_dir("data");
+  select("settings.json");
+  k(Key::Ok);
+  choose(2);  // Move
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::Picker);
+  k(Key::Back);  // card root
+  k(Key::Next);  // the selection stays on "data" after going up: /ships is next
+  k(Key::Ok);  // into /ships
+  TEST_ASSERT_EQUAL_STRING("/ships", sh::files_picker_dir());
+  k(Key::Ok);  // Move here
+}
+static void test_moving_out_of_data_asks_again_cancel() {
+  move_settings_to_ships();
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::ConfirmSystem);
+  TEST_ASSERT_TRUE(has("/data/settings.json"));
+  draw();
+  check_golden("files_confirm_move_out");
+  k(Key::Ok);  // Cancel
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::List);
+  TEST_ASSERT_TRUE(has("/data/settings.json"));
+  TEST_ASSERT_FALSE(has("/ships/settings.json"));
+}
+static void test_moving_out_of_data_asks_again_continue() {
+  move_settings_to_ships();
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::ConfirmSystem);
+  choose(1);  // Continue
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::List);
+  TEST_ASSERT_FALSE(has("/data/settings.json"));
+  TEST_ASSERT_TRUE(has("/ships/settings.json"));
+}
+static void test_moving_inside_data_does_not_ask() {
+  enter_dir("data");
+  select("settings.json");
+  k(Key::Ok);
+  choose(2);  // Move, picker starts in /data
+  k(Key::Next);  // /data/books
+  k(Key::Ok);    // descend
+  TEST_ASSERT_EQUAL_STRING("/data/books", sh::files_picker_dir());
+  k(Key::Ok);  // Move here: still under /data, no extra question
+  TEST_ASSERT_TRUE(sh::files_phase() == FilesPhase::List);
+  TEST_ASSERT_TRUE(has("/data/books/settings.json"));
+}
+
 static void test_data_dir_and_root_cannot_be_deleted() {
   select("data");
   k(Key::Ok, true);
@@ -485,6 +549,10 @@ int main() {
   RUN_TEST(test_delete_file_confirms_and_cancel_is_default);
   RUN_TEST(test_delete_folder_recursive_with_count_and_working);
   RUN_TEST(test_system_files_locked_and_double_confirm);
+  RUN_TEST(test_main_folder_delete_asks_twice);
+  RUN_TEST(test_moving_out_of_data_asks_again_cancel);
+  RUN_TEST(test_moving_out_of_data_asks_again_continue);
+  RUN_TEST(test_moving_inside_data_does_not_ask);
   RUN_TEST(test_data_dir_and_root_cannot_be_deleted);
   RUN_TEST(test_unmanaged_entries_have_no_actions);
   RUN_TEST(test_rename);

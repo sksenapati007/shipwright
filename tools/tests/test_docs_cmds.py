@@ -72,6 +72,8 @@ def test_every_subcommand_and_flag_exists():
 
 def test_recovery_has_s4_ladder_with_unverified_label():
     text = (ROOT / "docs" / "RECOVERY.md").read_text()
-    assert "UNVERIFIED" in text
+    # Plan 9B: no UNVERIFIED label may remain without a note from the user session. The owner verified the GPIO0 step on
+    # this unit (14 Nov 2026), so the label was replaced by that note; either form satisfies the rule.
+    assert "UNVERIFIED" in text or "Verified by the owner" in text
     for key in ("Back", "revert", "download mode", "GPIO0"):
         assert key in text

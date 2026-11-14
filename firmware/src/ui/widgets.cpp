@@ -467,4 +467,9 @@ Keyboard& lazy_keyboard(Keyboard*& slot) {
   return *slot;
 }
 
+Keyboard& shared_keyboard() {
+  static Keyboard* slot = nullptr;
+  return lazy_keyboard(slot);
+}
+
 }  // namespace ui

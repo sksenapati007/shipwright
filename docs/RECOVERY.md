@@ -20,10 +20,10 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 revert
 3. **Port is absent because the device is asleep.** Press the power key (from idle light sleep this may put the device into deep sleep; if the port is still absent press it again, and the boot keeps the device awake for 5 s), wait for the port to appear (`ls /dev/cu.usbmodem*`),
 and retry step 2.
 
-4. **Manual download mode. UNVERIFIED on this board.** Hold the upper side key (GPIO0) while the chip takes a hardware reset,
-then run step 2. FreeInk documents GPIO0 as a strap pin but does not document this procedure, and documents no reset pinhole.
-The first on-device session tests this non-destructively (enter the mode, run `check`, reset). Confirm or strike this step here
-afterwards.
+4. **Manual download mode. Verified by the owner on this unit (14 Nov 2026).** Hold the upper side key (GPIO0) while the
+chip takes a hardware reset, then run step 2. The owner used this method to recover the device from a SnailOS image that did
+not boot and reflash CrossPoint. FreeInk documents GPIO0 as a strap pin but does not document this procedure, and documents
+no reset pinhole. A harmless re-check is still in the first on-device session (enter the mode, run `check`, reset).
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 check

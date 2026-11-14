@@ -78,8 +78,11 @@ void net_assume_joined(bool v);
 void net_set_ntp_time(int64_t unix);  // 0 = ntp() fails
 struct NetCall {
   std::string method, url;
+  std::vector<std::string> hdrs;  // Req.hdr[] entries actually sent on this hop (credentials dropped cross-host)
 };
 const std::vector<NetCall>& net_calls();
+// Called at the first sign of network work (wifi_on() or an http() request), before it is served; nullptr = none.
+void net_set_activity_hook(void (*fn)());
 // http() return values on host: HTTP status, or -1 offline / unknown URL, -2 aborted by sink, -3 over max_bytes.
 
 // ---- ble: length-prefixed (2 byte big endian) frames over a pair of streams ----

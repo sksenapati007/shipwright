@@ -392,4 +392,48 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] Highlights: in a book, menu > Look up a word, hold Ok on a word, move, short Ok; choose Highlight or Add note. Page shows underlines after reopen.
 - [ ] Menu > Highlights & notes: list shows count, jump-to lands on the right page, edit and delete work, export writes /data/books/<id8>/notes.md (check it over USB or Dock).
 - [ ] Underline overlay does not appear in the file browser or another book after leaving the reader.
-- [ ] Landscape: selection is portrait only; confirm highlights drawn in landscape look acceptable.
+- [ ] Landscape: selection is portrait only; confirm no underlines show in landscape.
+
+## Phase 8
+- [ ] On a book with many chapters, press Back during an in-book search and confirm the results show 'Search stopped' and that Back does not also leave the results.
+- [ ] In Files, deleting /cache or /books should show the extra 'Main folder' confirm. Moving a file out of /data into /ships should show the 'Move system item' confirm.
+- [ ] Select mode (menu, Look up a word) should show the 'back, select, prev, next' hints, and 'cancel, done' once a range is extending.
+- [ ] Open the Wi-Fi password, Browser URL, Reminders, Focus and Settings keyboards in turn and confirm the shared keyboard starts clean each time.
+- [ ] 8A: With a GitHub OAuth app client ID built in (-DSHIPWRIGHT_GITHUB_CLIENT_ID): Settings > Connections > Sign in with GitHub shows the QR and user code; approving on a phone stores acct.github and the row appears (optional path; Harbor token push is the primary path).
+- [ ] 8A: Confirm the QR code of https://github.com/login/device scans from the e-ink screen at normal viewing distance.
+- [ ] 8A: Remove an account from Connections and confirm SECRET_LIST in Harbor no longer lists it.
+- [ ] 8A: Without a client ID build, the Connections screen reads 'Add a token in Harbor'.
+- [ ] 8C: Send a page from a terminal with shipwright-page (or curl to {base}/{topic}), then open Pages > Check now. The page should appear, marked new.
+- [ ] 8C: Answer a choice page on the device and confirm the agent receives {"v":1,"re":...,"choice":...} on {topic}-r.
+- [ ] 8C: Switch Wi-Fi off, answer a page, then turn Wi-Fi on. Check now should deliver the queued answer (status shows 'N answers waiting to send' until then).
+- [ ] 8C: Turn Auto-check on, leave the device awake for 15 minutes, send a page, and confirm the unread count goes up (shell background_tick hook).
+- [ ] 8E: Export the topic from Harbor, then run `shipwright-page ask "Test?" --choices yes,no --wait 900` from a terminal, answer on the device, and confirm the CLI prints the answer.
+- [ ] 8R: News: add a real feed from Manage feeds with the keyboard (Home > News or Settings > News feeds), then Refresh over Wi-Fi. Confirm headlines appear with source and age, and that Wi-Fi off still shows the saved list.
+- [ ] 8R: Open a headline with Ok and confirm the Browser loads the article, and that Back returns to the News list with the same row selected.
+- [ ] 8R: Try an HTTPS feed with a large body (a few hundred KB) and confirm the refresh does not trip the watchdog, internal memory stays above the 60 KB floor, and the CPU returns to base clock after.
+- [ ] 8R: Push /data/feeds.json from Harbor (or by SD card) including one bad entry, and confirm only the valid feeds appear in Manage feeds.
+- [ ] 8R: Check that non-ASCII headlines (accents, curly quotes) render legibly in the subset reader fonts, and note any missing glyphs.
+- [ ] 8B/8D: Send a GitHub token from Harbor, confirm it is listed without the token, and run the GitHub ship (copy github.lua from the Dock catalog to /ships first). Confirm a ship.link request opens Connections.
+- [ ] 8D: Run Set up Pages in Harbor, copy the snippet, run `shipwright-page ask` from a terminal, answer on the device.
+- [ ] 8D: Send Wi-Fi credentials from Harbor and join that network on the device.
+- [ ] 8D: Add a news feed in Harbor, open News on the device and refresh.
+- [ ] 8D: Change the lock screen preferences in Harbor, restart the device and see them applied (the panel sends lock.mode, lock.every and lock.quiet, the keys apps/lockscreen.cpp and sys/quietwake.cpp read).
+- [ ] 8X: Send a page with `shipwright-page ask "Deploy?" --choices yes,no --thread t1`, open Messages, confirm it shows as a received bubble, answer 'yes' from the quick-reply list, and confirm the CLI prints 'yes'.
+- [ ] 8X: Messages with Wi-Fi off: type a reply, confirm 'Saved. Will send when online'. Turn Wi-Fi on, press refresh (Left), confirm the reply reaches the agent and 'updated just now' shows.
+- [ ] 8X: Companion: with a reminder due within 24 hours, an event today and a cached forecast with rain, confirm each shows one row with the right icon and that Ok opens the matching app.
+- [ ] 8X: Check that Messages bubbles, side-key scrolling, and the outlined versus filled boxes look right on the real panel, in portrait.
+- [ ] 8G: In Harbor, create a Google OAuth web client ID with the Gmail API and Drive API enabled and Harbor's page address as an authorized JavaScript origin. Open the "Gmail and Drive" panel, sign in, press Send Gmail and Send Drive, then open Gmail and Drive on the device. Check the rows (subject or name, then sender or type, size and age), the detail screens and the status line "N messages · updated N min ago".
+- [ ] 8G: Confirm the device made no connection to Google (Gmail and Drive work with Wi-Fi off) and that no token appears in any /data file.
+- [ ] Integrator: confirm the new Home rows (Messages, Companion, Gmail, Drive) open without an SD card and their icons look right.
+- [ ] 8L: Settings > Lock screen: pick News headlines (add a feed first) and a saved Wi-Fi network, press Power to sleep, and confirm the lock page appears with the footer 'updated ... · NN%'.
+- [ ] 8L: Wait one interval (use 10 min) and confirm the screen changes by itself with no launcher flash. Check that /data/power.jsonl gained a line with "wake":"lock".
+- [ ] 8L: Quiet-wake refresh type: confirm the refresh on each timed wake is a clean (full-flash) refresh with no ghosting. Fast cannot be used after a deep-sleep reboot until the display HAL keeps its baseline.
+- [ ] 8L: S5 on device: after several quiet wakes, press Power and confirm Home opens normally and the boot count (sw.boot_try) is 0. Hold Back while a quiet wake happens and confirm the other firmware boots.
+- [ ] 8L: Press Power during a quiet wake (while the screen is refreshing or fetching) and confirm the normal Home appears and the device does not go straight back to sleep.
+- [ ] 8L: Sleep with the reader open, let one quiet wake pass, then press Power. Confirm the book reopens at the saved page (resume slot intact).
+- [ ] 8L: GitHub page: link GitHub (Connections or a token pushed from Harbor), pick GitHub issues, and confirm the issues appear after a wake. Confirm the footer says 'offline' with Wi-Fi switched off.
+- [ ] 8L: Weather page: set a place in the Weather app and confirm the page shows the current temperature and four days after a wake (hourly by default).
+- [ ] 8L: Current book page: read a book that has a cover, sleep, and confirm the cover, title and progress bar show. Check that /cache holds only one lock_cover_*.sbm.
+- [ ] 8L: Battery under 20 %: confirm quiet wakes skip the fetch and the footer says 'offline'. Enable Quiet hours, check there is no wake-up fetch between 22:00 and 07:00, and that Ship art mode behaves exactly as before.
+- [ ] 8L: Measure battery life with a 30 min live page against Ship art over a day, and compare with Diagnostics > Power.
+- [ ] 8L: Harbor lock screen panel: choose a mode, interval and quiet hours, send, restart, and confirm the device applies them (a backup taken afterwards must also restore in Harbor without unknown_key).

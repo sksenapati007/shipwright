@@ -116,6 +116,23 @@ void test_303_turns_post_into_get() {
   TEST_ASSERT_EQUAL_STRING("GET", H::net_calls()[1].method.c_str());
 }
 
+void test_credentials_not_sent_cross_host() {
+  load(R"j({"https://a.test/1":{"status":302,"location":"https://a.test/2"},
+           "https://a.test/2":{"status":302,"location":"https://evil.test/3"},
+           "https://evil.test/3":{"status":200,"file":"final.txt"}})j");
+  hal::net::Req r{};
+  r.url = "https://a.test/1";
+  r.method = "POST";
+  r.hdr[0] = "Content-Type: application/json";
+  r.hdr[1] = "Authorization: Bearer SECRET";
+  TEST_ASSERT_EQUAL_INT(200, hal::net::http(r, sink, nullptr, 4096));
+  TEST_ASSERT_EQUAL_UINT(3, H::net_calls().size());
+  TEST_ASSERT_EQUAL_UINT(2, H::net_calls()[0].hdrs.size());  // original host
+  TEST_ASSERT_EQUAL_UINT(2, H::net_calls()[1].hdrs.size());  // same-host hop keeps it
+  TEST_ASSERT_EQUAL_UINT(1, H::net_calls()[2].hdrs.size());  // cross-host hop: Content-Type only
+  TEST_ASSERT_EQUAL_STRING("Content-Type: application/json", H::net_calls()[2].hdrs[0].c_str());
+}
+
 void test_joined_requires_radio_on() {
   H::net_assume_joined(true);
   TEST_ASSERT_TRUE(hal::net::joined());
@@ -131,6 +148,7 @@ int main() {
   RUN_TEST(test_loop_is_refused);
   RUN_TEST(test_downgrade_and_bad_location_refused);
   RUN_TEST(test_303_turns_post_into_get);
+  RUN_TEST(test_credentials_not_sent_cross_host);
   RUN_TEST(test_joined_requires_radio_on);
   return UNITY_END();
 }

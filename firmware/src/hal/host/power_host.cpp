@@ -20,6 +20,7 @@ int g_light_count = 0;
 int g_restarts = 0;
 std::unordered_map<void*, size_t> g_blocks;
 void (*g_ds_hook)() = nullptr;
+bool g_ds_strict = false;  // set by power_reset() (test setUp): a deep sleep nobody hooked is a test bug
 }  // namespace
 
 namespace hal::host {
@@ -40,6 +41,7 @@ void power_reset() {
   sys::perf::reset();
   sys::powerlog::reset();
   g_ds_hook = nullptr;
+  g_ds_strict = true;
 }
 void power_set_battery(const power::Batt& b) { g_batt = b; }
 void power_set_usb_host(bool v) { g_usb = v; }
@@ -74,6 +76,10 @@ void idle(uint32_t ms) {
   sys::powerlog::before_deep_sleep();
   if (g_ds_hook) g_ds_hook();
   fprintf(stderr, "[host] deep_sleep\n");
+  if (g_ds_strict) {  // a test that sleeps without a hook would end the whole process with exit 0 and skip the rest
+    fprintf(stderr, "[host] deep_sleep with no hook installed inside a test: aborting\n");
+    exit(70);
+  }
   exit(0);
 }
 int wake_reason() { return g_wake; }

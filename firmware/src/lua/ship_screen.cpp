@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "apps/connections.h"
 #include "apps/settings.h"
 #include "apps/shell.h"
 #include "hal/clock.h"
@@ -105,6 +106,12 @@ void enter() {
   apps::shell::mark_dirty();
 }
 
+// ship.link(name): the ship asked to connect an account. Open Connections (the 8A screen lists acct.<name>).
+void open_link_request() {
+  char name[16];
+  if (api::take_link(name, sizeof name)) apps::shell::push(&apps::shell::connections_screen);
+}
+
 void key(input::Key k, bool held) {
   if (!g_live) return;
   if (api::failed()) {
@@ -124,6 +131,7 @@ void key(input::Key k, bool held) {
     leave_ship();
     return;
   }
+  open_link_request();
   apps::shell::mark_dirty();
 }
 
@@ -133,6 +141,7 @@ void tick() {
   if (g_painted && api::has_later()) {
     g_painted = false;
     api::run_later();
+    open_link_request();
     changed = true;
   }
   const uint32_t now = hal::clock::millis();

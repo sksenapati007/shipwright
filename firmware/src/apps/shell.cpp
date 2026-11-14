@@ -5,11 +5,19 @@
 #include <new>
 
 #include "apps/browser.h"
+#include "apps/companion.h"
+#include "apps/connections.h"
+#include "apps/drive.h"
+#include "apps/gmail.h"
+#include "apps/messages.h"
+#include "apps/news.h"
+#include "apps/pages.h"
 #include "apps/calendar.h"
 #include "apps/clock.h"
 #include "apps/reminders.h"
 #include "apps/timer.h"
 #include "apps/harbor.h"
+#include "apps/lockscreen.h"
 #include "apps/dictionary.h"
 #include "apps/notes.h"
 #include "apps/files.h"
@@ -28,11 +36,13 @@
 #include "hal/fs.h"
 #include "hal/input.h"
 #include "hal/power.h"
+#include "hal/wake.h"
 #include "lua/ship_screen.h"
 #include "sys/alarm.h"
 #include "sys/backup.h"
 #include "sys/cardcheck.h"
 #include "sys/crash.h"
+#include "sys/quietwake.h"
 #include "sys/radio.h"
 #include "sys/reminders.h"
 #include "sys/reset.h"
@@ -64,6 +74,10 @@ Diagnostics::LogFn g_log = nullptr;
 ui::Dialog g_batt_dlg;
 bool g_batt_dlg_open = false, g_batt_dlg_shown = false;
 uint32_t g_batt_next_ms = 0;
+// Quiet wake (8L): a timer wake that refreshes the lock screen and sleeps again, with no launcher UI (sys/quietwake.h).
+bool g_quiet = false;
+sys::quietwake::Mode g_qmode = sys::quietwake::Mode::Ship;
+sys::quietwake::Result g_qres;
 
 Diagnostics& dg() {
   if (!g_diag) g_diag = new (g_diag_mem) Diagnostics();
@@ -216,6 +230,107 @@ void boot_draw() {
   }
 }
 
+// ---- quiet wake (8L) ----
+bool quiet_cancel_hook() { return (hal::input::raw() & hal::input::Power) != 0; }
+int quiet_local_hour(int64_t utc) { return timeutil::civil_from_unix(timeutil::local_time(load_tz(), utc)).hour; }
+bool quiet_autojoin(uint32_t ms) { return apps::wifi::autojoin(ms); }
+int64_t utc_now() { return hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0; }
+
+// Power during a quiet wake: the normal UI starts (Home), and the press that did it does not also count as "sleep".
+void quiet_cancel() {
+  g_quiet = false;
+  g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);
+  g_last_top = nullptr;  // the frame on the panel is the lock screen: the next draw is a screen change (Clean)
+  g_stack.mark_dirty();
+  g_last_activity = g_boot_ms = hal::clock::millis();
+}
+
+// First frame of a quiet wake, drawn in place of the launcher while Diagnostics::boot() runs its usual steps (Back-held
+// rollback has already been decided before this point, the self-test completes in loop_once as for any boot).
+// S5: NO network work while the boot is unconfirmed (a hung join, TLS panic or brownout would otherwise count toward the
+// 3-failed-boots rollback). This frame shows the CACHED page; quiet_refresh() fetches once the self-test has confirmed
+// the boot and redraws only when the content changed. ponytail: that first refresh is Clean because Diagnostics::boot
+// always shows its first frame in Clean (a deep-sleep reboot loses the differential baseline, so Fast would ghost);
+// upgrade path: hal/display keeps the baseline in RTC memory and the boot passes Fast.
+bool g_qfetched_done = false;
+bool g_qfirst_offline = false;
+void quiet_draw() {
+  using sys::quietwake::Mode;
+  const int64_t now = utc_now();
+  g_qmode = sys::quietwake::mode();
+  g_qres = sys::quietwake::Result();
+  g_qres.live = sys::quietwake::is_live(g_qmode);
+  g_qfetched_done = false;
+  if (g_qmode == Mode::Ship) {  // the setting changed after the wake was armed: show the ordinary sleep screen
+    g_qfetched_done = true;
+    draw_sleep_screen(SleepKind::Power);
+    return;
+  }
+  if (g_qmode == Mode::Book) apps::lockscreen::prepare_for_sleep();
+  g_qfirst_offline = g_qres.live && sys::quietwake::last_offline();
+  apps::lockscreen::draw({g_qfirst_offline}, now);
+}
+
+// After the boot is confirmed: the fetch, then a second refresh only when there is news (or the offline footer changed).
+// Returns false when Power cancelled it.
+bool quiet_refresh() {
+  g_qfetched_done = true;
+  const int64_t now = utc_now();
+  g_qres = sys::quietwake::refresh(g_qmode, now);
+  if (g_qres.cancelled) return false;
+  if (g_qres.fetched || (g_qres.live && g_qres.offline != g_qfirst_offline)) {
+    apps::lockscreen::draw({g_qres.live && g_qres.offline}, now);
+    g_policy.show(hal::display::Mode::Clean);  // ponytail: Clean, as the first frame (no differential baseline to trust)
+  }
+  return true;
+}
+
+// Quiet wake over: the self-test passed, so the boot is confirmed. Record it, arm the next wake and sleep. The resume slot
+// is left alone, so the next Power wake still returns to the screen the user slept on.
+[[noreturn]] void quiet_finish() {
+  const int64_t now = utc_now();
+  sys::quietwake::record_wake(g_qmode, g_qres, now);
+  sys::radio::force_all_off();
+  sys::alarm::arm_for_sleep(hal::clock::now());
+  sys::quietwake::arm_next(now);
+  sleepmgr::sleep_now();
+}
+
+// One pass of a quiet wake. Returns true while the quiet wake owns the loop.
+bool quiet_step(uint8_t raw, uint32_t now, Flow* flow) {
+  *flow = Flow::Run;
+  if (raw & hal::input::Power) {
+    quiet_cancel();
+    return false;
+  }
+  if (dg().selftest_pending() && dg().selftest_step(raw, now) == Flow::Restart) {
+    *flow = Flow::Restart;
+    return true;
+  }
+  if (dg().self_test() == SelfTest::Failed) {  // no other bank: stay on the reason, with the normal UI
+    quiet_cancel();
+    push(&diagnostics_screen);
+    return false;
+  }
+  if (dg().self_test() == SelfTest::Passed) {
+    sys::alarm::Kind k;
+    sys::alarm::Alarm a;
+    if (sys::alarm::next_due(utc_now(), &k, &a)) {  // an alarm came due meanwhile: it needs the UI, not a sleep
+      quiet_cancel();
+      return false;
+    }
+    if (!g_qfetched_done && !quiet_refresh()) {
+      quiet_cancel();
+      g_stack.draw();
+      draw_overlays();
+      return false;
+    }
+    quiet_finish();
+  }
+  g_policy.tick(board::PANEL_IDLE_SLEEP_MS);
+  return true;
+}
+
 // Battery notices, polled every 2 s: the one-time "Battery low" dialog at 15 %, and at 5 % the radios are forced off
 // (sys::safemode::radios_blocked) with a "Battery very low" status line. The 3 % flat sleep is handled separately.
 void battery_policy(uint32_t now) {
@@ -308,6 +423,10 @@ void reset() {
   g_batt_dlg = ui::Dialog();
   g_batt_dlg_open = g_batt_dlg_shown = false;
   g_batt_next_ms = 0;
+  g_quiet = false;
+  g_qmode = sys::quietwake::Mode::Ship;
+  g_qres = sys::quietwake::Result();
+  sys::quietwake::reset();
   sys::safemode::reset();
   sys::reset::clear_request();
   home_reset();
@@ -320,6 +439,13 @@ void reset() {
   dock_reset();
   apps::browser::reset();
   weather_reset();
+  apps::news::reset();
+  apps::gmail::reset();
+  apps::drive::reset();
+  apps::messages::reset();
+  apps::companion::reset();
+  apps::pages::reset();
+  apps::connections::reset();
   apps::calendar::reset();
   apps::clock::reset();
   apps::alarmui::reset();
@@ -363,11 +489,19 @@ uint32_t idle_timeout_min() {
   const uint32_t id = screen_id(g_stack.top());
   sleepmgr::resume_save(id, id == kReader ? book_reader::resume_arg() : 0);
   if (!(battery_flat && g_flat_drawn) && !apps::alarmui::active()) {
-    draw_sleep_screen(battery_flat ? SleepKind::Flat : g_sleep_kind);
+    if (!battery_flat && apps::lockscreen::custom()) {  // Settings > Lock screen (8L); Ship art is the screen below, unchanged
+      apps::lockscreen::prepare_for_sleep();
+      apps::lockscreen::draw({sys::quietwake::last_offline()}, hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0);
+    } else {
+      draw_sleep_screen(battery_flat ? SleepKind::Flat : g_sleep_kind);
+    }
     g_policy.on_key();
     g_policy.show(hal::display::Mode::Clean);
   }
-  if (!battery_flat) sys::alarm::arm_for_sleep(hal::clock::now());
+  if (!battery_flat) {
+    sys::alarm::arm_for_sleep(hal::clock::now());
+    sys::quietwake::arm_next(hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0);  // after the alarm: keeps the sooner timer
+  }
   sleepmgr::sleep_now();
 }
 
@@ -390,7 +524,15 @@ static display::Config load_config() {
   return display_config();
 }
 
+// Quiet wake: settings and the key layout only (no restore/patch apply, no crash report, no /ships scan).
+static display::Config load_config_quiet() {
+  sys::settings::load();
+  apply_layout();
+  return display_config();
+}
+
 Flow boot() {
+  sys::quietwake::set_hooks({quiet_autojoin, quiet_local_hour, quiet_cancel_hook});
   lua::api::set_autojoin([]() { return apps::wifi::autojoin(); });
   book_reader::register_builtin_entries();
   library_set_open_handler([](const char* path) { return book_reader::open(path); });
@@ -404,20 +546,24 @@ Flow boot() {
     sys::radio::force_all_off();
     if (g_log) g_log("boot: safe mode (ships off, radios off, default display)");
   }
+  // A quiet wake: a timer wake the lock screen armed (8L). Not with a flat battery or the safe-mode chord (the normal
+  // boot handles both); Back held is still decided by Diagnostics::boot() first (S5).
+  g_quiet = !g_flat && !sys::safemode::active() && sys::quietwake::pending(utc_now());
   g_stack.push(&home_screen);
   uint32_t id = 0;
   int32_t arg = 0, reader_arg = 0;
-  if (sleepmgr::resume_load(&id, &arg)) {
+  if (!g_quiet && sleepmgr::resume_load(&id, &arg)) {
     sleepmgr::resume_clear();
     if (id == kSettings) push(&settings_screen);
     else if (id == kDiagnostics) push(&diagnostics_screen);
     else if (id == kReader) reader_arg = arg;  // reopened below: the book needs the card, which boot mounts
   }
-  dg().embed(&g_policy, boot_draw, load_config);
+  if (g_quiet) dg().embed(&g_policy, quiet_draw, load_config_quiet);
+  else dg().embed(&g_policy, boot_draw, load_config);
   if (dg().boot() == Flow::Restart) return Flow::Restart;
   apps::clock::set_reminder_source(&reminder_source);
   apps::alarmui::boot();
-  {
+  if (!g_quiet) {
     const char* line = nullptr;
     if (sys::backup::take_notice(&line)) {
       static const char* const kOkB[1] = {"OK"};
@@ -425,7 +571,10 @@ Flow boot() {
       g_batt_dlg_open = true;
     }
   }
-  if (dg().self_test() == SelfTest::Failed) push(&diagnostics_screen);  // "no other bank": stay on the reason
+  if (dg().self_test() == SelfTest::Failed) {  // "no other bank": stay on the reason
+    g_quiet = false;
+    push(&diagnostics_screen);
+  }
   // Plan 2.6: sleeping in the reader wakes back into that book at its saved page (Back then returns to Home).
   g_last_top = g_stack.top();  // what the boot flow drew; the reader frame that follows is a screen change (Clean)
   if (reader_arg && g_stack.top() == &home_screen) book_reader::resume_open(reader_arg);
@@ -436,6 +585,10 @@ Flow loop_once() {
   const uint32_t now = hal::clock::millis();
   sys::radio::tick();  // idle Wi-Fi is released 60 s after its last holder (plan 1.7)
   const uint8_t raw = hal::input::raw();
+  if (g_quiet) {
+    Flow qf;
+    if (quiet_step(raw, now, &qf)) return qf;
+  }
   const input::Event e = g_keys.poll(raw, now);
   if (raw) {
     g_policy.on_key();
@@ -479,6 +632,7 @@ Flow loop_once() {
   if (g_sleep_req && dg().self_test() != SelfTest::Pending) sleep_now();
   g_stack.tick();
   harbor_background_tick();
+  if (!usb_drive_active() && !wifi_transfer_active()) apps::pages::background_tick();
 
   sleepmgr::IdleIn in;
   in.now_ms = now;

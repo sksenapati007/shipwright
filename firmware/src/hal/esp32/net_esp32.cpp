@@ -100,6 +100,21 @@ bool join(const char* ssid, const char* psk, uint32_t timeout_ms) {
 
 bool joined() { return g_on && WiFi.status() == WL_CONNECTED; }
 
+// True when both URLs name the same host (case-insensitive; port and userinfo included in the comparison).
+static bool same_origin_host(const char* a, const char* b) {
+  auto auth = [](const char* u, size_t* n) {
+    const char* p = strstr(u, "://");
+    p = p ? p + 3 : u;
+    size_t k = strcspn(p, "/?#");
+    *n = k;
+    return p;
+  };
+  size_t na, nb;
+  const char* pa = auth(a, &na);
+  const char* pb = auth(b, &nb);
+  return na == nb && strncasecmp(pa, pb, na) == 0;
+}
+
 int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
   sys::perf::Boost boost;  // TLS handshake and transfer run at 240 MHz
   if (!r.url || !::net::is_http_url(r.url)) return kErrBadArg;
@@ -143,9 +158,13 @@ int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
       h->collectHeaders(kCollect, 1);
       h->setUserAgent("Shipwright/1");
       h->addHeader("Accept-Encoding", "identity");
+      const bool same_host = same_origin_host(r.url, url);
       for (int i = 0; i < 6 && r.hdr[i]; i++) {
         const char* colon = strchr(r.hdr[i], ':');
         if (!colon) continue;
+        // Security: Authorization and any other credential header go to the host that was asked for, never to the
+        // host a redirect points at. Only Content-Type follows a cross-host hop.
+        if (!same_host && strncasecmp(r.hdr[i], "Content-Type:", 13) != 0) continue;
         String name(r.hdr[i]);
         name.remove(colon - r.hdr[i]);
         const char* v = colon + 1;
