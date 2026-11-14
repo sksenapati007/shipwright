@@ -174,6 +174,8 @@ Port: `/dev/cu.usbmodem101` (another USB socket than the docs' `1101`). Nothing 
 | 5 | First boot of app1 | **Rolled back.** I opened the serial port to capture the log during the 5 s self-test. On macOS this caused a USB chip reset, the bootloader marked seq 6 ABORTED and started CrossPoint. The rollback worked as designed. Log before the reset: UC8279 VER id 0x68, full refresh about 1338 ms, partial about 487 ms, RTC set. |
 | 6 | `select app1` (owner's OK), no serial port open | **Passed.** Diagnostics: firmware 0.0.1 board x4c, app1 running, UC8279 id 0x68 ok, battery 100 % 4357 mV charging, RTC 2026-11-14 14:54 UTC ok, SD mounted 14709 MB free, heap free 290 KB (largest 231 KB), PSRAM free 7953 KB, NVS 413 free entries, self-test PASS. All keys work. |
 | 7 | Key response | **Slow** (owner report). Cause below. |
+| 8 | `install` full image (commit 969e92f, sha256 c3b15ab6...) | **Written to app1** (seq 8 NEW), app0 not touched. The bring-up was VALID (seq 6) before the write. |
+| 9 | First boot of the full image | **Rolled back.** Home showed, then the chip reset into CrossPoint (seq 8 ABORTED). Core dump (read-only read of the coredump partition): task watchdog, `loopTask` blocked in `HWCDC::write` from `Diagnostics::logf` ("selftest probe heap"). The USB host was attached but did not read the port, so each log write waited up to 20 x 100 ms. Fix: `Serial.setTxTimeoutMs(0)` in `setup()`, and a `check.sh firmware` step that requires it. |
 
 Lessons:
 - Do not open the serial port while a new image is in its 5 s self-test. On macOS the port open resets the chip, and the bootloader rolls back.

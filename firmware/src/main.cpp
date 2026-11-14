@@ -26,6 +26,11 @@ void setup() {
   wdt_start_for_app_task();        // 2.4: the app task is on the 30 s task watchdog
   BoardConfig::holdPowerRails();   // latch the peripheral rail (as CrossPoint does)
   Serial.begin(115200);
+  // Never block on the USB-CDC log. With a USB host attached that does not read the port (cable in, no terminal
+  // open), each write waited up to 20 x 100 ms. The self-test log then held the loop task past the task watchdog,
+  // the chip reset before the self-test confirmed the image, and the bootloader rolled back (session 1, 14 Nov 2026,
+  // core dump: loopTask in HWCDC::write from Diagnostics::logf). With 0 ms a full buffer drops the log line instead.
+  Serial.setTxTimeoutMs(0);
   // Referencing the marker keeps it in the image: the installer's board check (S3) looks for it.
   Serial.printf("Shipwright %s %s\n", version::VERSION, version::BOARD_TAG);
   const VendorLinkInfo vl = vendor_link_probe();

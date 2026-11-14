@@ -55,6 +55,12 @@ portability_self_test() {
   return "$rc"
 }
 
+serial_nonblocking() {
+  # Session 1 (14 Nov 2026): a blocking USB-CDC log held the loop task past the task watchdog when a USB host was
+  # attached but did not read the port, so the self-test never confirmed the image. setup() must set a 0 ms timeout.
+  grep -Eq '^[[:space:]]*Serial\.setTxTimeoutMs\(0\);' firmware/src/main.cpp || { echo "main.cpp: Serial.setTxTimeoutMs(0) missing"; return 1; }
+}
+
 run_firmware() {
   if [ ! -f firmware/platformio.ini ]; then skip "firmware (no firmware/platformio.ini)"; return; fi
   step "pio run x4c" pio run -d firmware -e x4c
@@ -68,6 +74,7 @@ run_firmware() {
   step "safety_gate self-test" scripts/safety_gate.sh --self-test
   step "portability grep" portability_grep
   step "portability grep self-test" portability_self_test
+  step "serial log never blocks" serial_nonblocking
 }
 
 run_tools() {
