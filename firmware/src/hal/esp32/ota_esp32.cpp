@@ -5,13 +5,17 @@
 #include <esp_ota_ops.h>
 #include <initializer_list>
 #include <esp_partition.h>
+#include <esp_task_wdt.h>
 #include <string.h>
 
+#include "hal/esp32/ota_flow.h"
 #include "hal/ota.h"
 
 namespace {
 constexpr uint32_t kSector = 0x1000;
 constexpr uint32_t kEntry = 32;
+
+static_assert(hal::ota_flow::kSequentialWrites == OTA_WITH_SEQUENTIAL_WRITES, "ota_flow constant out of sync");
 
 esp_ota_handle_t g_handle = 0;
 bool g_open = false;
@@ -39,6 +43,14 @@ const esp_partition_t* otadata_part() {
     return nullptr;
   return p;
 }
+
+// Adapter for ota_flow: open without a whole-bank erase, write one sector at a time, feed the task watchdog.
+struct FlowApi {
+  const esp_partition_t* part;
+  bool open(uint32_t size) { return esp_ota_begin(part, size, &g_handle) == ESP_OK; }
+  bool write(const uint8_t* p, size_t n) { return esp_ota_write(g_handle, p, n) == ESP_OK; }
+  void feed_wdt() { (void)esp_task_wdt_reset(); }  // ESP_ERR_NOT_FOUND when this task is not subscribed: harmless
+};
 }  // namespace
 
 namespace hal::ota {
@@ -70,7 +82,8 @@ bool begin(const Bank& target) {
   if (!part || !is_ota_app(part)) return false;
   // Only the partition the IDF would pick for an update (the one not running) may be written.
   if (part != esp_ota_get_next_update_partition(nullptr) || part == esp_ota_get_running_partition()) return false;
-  if (esp_ota_begin(part, OTA_SIZE_UNKNOWN, &g_handle) != ESP_OK) return false;
+  FlowApi api{part};
+  if (!ota_flow::open_bank(api)) return false;
   g_open = true;
   g_target = part;
   return true;
@@ -78,7 +91,8 @@ bool begin(const Bank& target) {
 
 bool write(const uint8_t* p, size_t n) {
   if (!g_open || !is_ota_app(g_target) || !p) return false;
-  return esp_ota_write(g_handle, p, n) == ESP_OK;
+  FlowApi api{g_target};
+  return ota_flow::write_chunked(api, p, n);
 }
 
 bool end() {

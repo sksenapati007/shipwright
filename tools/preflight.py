@@ -3,6 +3,7 @@ the partition table, otadata and the two app banks. Never writes.
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
@@ -60,10 +61,48 @@ class PreflightReport:
         self.failures.append(msg)
 
 
-def parse_efuse_summary(text: str) -> Dict[str, int]:
-    """{field: value} from `espefuse summary` lines like 'NAME (BLOCK0)  desc  = False R/W (0b0)'."""
+def _json_fields(text: str) -> Optional[dict]:
+    """The JSON object in `espefuse summary --format json` output (a banner line precedes it)."""
+    i = 0 if text.lstrip().startswith("{") else text.find("\n{")
+    if i < 0:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(text[i:].lstrip())
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _parse_efuse_json(obj: dict) -> Dict[str, int]:
     out: Dict[str, int] = {}
+    for name, f in obj.items():
+        raw = f.get("raw_value") if isinstance(f, dict) else None
+        if isinstance(raw, str) and re.fullmatch(r"0x[0-9a-fA-F]+", raw):
+            out[name] = int(raw, 16)
+    return out
+
+
+def _joined_text_lines(text: str) -> List[str]:
+    """The fuse reader wraps values longer than 20 characters onto a continuation line that starts with
+    whitespace and '= ...'; join those back onto their field line."""
+    lines: List[str] = []
     for line in text.splitlines():
+        if lines and re.match(r"^\s+=\s", line):
+            lines[-1] = lines[-1].rstrip() + " " + line.strip()
+        else:
+            lines.append(line)
+    return lines
+
+
+def parse_efuse_summary(text: str) -> Dict[str, int]:
+    """{field: raw value} from `espefuse summary --format json` (preferred; exact raw values). Falls back to
+    the text summary (continuation lines joined) if no JSON is present. Anything unparseable yields no entry,
+    and the caller refuses on a missing required field (fail closed)."""
+    obj = _json_fields(text)
+    if obj is not None:
+        return _parse_efuse_json(obj)
+    out: Dict[str, int] = {}
+    for line in _joined_text_lines(text):
         m = re.match(r"^\s*([A-Z0-9_]+)\s+\(BLOCK\d+\).*?=\s*(.*?)\s+[R-][/-][W-]\s+\(0b([01]+)\)\s*$", line)
         if m:
             out[m.group(1)] = int(m.group(3), 2)
@@ -71,8 +110,16 @@ def parse_efuse_summary(text: str) -> Dict[str, int]:
 
 
 def _user_data_from_summary(text: str) -> str:
-    for line in text.splitlines():
-        m = re.match(r"^\s*(USER_DATA|CUSTOM_MAC)\s+\(BLOCK\d+\).*?=\s*(\S.*?)\s+[R-][/-][W-](\s|$)", line)
+    """For the record only: the user-data block or custom MAC, if the summary shows one."""
+    obj = _json_fields(text)
+    if obj is not None:
+        for name in ("BLOCK_USR_DATA", "CUSTOM_MAC"):
+            f = obj.get(name)
+            if isinstance(f, dict) and isinstance(f.get("raw_value"), str):
+                return "%s=%s" % (name, f["raw_value"])
+        return ""
+    for line in _joined_text_lines(text):
+        m = re.match(r"^\s*(BLOCK_USR_DATA|CUSTOM_MAC)\s+\(BLOCK\d+\).*?=\s*(\S.*?)\s+[R-][/-][W-](\s|$)", line)
         if m:
             return "%s=%s" % (m.group(1), m.group(2))
     return ""
@@ -80,7 +127,7 @@ def _user_data_from_summary(text: str) -> str:
 
 def efuse_summary(runner) -> str:
     # read-only: the summary command prints fuse values and changes nothing
-    return runner.run_module("espefuse", ["--chip", "esp32s3", "summary"])
+    return runner.run_module("espefuse", ["--chip", "esp32s3", "summary", "--format", "json"])
 
 
 def run_preflight(runner, confirm_board: Optional[str] = None) -> PreflightReport:

@@ -23,6 +23,10 @@ Decision decide(const BootInputs& in);
 
 enum class Action { Continue, Restart };
 
+// True when the most recent sw.boot_try write failed (NVS full). The app-level counter may then not advance; the
+// bootloader rollback (state NEW) and Back held at boot still recover. Cleared by the next successful write.
+bool boot_try_write_failed();
+
 // Step 2 of the boot flow. Restart means otadata now selects the other bank; the caller restarts.
 Action on_boot();
 

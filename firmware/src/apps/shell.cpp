@@ -237,6 +237,13 @@ int quiet_local_hour(int64_t utc) { return timeutil::civil_from_unix(timeutil::l
 bool quiet_autojoin(uint32_t ms) { return apps::wifi::autojoin(ms); }
 int64_t utc_now() { return hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0; }
 
+// A USB host or a charger is attached: someone is at the device, so the unattended sleeps (flat battery right after the
+// self-test, the end of a quiet timer wake) are skipped; the idle timeout still applies. Recovery stays possible this way.
+bool external_power() {
+  const hal::power::Batt b = hal::power::battery();
+  return hal::power::usb_host() || (b.ok && b.charging);
+}
+
 // Power during a quiet wake: the normal UI starts (Home), and the press that did it does not also count as "sleep".
 void quiet_cancel() {
   g_quiet = false;
@@ -321,6 +328,12 @@ bool quiet_step(uint8_t raw, uint32_t now, Flow* flow) {
       return false;
     }
     if (!g_qfetched_done && !quiet_refresh()) {
+      quiet_cancel();
+      g_stack.draw();
+      draw_overlays();
+      return false;
+    }
+    if (external_power()) {  // USB host or charger: stay awake and show the launcher instead of sleeping within seconds
       quiet_cancel();
       g_stack.draw();
       draw_overlays();
@@ -540,7 +553,7 @@ Flow boot() {
   g_boot_ms = hal::clock::millis();
   g_last_activity = g_boot_ms;
   g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);
-  g_flat = sleepmgr::battery_flat(hal::power::battery());
+  g_flat = sleepmgr::battery_flat(hal::power::battery()) && !external_power();
   // Safe mode: Left+Right held at boot (Back down means "boot the other bank" instead and never matches the chord).
   if (sys::safemode::chord(hal::input::raw())) {
     sys::safemode::set_active(true);
@@ -599,7 +612,13 @@ Flow loop_once() {
   if (dg().selftest_pending() && dg().selftest_step(raw, now) == Flow::Restart) return Flow::Restart;
   // Battery flat at wake: sleep again, but only after the self-test confirmed this image (3 unconfirmed boots would
   // otherwise roll the bank back on a flat battery).
-  if (g_flat && dg().self_test() == SelfTest::Passed) sleep_now(true);
+  if (g_flat && dg().self_test() == SelfTest::Passed) {
+    if (!external_power()) sleep_now(true);
+    // A USB host or charger showed up (the SOF is not seen at the very first poll): do not sleep, run the normal UI.
+    g_flat = g_flat_drawn = false;
+    g_last_top = nullptr;
+    g_stack.mark_dirty();
+  }
   if (g_flat) {  // the flat screen stays on the panel until sleep: never draw the stack over it
     g_policy.tick(board::PANEL_IDLE_SLEEP_MS);
     return Flow::Run;

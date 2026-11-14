@@ -79,3 +79,10 @@ describe('sunrise / sunset and air quality', () => {
     }
   });
 });
+
+describe('toAirQuality clamp', () => {
+  it('clamps AQI to 0..999 and drops negatives', () => {
+    expect(toAirQuality({ current: { us_aqi: 123456, european_aqi: 1000.4 } })).toEqual({ us: 999, eu: 999 });
+    expect(toAirQuality({ current: { us_aqi: -5 } })).toBeUndefined();
+  });
+});

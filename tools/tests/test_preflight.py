@@ -17,7 +17,7 @@ def test_pristine_device_passes_and_reports_facts():
     assert r.chip.startswith("ESP32-S3") and r.flash == "16MB" and r.psram == "8MB"
     assert r.live_bank == 0 and r.board_tag == "confirmed"
     assert r.banks[0].describe().startswith("chip id 9") and r.banks[1].info.chip_id == 5
-    assert r.efuses["DIS_DOWNLOAD_MODE"] == 0 and "USER_DATA" in r.user_data
+    assert r.efuses["DIS_DOWNLOAD_MODE"] == 0 and "BLOCK_USR_DATA" in r.user_data
 
 
 def test_preflight_never_writes():
@@ -120,3 +120,41 @@ def test_status_and_check_reset_the_chip_out_of_download_mode():
     f.talk_fail = True  # chip never answered: nothing to reset
     run(f, "status")
     assert f.resets == []
+
+
+def _fixture(name):
+    from fakes import _fixture as f
+    return f(name)
+
+
+def test_real_json_fixture_finds_every_required_field_including_usb_phy_sel():
+    d = parse_efuse_summary(_fixture("efuse_summary.json"))
+    assert all(d[k] == 0 for k in EFUSE_REQUIRED_ZERO)
+
+
+def test_real_text_fixture_wrapped_lines_are_joined():
+    # the fuse reader (5.6) wraps USB_PHY_SEL's long value onto a '   = ...' continuation line
+    text = _fixture("efuse_summary.txt")
+    assert "\n   = internal PHY" in text
+    d = parse_efuse_summary(text)
+    assert all(d[k] == 0 for k in EFUSE_REQUIRED_ZERO)
+    flipped = text.replace("PHY is assigned to USB OTG R/W (0b0)", "PHY is assigned to USB OTG R/W (0b1)")
+    assert parse_efuse_summary(flipped)["USB_PHY_SEL"] == 1
+
+
+def test_json_nonzero_and_garbage_fail_closed():
+    assert "USB_PHY_SEL is 1" in refused(FakeFlash(efuses={"USB_PHY_SEL": 1}))
+    f = FakeFlash()
+    f.run_module = lambda m, a: "banner\n{ not json"
+    assert "not found" in refused(f)
+    f.run_module = lambda m, a: efuse_text().replace('"raw_value": "0x0"', '"raw_value": "zero"')
+    assert "not found" in refused(f)
+
+
+def test_runner_asks_for_json():
+    f = FakeFlash()
+    seen = []
+    orig = f.run_module
+    f.run_module = lambda m, a: (seen.append(a), orig(m, a))[1]
+    run_preflight(f)
+    assert seen[0][-2:] == ["--format", "json"]

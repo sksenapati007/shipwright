@@ -889,6 +889,20 @@ void test_quiet_wake_fetches_news_and_sleeps_again_without_the_launcher() {
   TEST_ASSERT_TRUE(pl.find("\"ok\":1") != std::string::npos);
 }
 
+void test_quiet_wake_with_a_usb_host_stays_awake() {
+  setup_banks();
+  setup_news();
+  saved_wifi();
+  use_mode(Q::Mode::News);
+  arm_wake_now();
+  H::wake_set_timer_wake(true);
+  H::power_set_usb_host(true);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_FALSE_MESSAGE(run_until_sleep(900), "a USB host is present: the quiet wake must not deep-sleep");
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_TRUE_MESSAGE(sh::stack().top() == &sh::home_screen, "the launcher takes over");
+}
+
 void test_quiet_wake_github_sends_the_token_to_the_listed_host_only() {
   setup_banks();
   link_github();
@@ -1199,6 +1213,7 @@ int main() {
   RUN_TEST(test_ship_art_stays_the_default_sleep_screen);
   RUN_TEST(test_sleep_with_a_live_page_draws_it_and_arms_the_wake);
   RUN_TEST(test_quiet_wake_fetches_news_and_sleeps_again_without_the_launcher);
+  RUN_TEST(test_quiet_wake_with_a_usb_host_stays_awake);
   RUN_TEST(test_quiet_wake_github_sends_the_token_to_the_listed_host_only);
   RUN_TEST(test_quiet_wake_without_a_linked_account_is_offline);
   RUN_TEST(test_quiet_wake_skip_low_battery_redraws_the_offline_footer_without_a_fetch);

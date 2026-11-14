@@ -525,8 +525,10 @@ bool parse_weather_json(const char* json, size_t n, Weather& out) {
   if (aq && aq->t == J::Obj) {
     airquality::Reading& r = w.aq;
     double v;
-    r.us = num_of(aq->get("us"), &v) ? (int16_t)rnd(v) : -1;
-    r.eu = num_of(aq->get("eu"), &v) ? (int16_t)rnd(v) : -1;
+    auto idx = [](double x) -> int16_t { return !(x >= 0) ? -1 : (int16_t)(x > airquality::kMaxAqi ? airquality::kMaxAqi : rnd(x)); };
+    r.us = num_of(aq->get("us"), &v) ? idx(v) : -1;
+    r.eu = num_of(aq->get("eu"), &v) ? idx(v) : -1;
+    r.at = num_of(aq->get("at"), &v) && v > 0 ? (int64_t)v : 0;
     r.pm25 = num_of(aq->get("pm25"), &v) ? (float)v : -1;
     r.pm10 = num_of(aq->get("pm10"), &v) ? (float)v : -1;
     r.o3 = num_of(aq->get("o3"), &v) ? (float)v : -1;
@@ -580,6 +582,11 @@ std::string weather_json(const Weather& w) {
     const airquality::Reading& r = w.aq;
     o += ",\"aq\":{";
     bool first = true;
+    if (r.at > 0) {
+      snprintf(b, sizeof b, "\"at\":%lld", (long long)r.at);
+      o += b;
+      first = false;
+    }
     auto add = [&](const char* k, double v, bool isint) {
       if (v < 0) return;
       snprintf(b, sizeof b, "%s\"%s\":", first ? "" : ",", k);
@@ -657,8 +664,15 @@ Err refresh(const Place& place, bool us, Weather& out, int* http_status) {
   const int64_t now = hal::clock::rtc_ok() ? hal::clock::now() : 0;
   Weather w;
   if (!parse_forecast(body.data(), body.size(), place, us, now, w)) return Err::BadJson;
-  // Air quality rides the same refresh; it is optional: any failure leaves aq.have false ("AQI -").
-  airquality::fetch(place.lat, place.lon, w.aq);
+  // Air quality rides the same refresh but is fetched at most once an hour: a saved reading for this place that is younger
+  // than that is carried over. It is optional: any failure leaves aq.have false ("AQI -").
+  Weather prev;
+  if (now > 0 && load_weather(prev) && prev.aq.have && prev.aq.at > 0 && now >= prev.aq.at && now - prev.aq.at < airquality::kCacheS &&
+      fabs(prev.place.lat - place.lat) < 0.01 && fabs(prev.place.lon - place.lon) < 0.01) {
+    w.aq = prev.aq;
+  } else if (airquality::fetch(place.lat, place.lon, w.aq)) {
+    w.aq.at = now;
+  }
   if (!save_weather(w)) return Err::Io;
   out = w;
   return Err::Ok;

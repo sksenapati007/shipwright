@@ -9,7 +9,9 @@
 
 #include "board.h"
 #include "gfx/target.h"
+#include "display/limits.h"
 #include "hal/clock.h"
+#include "hal/clock_probe.h"
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/input.h"
@@ -104,8 +106,10 @@ sys::selftest::Probes Diagnostics::probes(uint8_t stuck) const {
   sys::selftest::Probes p{};
   p.panel_ok = panel_ok_;
   p.first_refresh_ok = first_refresh_ok_;
-  p.display_fault = fault_;
-  p.rtc_ok = hal::clock::rtc_ok();
+  // A single latched deadline fault from the previous boot is not a self-test failure (it would switch a confirmed image to
+  // the other firmware); only repeated ones count (plan 2.5: three in a row = "panel unresponsive").
+  p.display_fault = fault_ && pol_->faults() >= display::limits::FAULTS_UNRESPONSIVE;
+  p.rtc_ok = hal::clock::rtc_present();  // the chip ACKs; a lost time (VL flag) is "Clock not set", not a failure
   p.gauge_ok = hal::power::battery().ok;  // BatteryMonitor answers only when the CW2017 at 0x63 responds
   p.stuck_keys = stuck;
   p.heap_internal = hal::power::heap_free();
@@ -116,6 +120,7 @@ sys::selftest::Probes Diagnostics::probes(uint8_t stuck) const {
 void Diagnostics::log_probes(const sys::selftest::Probes& p) {
   logf("selftest probe panel: %s", p.panel_ok ? "ok" : "FAIL");
   logf("selftest probe refresh: %s", (p.first_refresh_ok && !p.display_fault) ? "ok" : "FAIL");
+  if (fault_ && !p.display_fault) logf("selftest probe refresh: latched fault from the previous boot ignored (%d of %d)", pol_->faults(), display::limits::FAULTS_UNRESPONSIVE);
   logf("selftest probe rtc: %s", p.rtc_ok ? "ok" : "FAIL");
   logf("selftest probe gauge: %s", p.gauge_ok ? "ok" : "FAIL");
   logf("selftest probe keys: pending (%lu ms window)", (unsigned long)sys::selftest::KEY_STUCK_MS);
@@ -132,6 +137,7 @@ Flow Diagnostics::boot() {
     logf("boot: other bank selected, restarting");
     return Flow::Restart;
   }
+  if (sys::bootcommit::boot_try_write_failed()) logf("boot: sw.boot_try write FAILED (NVS full?); rollback relies on the bootloader and Back at boot");
   g_page = 0;
   keys_.set_wake_hold((hal::input::raw() & I::Power) != 0);
   watch_.reset(true);
@@ -377,7 +383,7 @@ void Diagnostics::draw() {
   struct tm tmv;
   gmtime_r(&ts, &tmv);
   snprintf(buf, sizeof buf, "%04d-%02d-%02d %02d:%02d:%02d UTC   %s", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
-           tmv.tm_hour, tmv.tm_min, tmv.tm_sec, hal::clock::rtc_ok() ? "ok" : "RTC FAIL");
+           tmv.tm_hour, tmv.tm_min, tmv.tm_sec, hal::clock::rtc_ok() ? "ok" : hal::clock::rtc_present() ? "not set" : "RTC FAIL");
   row("RTC", buf);
   if (sd_ok_) snprintf(buf, sizeof buf, "mounted, %lu MB free", (unsigned long)(hal::fs::free_bytes() >> 20));
   else snprintf(buf, sizeof buf, "none");
@@ -388,7 +394,8 @@ void Diagnostics::draw() {
   snprintf(buf, sizeof buf, "free %lu KB   largest %lu KB", (unsigned long)(hal::power::psram_free() / KB),
            (unsigned long)(hal::power::psram_largest() / KB));
   row("PSRAM", buf);
-  snprintf(buf, sizeof buf, "%d free entries", hal::kv::free_entries());
+  snprintf(buf, sizeof buf, "%d free entries%s", hal::kv::free_entries(),
+           sys::bootcommit::boot_try_write_failed() ? "   boot count NOT saved" : "");
   row("NVS", buf);
   switch (st_) {
     case SelfTest::Pending: snprintf(buf, sizeof buf, "pending"); break;

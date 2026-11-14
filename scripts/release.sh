@@ -9,11 +9,13 @@
 #   tools.zip                               host installer tools and the install/recovery docs
 #   harbor/                                 static Harbor site for GitHub Pages (no FakeDevice)
 #   dock/                                   catalogue (catalog.json with the firmware entry), ships, art, fw/
+#   RELEASE.txt                             version, git commit and clean/dirty flag, bring-up image hash and origin
 #   SHA256SUMS
 # --dry-run: build and check everything but write nothing outside dist/ except the PlatformIO build directory
 #            (PLATFORMIO_BUILD_DIR, default firmware/.pio/build) and the npm/venv caches; no network use of our own.
 #            Without --dry-run the same is produced; dist/ is the only output either way. The flag exists so the gate can
 #            rehearse the release on every run.
+#            A real (non-dry-run) release refuses a dirty git tree, so every published image traces to one commit.
 # --no-build: reuse the existing x4c build output instead of running pio (the image is still fully checked).
 # Never included: flash backups, NVS dumps, secrets, merged flash images, boot-loader or partition-table images (S2).
 # Env: PLATFORMIO_BUILD_DIR (private build dir), SHIPWRIGHT_BASE (Dock base URL), SHIPWRIGHT_UPDATED (catalogue timestamp).
@@ -32,7 +34,7 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --no-build) NOBUILD=1 ;;
     --dist) shift; DIST="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")" ;;
-    -h|--help) sed -n 2,22p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,24p "$0"; exit 0 ;;
     *) echo "release.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -58,6 +60,19 @@ VERSION="$(sed -n 's/^#define SHIPWRIGHT_VERSION "\(.*\)"$/\1/p' firmware/src/ve
 [ -n "$VERSION" ] || die "cannot read SHIPWRIGHT_VERSION from firmware/src/version.h"
 say "version $VERSION (dry-run=$DRY)"
 
+# --- traceability (audit F11): the commit this release is built from, and whether the tree matched it ----------------------
+# dist/ and the other ignored build output do not count as changes; untracked files do (they can be built into the image).
+GIT_COMMIT="unknown"
+GIT_STATE="unknown"
+if command -v git >/dev/null 2>&1 && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+  GIT_COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+  if [ -z "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then GIT_STATE="clean"; else GIT_STATE="dirty"; fi
+fi
+say "commit $GIT_COMMIT ($GIT_STATE)"
+if [ "$DRY" -eq 0 ] && [ "$GIT_STATE" != "clean" ]; then
+  die "refusing a release from a $GIT_STATE git tree (commit or stash first; --dry-run is allowed on a dirty tree)"
+fi
+
 # --- 1. firmware ---------------------------------------------------------------------------------------------------------
 PIO_BUILD="${PLATFORMIO_BUILD_DIR:-$ROOT/firmware/.pio/build}"
 FW_BIN="$PIO_BUILD/x4c/firmware.bin"
@@ -71,7 +86,7 @@ fi
 mkdir -p "$DIST"
 # Remove only what this script owns; keep the bring-up image (it cannot be rebuilt from the current tree).
 rm -rf "$DIST/harbor" "$DIST/dock" "$DIST/.stage" "$DIST/sdcard.zip" "$DIST/tools.zip" "$DIST/SHA256SUMS" \
-       "$DIST/shipwright-x4c.bin" "$DIST/shipwright-x4c.bin.sha256"
+       "$DIST/shipwright-x4c.bin" "$DIST/shipwright-x4c.bin.sha256" "$DIST/RELEASE.txt"
 cp "$FW_BIN" "$DIST/shipwright-x4c.bin"
 
 say "size gate"
@@ -108,12 +123,16 @@ PYEOF
 write_sha "$DIST/shipwright-x4c.bin"
 
 # --- 2. bring-up image -----------------------------------------------------------------------------------------------------
-# ponytail: the Phase 1 bring-up image was a separate build of an early tree; the current tree has no bring-up env, so it is
-# carried over from the earlier build in dist/, re-checked and re-hashed. Upgrade path: a `bringup` PlatformIO env if wanted.
+# ponytail: the Phase 1 bring-up image is a build of the Phase 1 tree (commit fd84d2b); rebuilding it needs that tree plus the
+# vendored SDK pin and a second toolchain run, so it is carried over from the earlier build in dist/, re-checked and re-hashed,
+# and RELEASE.txt records its hash and origin commit. Upgrade path: a `git archive fd84d2b` build step here.
+BRINGUP_ORIGIN="fd84d2b"
+BRINGUP_SHA="none"
 if [ -f "$DIST/shipwright-x4c-bringup.bin" ]; then
-  say "image check: shipwright-x4c-bringup.bin (carried over)"
+  say "image check: shipwright-x4c-bringup.bin (carried over from commit $BRINGUP_ORIGIN)"
   check_image_py "$DIST/shipwright-x4c-bringup.bin" 1
   write_sha "$DIST/shipwright-x4c-bringup.bin"
+  BRINGUP_SHA="$(cut -d' ' -f1 "$DIST/shipwright-x4c-bringup.bin.sha256")"
 else
   say "NOTE: no dist/shipwright-x4c-bringup.bin to carry over; bring-up image skipped (not buildable from this tree)"
 fi
@@ -219,6 +238,21 @@ for z in sdcard.zip tools.zip; do
   fi
 done
 [ -z "$BAD" ] || die "forbidden files in dist:$BAD"
+
+APP_SHA="$(cut -d' ' -f1 "$DIST/shipwright-x4c.bin.sha256")"
+{
+  echo "Shipwright OS release record"
+  echo "version:        $VERSION"
+  echo "git commit:     $GIT_COMMIT"
+  echo "git tree:       $GIT_STATE"
+  echo "dry-run:        $DRY"
+  echo "app image:      shipwright-x4c.bin sha256 $APP_SHA (built from the commit above)"
+  if [ "$BRINGUP_SHA" = "none" ]; then
+    echo "bring-up image: not included"
+  else
+    echo "bring-up image: shipwright-x4c-bringup.bin sha256 $BRINGUP_SHA (carried over, built from commit $BRINGUP_ORIGIN, not from the commit above)"
+  fi
+} > "$DIST/RELEASE.txt"
 
 "$PY" - "$DIST" <<'PYEOF'
 import hashlib, os, sys

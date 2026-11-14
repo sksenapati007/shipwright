@@ -165,7 +165,7 @@ export function toAirQuality(json: unknown): AirQuality | undefined {
   const out: AirQuality = {};
   const int = (k: string, to: keyof AirQuality) => {
     const v = cur[k];
-    if (isNum(v) && v >= 0) out[to] = Math.round(v);
+    if (isNum(v) && v >= 0) out[to] = Math.min(999, Math.round(v)); // same 0..999 clamp as the device
   };
   const dec = (k: string, to: keyof AirQuality) => {
     const v = cur[k];

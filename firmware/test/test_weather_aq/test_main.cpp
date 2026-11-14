@@ -2,7 +2,8 @@
 // (Indian) sub-index against the published breakpoints, weather.json round trip and backward compatibility, the scale
 // setting, the AQI-failure path, and goldens for the Weather app and the weather lock page (with data, and with AQI /
 // sun data missing): weather_sun_aq, weather_sun_noaq, weather_old_file, lock_weather_sun_aq, lock_weather_noaq,
-// lock_weather_indian.
+// lock_weather_european. Also: sunrise / sunset follow clock.24h, AQI values are clamped, and AQI is fetched at most once
+// an hour.
 #include <climits>
 #include <math.h>
 #include <stdio.h>
@@ -16,6 +17,7 @@
 
 #include "apps/lockscreen.h"
 #include "apps/shell.h"
+#include "apps/suninfo.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
 #include "hal/host/hooks.h"
@@ -417,7 +419,8 @@ void test_refresh_fetches_air_and_survives_its_failure() {
   TEST_ASSERT_TRUE(om::load_weather(saved));
   TEST_ASSERT_EQUAL(42, saved.aq.us);
   TEST_ASSERT_EQUAL(6 * 60 + 58, saved.days[0].sunrise);
-  // AQI answers 500: weather is still saved, AQI is "-"
+  // AQI answers 500 (an hour later: a younger reading would be reused): weather is still saved, AQI is "-"
+  hal::clock::set(T0 + 3601);
   fx_add(aq::air_url(p.lat, p.lon), "oops", 500);
   fx_flush();
   TEST_ASSERT_EQUAL(om::Err::Ok, om::refresh(p, false, w));
@@ -442,6 +445,74 @@ void test_refresh_fetches_air_and_survives_its_failure() {
   TEST_ASSERT_FALSE(w.aq.have);
   aq::Reading r;
   TEST_ASSERT_FALSE(aq::fetch(p.lat, p.lon, r));
+}
+
+void test_aqi_fetched_at_most_once_an_hour() {
+  const om::Place p = lisbon();
+  fx_add(om::forecast_url(p, false), kForecast);
+  fx_add(aq::air_url(p.lat, p.lon), kAir);
+  fx_flush();
+  join_wifi();
+  om::Weather w;
+  TEST_ASSERT_EQUAL(om::Err::Ok, om::refresh(p, false, w));
+  TEST_ASSERT_EQUAL(42, w.aq.us);
+  TEST_ASSERT_EQUAL(T0, (long)w.aq.at);
+  // 30 minutes later the AQI service would answer differently; the cached reading is carried over (quiet-wake path too)
+  fx_add(aq::air_url(p.lat, p.lon), kAirDelhi);
+  fx_flush();
+  hal::clock::set(T0 + 1800);
+  TEST_ASSERT_EQUAL(om::Err::Ok, om::refresh(p, false, w));
+  TEST_ASSERT_EQUAL(42, w.aq.us);
+  om::Weather saved;
+  TEST_ASSERT_TRUE(om::load_weather(saved));
+  TEST_ASSERT_EQUAL(42, saved.aq.us);
+  TEST_ASSERT_EQUAL(T0, (long)saved.aq.at);  // timestamp survives the file round trip
+  // past the hour it is fetched again
+  hal::clock::set(T0 + 3601);
+  TEST_ASSERT_EQUAL(om::Err::Ok, om::refresh(p, false, w));
+  TEST_ASSERT_EQUAL(168, w.aq.us);
+  // another place never reuses it
+  om::Place other = p;
+  other.lat = 48.85;
+  other.lon = 2.35;
+  fx_add(om::forecast_url(other, false), kForecast);
+  fx_add(aq::air_url(other.lat, other.lon), kAir);
+  fx_flush();
+  TEST_ASSERT_EQUAL(om::Err::Ok, om::refresh(other, false, w));
+  TEST_ASSERT_EQUAL(42, w.aq.us);
+}
+
+void test_aqi_values_are_clamped() {
+  const char* big = "{\"current\":{\"us_aqi\":123456,\"european_aqi\":1000.4,\"pm2_5\":10.0}}";
+  aq::Reading r;
+  TEST_ASSERT_TRUE(aq::parse_air(big, strlen(big), r));
+  TEST_ASSERT_EQUAL(999, r.us);
+  TEST_ASSERT_EQUAL(999, r.eu);
+  const char* neg = "{\"current\":{\"us_aqi\":-5,\"pm2_5\":10.0}}";
+  TEST_ASSERT_TRUE(aq::parse_air(neg, strlen(neg), r));
+  TEST_ASSERT_EQUAL(-1, r.us);
+  const std::string file = std::string("{\"v\":1,\"place\":\"X\",\"lat\":1,\"lon\":2,\"fetched\":5,\"units\":\"metric\",\"now\":{\"t\":1,\"code\":0},"
+                                       "\"days\":[{\"d\":\"2026-11-13\",\"code\":0,\"hi\":1,\"lo\":0,\"pop\":0,\"wind\":0}],"
+                                       "\"aq\":{\"us\":99999,\"eu\":-3,\"pm25\":4}}");
+  om::Weather w;
+  TEST_ASSERT_TRUE(om::parse_weather_json(file.data(), file.size(), w));
+  TEST_ASSERT_EQUAL(999, w.aq.us);
+  TEST_ASSERT_EQUAL(-1, w.aq.eu);
+}
+
+void test_sun_times_follow_clock_24h() {
+  char b[16];
+  apps::suninfo::hm(6 * 60 + 58, b, sizeof b);  // clock.24h defaults to off
+  TEST_ASSERT_EQUAL_STRING("6:58a", b);
+  apps::suninfo::hm(17 * 60 + 21, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("5:21p", b);
+  apps::suninfo::hm(0, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("12:00a", b);
+  sys::settings::set_bool("clock.24h", true);
+  apps::suninfo::hm(6 * 60 + 58, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("06:58", b);
+  apps::suninfo::hm(-1, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("-", b);
 }
 
 // ---------------------------------------------------------------- screens
@@ -508,6 +579,9 @@ int main(int, char**) {
   RUN_TEST(test_format_line);
   RUN_TEST(test_weather_json_round_trip_and_old_files);
   RUN_TEST(test_refresh_fetches_air_and_survives_its_failure);
+  RUN_TEST(test_aqi_fetched_at_most_once_an_hour);
+  RUN_TEST(test_aqi_values_are_clamped);
+  RUN_TEST(test_sun_times_follow_clock_24h);
   RUN_TEST(test_weather_app_golden_with_sun_and_air);
   RUN_TEST(test_weather_app_golden_air_missing);
   RUN_TEST(test_weather_app_old_file_shows_dashes);

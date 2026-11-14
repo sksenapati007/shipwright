@@ -23,6 +23,7 @@
 #include "hal/kv.h"
 #include "hal/net.h"
 #include "hal/ota.h"
+#include "hal/esp32/ota_flow.h"
 #include "input/keys.h"
 #include "sys/bootcommit.h"
 #include "sys/imagecheck.h"
@@ -728,6 +729,59 @@ void test_screen_failed_after_write_started() {
   check_golden("update_failed_switch");
 }
 
+// ---- device OTA call sequence (audit F4): no whole-bank erase, watchdog fed between sector-sized chunks ----
+struct FakeOtaApi {
+  std::vector<std::string> log;
+  std::vector<size_t> sizes;
+  uint32_t opened_with = 0;
+  bool fail_write_at = false;
+  bool open(uint32_t size) {
+    opened_with = size;
+    log.push_back("open");
+    return true;
+  }
+  bool write(const uint8_t*, size_t n) {
+    log.push_back("write");
+    sizes.push_back(n);
+    return !fail_write_at;
+  }
+  void feed_wdt() { log.push_back("feed"); }
+};
+
+void test_ota_flow_opens_sequential_not_whole_bank_erase() {
+  FakeOtaApi a;
+  TEST_ASSERT_TRUE(hal::ota_flow::open_bank(a));
+  TEST_ASSERT_EQUAL_UINT32(0xfffffffeu, a.opened_with);  // OTA_WITH_SEQUENTIAL_WRITES, never a size that erases it all
+  TEST_ASSERT_NOT_EQUAL_UINT32(0xffffffffu, a.opened_with);  // OTA_SIZE_UNKNOWN erases the whole bank in one call
+}
+
+void test_ota_flow_feeds_watchdog_around_every_chunk() {
+  FakeOtaApi a;
+  static uint8_t buf[3 * 4096 + 100];
+  TEST_ASSERT_TRUE(hal::ota_flow::write_chunked(a, buf, sizeof buf));
+  TEST_ASSERT_EQUAL_UINT32(4, (uint32_t)a.sizes.size());
+  for (int i = 0; i < 3; i++) TEST_ASSERT_EQUAL_UINT32(4096, (uint32_t)a.sizes[i]);
+  TEST_ASSERT_EQUAL_UINT32(100, (uint32_t)a.sizes[3]);
+  // feed before every write, and once more after the last
+  size_t writes = 0;
+  for (size_t i = 0; i < a.log.size(); i++) {
+    if (a.log[i] == "write") {
+      writes++;
+      TEST_ASSERT_TRUE(i > 0 && a.log[i - 1] == "feed");
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(4, (uint32_t)writes);
+  TEST_ASSERT_EQUAL_STRING("feed", a.log.back().c_str());
+}
+
+void test_ota_flow_write_failure_stops() {
+  FakeOtaApi a;
+  a.fail_write_at = true;
+  static uint8_t buf[9000];
+  TEST_ASSERT_FALSE(hal::ota_flow::write_chunked(a, buf, sizeof buf));
+  TEST_ASSERT_EQUAL_UINT32(1, (uint32_t)a.sizes.size());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_sha256_mismatch_aborts_before_any_write);
@@ -756,5 +810,8 @@ int main() {
   RUN_TEST(test_screen_done);
   RUN_TEST(test_screen_failed_hash);
   RUN_TEST(test_screen_failed_after_write_started);
+  RUN_TEST(test_ota_flow_opens_sequential_not_whole_bank_erase);
+  RUN_TEST(test_ota_flow_feeds_watchdog_around_every_chunk);
+  RUN_TEST(test_ota_flow_write_failure_stops);
   return UNITY_END();
 }

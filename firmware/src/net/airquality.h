@@ -14,6 +14,8 @@
 namespace net {
 namespace airquality {
 
+constexpr int kMaxAqi = 999;           // US / European values from the API or a file are clamped to 0..kMaxAqi
+constexpr int64_t kCacheS = 3600;      // AQI is fetched at most once an hour (openmeteo::refresh reuses a younger reading)
 constexpr size_t kMaxDoc = 8 * 1024;  // an air-quality response (about 600 bytes) bigger than this is refused
 
 enum class Scale : uint8_t { Us, Indian, European };
@@ -24,6 +26,7 @@ const char* scale_name(Scale s);       // "US AQI" | "Indian AQI (est.)" | "Euro
 // Concentrations in ug/m3 (CO too); negative = not reported. us / eu: -1 = not reported.
 struct Reading {
   bool have = false;  // any field present
+  int64_t at = 0;     // unix time the reading was fetched (0 = unknown); drives the once-an-hour fetch cache
   int16_t us = -1, eu = -1;
   float pm25 = -1, pm10 = -1, o3 = -1, no2 = -1, so2 = -1, co = -1;
 };

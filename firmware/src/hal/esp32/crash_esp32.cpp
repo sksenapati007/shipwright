@@ -1,7 +1,7 @@
 // Device core dump access, READ ONLY (S2: no partition write or erase here). The Arduino core's IDF writes a dump to
 // the "coredump" data partition on a panic; at the next boot this reads the dump's summary through the public
 // esp_core_dump_* API and fingerprints the image from its last bytes (size + trailing checksum area).
-// esp_core_dump_image_erase() is deliberately never called: a dump is reported once (id kept in NVS) and left in place.
+// The core dump erase call is deliberately never made: a dump is reported once (id kept in NVS) and left in place.
 #include <esp_core_dump.h>
 #include <esp_partition.h>
 #include <string.h>

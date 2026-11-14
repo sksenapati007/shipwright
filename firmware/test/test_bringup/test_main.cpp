@@ -17,12 +17,14 @@
 #include "gfx/target.h"
 #include "hal/clock.h"
 #include "hal/display.h"
+#include "hal/host/clock_hooks.h"
 #include "hal/host/hooks.h"
 #include "hal/fs.h"
 #include "hal/input.h"
 #include "hal/kv.h"
 #include "hal/ota.h"
 #include "hal/power.h"
+#include "sys/bootcommit.h"
 #include "sys/otadata.h"
 #include "version.h"
 
@@ -348,7 +350,7 @@ void test_hold_ok_times_each_tier() {
 
 // ---- self-test failure ----
 void test_failed_selftest_shows_reason_and_requests_other_bank() {
-  H::clock_set_rtc_ok(false);
+  H::clock_set_rtc_present(false);
   TEST_ASSERT_EQUAL((int)Flow::Restart, (int)g_d->boot());
   TEST_ASSERT_EQUAL((int)SelfTest::Failed, (int)g_d->self_test());
   TEST_ASSERT_EQUAL_STRING("RTC not answering", g_d->verdict().text);
@@ -367,7 +369,7 @@ void test_failed_selftest_shows_reason_and_requests_other_bank() {
 
 void test_failed_selftest_without_other_bank_stays() {
   setup_banks(false);
-  H::clock_set_rtc_ok(false);
+  H::clock_set_rtc_present(false);
   TEST_ASSERT_EQUAL((int)Flow::Run, (int)g_d->boot());
   TEST_ASSERT_EQUAL((int)SelfTest::Failed, (int)g_d->self_test());
   TEST_ASSERT_TRUE(log_has("no valid other bank"));
@@ -393,6 +395,46 @@ void test_low_heap_fails_selftest() {
   H::power_set_heap(10 * 1024, 8 * 1024);
   TEST_ASSERT_EQUAL((int)Flow::Restart, (int)g_d->boot());
   TEST_ASSERT_EQUAL_STRING("internal heap low", g_d->verdict().text);
+}
+
+void test_rtc_time_lost_is_clock_not_set_not_a_selftest_failure() {
+  // The BM8563 ACKs but its VL flag is set (battery backup lost): rtc_ok() is false, rtc_present() true.
+  H::clock_set_rtc_ok(false);
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)g_d->boot());
+  TEST_ASSERT_NOT_EQUAL((int)SelfTest::Failed, (int)g_d->self_test());
+  TEST_ASSERT_TRUE(log_has("selftest probe rtc: ok"));
+  step(550);
+  TEST_ASSERT_EQUAL((int)SelfTest::Passed, (int)g_d->self_test());
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+}
+
+void test_single_latched_display_fault_does_not_fail_the_selftest() {
+  H::display_set_fault_latched(true);
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)g_d->boot());
+  TEST_ASSERT_NOT_EQUAL((int)SelfTest::Failed, (int)g_d->self_test());
+  TEST_ASSERT_TRUE(log_has("selftest probe refresh: ok"));
+  TEST_ASSERT_TRUE(log_has("latched fault from the previous boot ignored"));
+  step(550);
+  TEST_ASSERT_EQUAL((int)SelfTest::Passed, (int)g_d->self_test());
+}
+
+void test_repeated_latched_display_faults_fail_the_selftest() {
+  hal::kv::set("sw_disp", "faults", "2");  // two earlier boots latched a fault; this is the third in a row
+  H::display_set_fault_latched(true);
+  TEST_ASSERT_EQUAL((int)Flow::Restart, (int)g_d->boot());
+  TEST_ASSERT_EQUAL((int)SelfTest::Failed, (int)g_d->self_test());
+  TEST_ASSERT_EQUAL_STRING("first refresh failed", g_d->verdict().text);
+}
+
+void test_boot_try_write_failure_is_logged() {
+  while (hal::kv::free_entries() > 0) {  // fill NVS: the new sw.boot_try key cannot be stored
+    char k[16];
+    snprintf(k, sizeof k, "f%d", hal::kv::free_entries());
+    hal::kv::set("fill", k, "1");
+  }
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)g_d->boot());
+  TEST_ASSERT_TRUE(sys::bootcommit::boot_try_write_failed());
+  TEST_ASSERT_TRUE(log_has("sw.boot_try write FAILED"));
 }
 
 void test_sd_absent_does_not_fail() {
@@ -447,6 +489,10 @@ int main(int, char**) {
   RUN_TEST(test_failed_selftest_without_other_bank_stays);
   RUN_TEST(test_stuck_key_fails_selftest);
   RUN_TEST(test_low_heap_fails_selftest);
+  RUN_TEST(test_rtc_time_lost_is_clock_not_set_not_a_selftest_failure);
+  RUN_TEST(test_single_latched_display_fault_does_not_fail_the_selftest);
+  RUN_TEST(test_repeated_latched_display_faults_fail_the_selftest);
+  RUN_TEST(test_boot_try_write_failure_is_logged);
   RUN_TEST(test_sd_absent_does_not_fail);
   RUN_TEST(test_to_logical_rotates_portrait_pixel);
   RUN_TEST(test_png_structure);

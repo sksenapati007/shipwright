@@ -487,3 +487,12 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 - [ ] Settings > Time > Air quality scale cycles US, Indian (est.) and European, and the display follows.
 - [ ] Harbor "Sync weather" pushes sr/ss/aq over BLE with Wi-Fi off and the device shows them.
 - [ ] Check free heap after a weather refresh (AQI adds one small transient string).
+
+## Phase 9.2
+
+- [ ] Power-cycle a unit whose RTC lost time (VL flag set): expect Shipwright to boot and confirm, Diagnostics RTC row "not set", clock "--:--", no rollback to CrossPoint.
+- [ ] Confirm Rtc::begin() still ACKs at 0x51 when the VL flag is set (expected from the vendor code, not hardware-tested).
+- [ ] With USB connected and battery under 3%, confirm the device boots into the normal UI rather than sleeping within seconds.
+- [ ] With USB connected, confirm a lock-screen timer (quiet) wake does not deep-sleep within seconds.
+- [ ] Optionally provoke one display timeout then reboot: the image should stay on Shipwright, with "latched fault ... ignored" in the serial log.
+- [ ] Confirm the on-device update erases sector by sector without a watchdog reset, and that a forced USB Drive start failure returns to the serial port.

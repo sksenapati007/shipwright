@@ -11,12 +11,13 @@ over Bluetooth.
 
 | Item | State |
 |---|---|
-| Phases 0-9 of the v1 plan | Done. Every phase passed an independent review and the full test suite. |
-| Independent safety audit (Opus) | Done. No critical finding. Fixes for its findings are in progress (Phase 9.2). |
+| Phases 0-9 of the v1 plan, plus 9.1 (sunrise, sunset, AQI) | Done. Every phase passed an independent review and the full test suite. |
+| Independent safety audit (Opus) | Done. No critical finding. All 11 findings are fixed with tests (Phase 9.2). |
+| Installer dry run against the owner's real flash backup | Passed (host only, opt-in test). |
 | On-device testing | Not started. Nothing has run on the real device yet. |
 
-**Do not install yet.** Wait until Phase 9.2 (the safety audit fixes) is committed. Until then, the preflight
-`check` refuses on a real device (audit finding F1), so the installer cannot write anything.
+**Nothing has run on the device yet.** Take and verify the backup first, then follow
+[docs/INSTALL.md](docs/INSTALL.md) and the on-device checklist one session at a time.
 
 The build log, open questions and decisions are in [docs/DEVLOG.md](docs/DEVLOG.md).
 
@@ -38,7 +39,8 @@ The build log, open questions and decisions are in [docs/DEVLOG.md](docs/DEVLOG.
 - **Harbor.** A web app for your phone or computer. It sends books and ships, sets the time, backs up settings,
   and sends calendar, weather, news, Gmail and Drive snapshots and account data over Bluetooth.
 - **Clock, Calendar, Weather.** Three clock faces, a month calendar, a 6-day forecast with sunrise, sunset and
-  air quality (US AQI by default; Indian CPCB and European in Settings). Time zones by city with automatic
+  air quality (US AQI by default; Indian CPCB and European in Settings; sun times follow the 12/24-hour clock
+  setting and air quality is fetched at most once an hour). Time zones by city with automatic
   daylight saving time.
 - **Timer, Reminders, Focus.** Timers, reminders and Pomodoro sessions (25/5 and 50/10) wake the device from deep
   sleep and show a dialog. The device has no speaker or vibration motor.
@@ -58,7 +60,12 @@ hint bar above the front keys, and a grouped Home list (Reading, Tools, Connect,
 
 - The installer never writes the bootloader or the partition table.
 - It never touches eFuses, secure boot or flash encryption.
-- It makes a verified backup before any write. No flag skips it.
+- It makes a verified backup before any write. No flag skips it. The first backup is kept as the original and is never
+  overwritten; `revert` restores the non-Shipwright firmware from it.
+- On-device updates erase the spare bank sector by sector as the image is written (never in one long call), and the
+  watchdog stays fed. If USB Drive fails to start, the device hands USB back to the serial/JTAG port and restarts.
+- `scripts/safety_gate.sh` checks all of this in every phase gate, including eFuse, raw flash-write, RAM-loader and
+  GPIO0 deep-sleep-wake patterns, and has a self-test that plants one violation per rule.
 - Hold Back while waking to boot the other firmware.
 - If the device does not respond, hold the upper side key during a reset to enter download mode. The owner has
   verified this method on this unit.
@@ -67,7 +74,7 @@ Read [docs/RECOVERY.md](docs/RECOVERY.md) before you install.
 
 ## Install
 
-1. Wait for the Phase 9.2 commit (see Status).
+1. Read [docs/RECOVERY.md](docs/RECOVERY.md).
 2. Follow [docs/INSTALL.md](docs/INSTALL.md).
 3. Work through [docs/ON-DEVICE-CHECKLIST.md](docs/ON-DEVICE-CHECKLIST.md), one session at a time.
 

@@ -12,14 +12,18 @@ ROOT="${SHIPWRIGHT_ROOT:-$(dirname "$HERE")}"
 SELF_NAME="safety_gate.sh"
 
 # ---- patterns (ERE, BSD-safe; "\b" written as a non-word-char-or-end group) ----
-S1_PAT='burn[-_ ]?(efuse|key|bit|block|custom)|write[-_]protect[-_]efuse|read[-_]protect[-_]efuse|esp_efuse_write|esp_efuse_batch_write|esp_efuse_set_|esp_flash_encryption_|esp_secure_boot|CONFIG_SECURE_|CONFIG_FLASH_ENCRYPTION'
+S1_PAT='burn[-_ ]?(efuse|key|bit|block|custom)|write[-_]protect[-_]efuse|read[-_]protect[-_]efuse|esp_efuse_write|esp_efuse_batch_write|esp_efuse_set_|esp_flash_encryption_|esp_secure_boot|CONFIG_SECURE_|CONFIG_FLASH_ENCRYPTION|esp_efuse_disable_rom_download_mode|esp_efuse_enable_rom_secure_download_mode|esp_efuse_update_secure_version|esp_flash_encrypt_|EFUSE_PGM_|EFUSE_CMD_REG|efuse_hal_|efuse_ll_'
 S2_WRITE_PAT='write[-_]flash'
 S2_FORBID_PAT='erase[-_]flash|erase[-_]region|merge[-_]bin|bootloader\.bin|partitions\.bin'
-S2_FW_PAT='esp_partition_write|esp_partition_erase_range|esp_flash_write|esp_flash_erase|esp_ota_'
+S2_FW_PAT='esp_partition_write|esp_partition_erase_range|esp_flash_write|esp_flash_erase|esp_ota_|spi_flash_write|spi_flash_erase|esp_rom_spiflash_|bootloader_flash_|ESP\.flashWrite|flashEraseSector|partitionWrite|partitionEraseRange|(^|[^0-9A-Za-z_])Update\.[A-Za-z]|HTTPUpdate|esp_https_ota|nvs_flash_erase|esp_core_dump_image_erase'
+# S2 tools: RAM-loader / raw flash-protocol commands that bypass tools/safe_write.py
+S2_TOOL_PAT='write[-_]mem|load[-_]ram|flash_begin|flash_defl_begin|espsecure'
 S2_UPLOAD_PAT='-t[[:space:]]+upload'
 S2_ERASE_PAT='(-t|--target)[[:space:]=]+(erase|erase_upload)([^0-9A-Za-z_]|$)'
 WB='([^0-9A-Za-z_]|$)'
-S4_PAT="GPIO_NUM_19|GPIO_NUM_20|USB_INT_PHY0|usb_serial_jtag_ll_|RTC_CNTL_USB_CONF|USB\.begin|tud_|tinyusb|USBMSC|UsbMassStorage|deinit_usb_hal|pinMode\(\s*(19|20)\b|digitalWrite\(\s*(19|20)\b|gpio_[a-z_]+\(\s*(19|20)\b"
+S4_PAT="GPIO_NUM_19|GPIO_NUM_20|USB_INT_PHY0|usb_serial_jtag_ll_|RTC_CNTL_USB_CONF|USB\.begin|tud_|tinyusb|USBMSC|UsbMassStorage|deinit_usb_hal|pinMode\(\s*(19|20)\b|digitalWrite\(\s*(19|20)\b|gpio_[a-z_]+\(\s*(19|20)\b|USB_SERIAL_JTAG_[A-Z0-9_]*_REG|PERIPH_USB_DEVICE|\(gpio_num_t\)\s*(19|20)\b|gpio_num_t>\(\s*(19|20)\b"
+# GPIO0 (strapping/download-mode pin) must never be a deep-sleep wake source: ext0 on GPIO0, ext1 / gpio-wakeup masks with bit 0
+S4_WAKE_PAT='esp_sleep_enable_ext0_wakeup[[:space:]]*\([[:space:]]*(GPIO_NUM_0|0|\(gpio_num_t\)0|static_cast<gpio_num_t>\(0\))[[:space:],)]|(esp_sleep_enable_ext1_wakeup(_io)?|esp_deep_sleep_enable_gpio_wakeup)[[:space:]]*\([^;]*(GPIO_NUM_0([^0-9]|$)|<<[[:space:]]*0([^0-9A-Za-z_]|$)|BIT(64)?\([[:space:]]*0[[:space:]]*\))|esp_sleep_enable_ext1_wakeup(_io)?[[:space:]]*\(([^;]*[^0-9A-Za-z_x])?(0x0*[13579bdf]ULL|1ULL)[[:space:]]*[,)]|esp_deep_sleep_enable_gpio_wakeup[[:space:]]*\(([^;]*[^0-9A-Za-z_x])?(0x0*[13579bdf]|1)[[:space:]]*[,)]'
 S4_PAT="$(printf '%s' "$S4_PAT" | sed -e "s/\\\\s/[[:space:]]/g" -e "s/\\\\b/(\\[^0-9A-Za-z_\\]|\$)/g")"
 
 FAILS=0
@@ -114,6 +118,7 @@ run_gate() {
     FAILS=$((FAILS + $(printf '%s\n' "$db" | wc -l)))
   fi
   if [ -d "$ROOT/firmware/src" ]; then
+    # crash_esp32.cpp mentions the core-dump erase call in a comment only, to document that it is never called.
     ALLOW="firmware/src/hal/esp32/ota_esp32\.cpp" rule_scan S2 "flash/partition/ota API outside ota_esp32.cpp" "" "$S2_FW_PAT" firmware/src
   fi
   # upload lock
@@ -148,6 +153,12 @@ run_gate() {
     printf '%s\n' "$er" | while IFS= read -r l; do echo "FAIL [S2] erase target found: $l"; done
     FAILS=$((FAILS + $(printf '%s\n' "$er" | wc -l)))
   fi
+  local tp
+  tp="$( { gscan "" "$S2_TOOL_PAT" tools scripts firmware/scripts drydock; doc_blocks | grep -E -e "$S2_TOOL_PAT"; } 2>/dev/null | sort -u)"
+  if [ -n "$tp" ]; then
+    printf '%s\n' "$tp" | while IFS= read -r l; do echo "FAIL [S2] RAM-loader/raw flash command found: $l"; done
+    FAILS=$((FAILS + $(printf '%s\n' "$tp" | wc -l)))
+  fi
   local up
   up="$( { gscan "" "$S2_UPLOAD_PAT" scripts tools firmware/scripts drydock; doc_blocks | grep -E -e "$S2_UPLOAD_PAT"; } 2>/dev/null | sort -u)"
   if [ -n "$up" ]; then
@@ -160,6 +171,16 @@ run_gate() {
   # (a build dependency; it touches no pins until usb_esp32.cpp calls it).
   ALLOW="firmware/src/hal/esp32/usb_esp32\.cpp" ALLOW_LINE='^firmware/platformio\.ini:[0-9]+:[[:space:]]*UsbMassStorage=symlink://vendor/freeink-sdk/libs/hardware/UsbMassStorage[[:space:]]*$' \
     rule_scan S4 "USB/GPIO19-20 token outside usb_esp32.cpp" "" "$S4_PAT" "$@"
+
+  # S4: GPIO0 is never a deep-sleep wake source (anywhere in the firmware sources)
+  if [ -d "$ROOT/firmware/src" ]; then
+    ALLOW="" rule_scan S4 "GPIO0 as deep-sleep wake source" "" "$S4_WAKE_PAT" firmware/src
+  fi
+  # S4: the x4c env keeps the default USB-Serial/JTAG console (-DARDUINO_USB_MODE=1)
+  if [ -f "$ini" ]; then
+    printf '%s\n' "$sect" | grep -Eq '^[[:space:]]*-DARDUINO_USB_MODE=1[[:space:]]*$' \
+      || fail S4 "env:x4c lacks '-DARDUINO_USB_MODE=1'"
+  fi
 
   # TLS: certificates are always validated (5A); no insecure-TLS switches in firmware sources
   if [ -d "$ROOT/firmware/src" ]; then
@@ -181,6 +202,8 @@ make_base() {
   cat > "$d/firmware/platformio.ini" <<'INI'
 [env:x4c]
 upload_protocol = custom
+build_flags =
+  -DARDUINO_USB_MODE=1
 upload_command = sh -c 'echo "upload disabled: use tools/shipwright_flash.py"; exit 1'
 extra_scripts = post:scripts/lock_flash.py
 [env:native]
@@ -283,6 +306,50 @@ self_test() {
   echo '# nothing' > "$t/firmware/scripts/lock_flash.py"
   SHIPWRIGHT_ROOT="$t" bash "$SELF" >/dev/null 2>&1; rc=$?; rm -rf "$t"
   if [ "$rc" -eq 0 ]; then echo "  self-test MISS: neutered lock_flash.py"; ST_FAILS=$((ST_FAILS + 1)); else echo "  ok: S2 neutered lock_flash.py (fail)"; fi
+  for s1 in 'esp_efuse_disable_rom_download_mode()' 'esp_efuse_enable_rom_secure_download_mode()' 'esp_efuse_update_secure_version(1)' \
+            'esp_flash_encrypt_state()' 'esp_flash_encrypt_check_and_update' 'REG_WRITE(EFUSE_PGM_DATA0_REG, 1)' 'x = EFUSE_CMD_REG;' \
+            'efuse_hal_program(0)' 'efuse_ll_set_pgm_cmd(1)'; do
+    st_case "S1 firmware: $s1" fail firmware/src/foo.cpp "// $s1"
+  done
+  # S2 additions
+  for s1 in 'spi_flash_write(0, p, n)' 'spi_flash_erase_range(0, 4096)' 'esp_rom_spiflash_write(0, p, n)' 'bootloader_flash_write(0, p, n, 0)' \
+            'ESP.flashWrite(0, p, n)' 'flashEraseSector(1)' 'partitionWrite(p)' 'partitionEraseRange(p)' 'Update.begin(100)' \
+            'HTTPUpdate u;' 'esp_https_ota(&cfg)' 'nvs_flash_erase()' 'esp_core_dump_image_erase()'; do
+    st_case "S2 firmware: $s1 outside ota_esp32.cpp" fail firmware/src/foo.cpp "// $s1"
+  done
+  st_case "S2 Update. prose after a word is allowed" pass firmware/src/foo.cpp '// the Boot Update. Done'
+  for s1 in 'esptool write-mem 0x40000000 x' 'esptool write_mem 0 1' 'esptool load-ram stub.bin' 'esptool load_ram stub.bin' \
+            'flash_begin(1,2,3,4)' 'flash_defl_begin(1,2,3,4)' 'espsecure.py sign_data'; do
+    st_case "S2 tools: $s1" fail tools/other.py "# $s1"
+  done
+  st_case "S2 tools token in scripts" fail scripts/y.sh 'esptool load-ram x'
+  st_case "S2 tools token in docs command block" fail docs/b.md "$(printf '```\nesptool write-mem 0 1\n```')"
+  st_case "S2 tools token in docs prose is allowed" pass docs/b.md 'prose may mention load-ram as forbidden'
+  # S4 additions
+  for s1 in 'REG_READ(USB_SERIAL_JTAG_CONF0_REG)' 'REG_GET_FIELD(USB_SERIAL_JTAG_FRAM_NUM_REG, X)' 'periph_module_enable(PERIPH_USB_DEVICE_MODULE)' \
+            'gpio_set_direction((gpio_num_t)19, GPIO_MODE_INPUT)' 'x = (gpio_num_t) 20;' 'gpio_reset_pin(static_cast<gpio_num_t>(19))'; do
+    st_case "S4 firmware: $s1" fail firmware/src/foo.cpp "x; $s1"
+  done
+  st_case "S4 gpio_num_t variable cast is allowed" pass firmware/src/foo.cpp 'gpio_wakeup_enable(static_cast<gpio_num_t>(pin), x);'
+  st_case "S4 gpio_num_t 190 is not pin 19" pass firmware/src/foo.cpp 'x = (gpio_num_t)190;'
+  st_case "S4 new register/PHY tokens allowed in usb_esp32.cpp" pass firmware/src/hal/esp32/usb_esp32.cpp 'USB_SERIAL_JTAG_FRAM_NUM_REG PERIPH_USB_DEVICE (gpio_num_t)19'
+  for s1 in 'esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);' 'esp_sleep_enable_ext0_wakeup(0, 0);' 'esp_sleep_enable_ext0_wakeup((gpio_num_t)0, 1);' \
+            'esp_sleep_enable_ext1_wakeup(1ULL << 0, m);' 'esp_sleep_enable_ext1_wakeup(BIT64(0), m);' 'esp_sleep_enable_ext1_wakeup(1ULL, m);' \
+            'esp_sleep_enable_ext1_wakeup((1ULL << 3) | (1ULL << GPIO_NUM_0), m);' 'esp_sleep_enable_ext1_wakeup_io(1ULL<<0, m);' \
+            'esp_deep_sleep_enable_gpio_wakeup(BIT(0), m);' 'esp_deep_sleep_enable_gpio_wakeup(1, m);' 'esp_deep_sleep_enable_gpio_wakeup(1 << 0, m);'; do
+    st_case "S4 GPIO0 deep-sleep wake: $s1" fail firmware/src/foo.cpp "$s1"
+  done
+  st_case "S4 ext0 on another pin is allowed" pass firmware/src/foo.cpp 'esp_sleep_enable_ext0_wakeup(GPIO_NUM_3, 0);'
+  st_case "S4 ext0 on pin 03 is allowed" pass firmware/src/foo.cpp 'esp_sleep_enable_ext0_wakeup((gpio_num_t)3, 0);'
+  st_case "S4 ext1 on bit 3 is allowed" pass firmware/src/foo.cpp 'esp_sleep_enable_ext1_wakeup(1ULL << 3, m);'
+  t="$(mktemp -d "${TMPDIR:-/tmp}/swgate.XXXXXX")"; make_base "$t"
+  grep -v 'ARDUINO_USB_MODE' "$t/firmware/platformio.ini" > "$t/p" && mv "$t/p" "$t/firmware/platformio.ini"
+  SHIPWRIGHT_ROOT="$t" bash "$SELF" >/dev/null 2>&1; rc=$?; rm -rf "$t"
+  if [ "$rc" -eq 0 ]; then echo "  self-test MISS: missing ARDUINO_USB_MODE=1"; ST_FAILS=$((ST_FAILS + 1)); else echo "  ok: S4 missing -DARDUINO_USB_MODE=1 (fail)"; fi
+  t="$(mktemp -d "${TMPDIR:-/tmp}/swgate.XXXXXX")"; make_base "$t"
+  sed -e 's/ARDUINO_USB_MODE=1/ARDUINO_USB_MODE=0/' "$t/firmware/platformio.ini" > "$t/p" && mv "$t/p" "$t/firmware/platformio.ini"
+  SHIPWRIGHT_ROOT="$t" bash "$SELF" >/dev/null 2>&1; rc=$?; rm -rf "$t"
+  if [ "$rc" -eq 0 ]; then echo "  self-test MISS: ARDUINO_USB_MODE=0"; ST_FAILS=$((ST_FAILS + 1)); else echo "  ok: S4 -DARDUINO_USB_MODE=0 (fail)"; fi
   # S4
   for s1 in 'GPIO_NUM_19' 'GPIO_NUM_20' 'USB_INT_PHY0' 'usb_serial_jtag_ll_set_phy()' 'RTC_CNTL_USB_CONF' 'USB.begin()' 'tud_task()' \
             'tinyusb' 'USBMSC msc' 'UsbMassStorage' 'deinit_usb_hal()' 'pinMode(19, OUTPUT)' 'pinMode( 20, INPUT)' \

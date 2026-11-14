@@ -400,6 +400,21 @@ void test_keywatch() {
   TEST_ASSERT_EQUAL_UINT8(hal::input::Back, w.feed(hal::input::Back, 9000));
 }
 
+void test_boot_try_write_failure_is_surfaced_and_clears() {
+  setup_boot(true);
+  while (hal::kv::free_entries() > 0) {
+    char k[16];
+    snprintf(k, sizeof k, "f%d", hal::kv::free_entries());
+    hal::kv::set("fill", k, "1");
+  }
+  TEST_ASSERT_FALSE(bootcommit::boot_try_write_failed());
+  TEST_ASSERT_EQUAL_INT((int)bootcommit::Action::Continue, (int)bootcommit::on_boot());  // no Back, no tries: continues
+  TEST_ASSERT_TRUE(bootcommit::boot_try_write_failed());
+  hal::kv::del("fill", "f1");  // room again: the next write succeeds and the flag clears
+  bootcommit::confirm();
+  TEST_ASSERT_FALSE(bootcommit::boot_try_write_failed());
+}
+
 // ---- pass / fail paths ----
 void test_pass_marks_valid_and_clears_counter() {
   setup_boot(true);
@@ -458,6 +473,7 @@ int main() {
   RUN_TEST(test_selftest_verdicts);
   RUN_TEST(test_selftest_sd_absent_passes);
   RUN_TEST(test_keywatch);
+  RUN_TEST(test_boot_try_write_failure_is_surfaced_and_clears);
   RUN_TEST(test_pass_marks_valid_and_clears_counter);
   RUN_TEST(test_fail_selects_other_bank);
   RUN_TEST(test_fail_with_invalid_other_does_not_switch);

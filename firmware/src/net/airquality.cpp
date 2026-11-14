@@ -39,6 +39,12 @@ bool find_num(const char* obj, const char* end, const char* key, double* v) {
   return false;
 }
 
+// Index values are clamped to 0..kMaxAqi (a garbage value must not wrap the int16 or break the line); negative or NaN: not reported.
+int16_t clamp_aqi(double v) {
+  if (!(v >= 0)) return -1;
+  return (int16_t)(v > kMaxAqi ? kMaxAqi : lround(v));
+}
+
 struct Bp {
   double c[7];
 };
@@ -117,8 +123,8 @@ bool parse_air(const char* json, size_t n, Reading& out) {
   if (!ce) return false;
   Reading r;
   double v;
-  if (find_num(cur, ce, "us_aqi", &v)) r.us = (int16_t)lround(v);
-  if (find_num(cur, ce, "european_aqi", &v)) r.eu = (int16_t)lround(v);
+  if (find_num(cur, ce, "us_aqi", &v)) r.us = clamp_aqi(v);
+  if (find_num(cur, ce, "european_aqi", &v)) r.eu = clamp_aqi(v);
   if (find_num(cur, ce, "pm2_5", &v)) r.pm25 = (float)v;
   if (find_num(cur, ce, "pm10", &v)) r.pm10 = (float)v;
   if (find_num(cur, ce, "ozone", &v)) r.o3 = (float)v;
@@ -140,6 +146,8 @@ double cpcb_subindex(int pollutant, double conc) {
   return 500;
 }
 
+// ponytail: CPCB wants 24 h (8 h for O3 / CO) averages and the API only gives the current hour, so this is an estimate from
+// the hourly values; upgrade path: request hourly series (past_hours=24) and average them.
 int cpcb_index(const Reading& r, const char** dom) {
   int present = 0;
   double best = -1;
@@ -158,6 +166,8 @@ int cpcb_index(const Reading& r, const char** dom) {
   return (int)lround(best);
 }
 
+// ponytail: the dominant pollutant is always picked by CPCB sub-index, also when the US or European scale is shown (those two
+// indices come from the API without a per-pollutant breakdown); upgrade path: request the per-pollutant US / EU sub-indices.
 const char* dominant(const Reading& r) {
   double best = -1;
   int bi = -1;

@@ -7,6 +7,7 @@
 #include "hal/input.h"
 #include "hal/kv.h"
 #include "hal/ota.h"
+#include "sys/log.h"
 #include "sys/imagecheck.h"
 #include "sys/otadata.h"
 
@@ -20,10 +21,19 @@ int read_try() {
   int n = atoi(v);
   return n < 0 ? 0 : n;
 }
+bool g_write_failed = false;
+
+// A failed write (NVS full) leaves the old counter in place, so the app-level count can stall. It is surfaced (log line and
+// the Diagnostics line); the bootloader rollback (bank state NEW) and Back-at-boot remain the backstop.
 void write_try(int n) {
   char v[16];
   snprintf(v, sizeof v, "%d", n);
-  hal::kv::set(NS, "boot_try", v);
+  if (hal::kv::set(NS, "boot_try", v)) {
+    g_write_failed = false;
+    return;
+  }
+  g_write_failed = true;
+  SW_LOG("bootcommit: boot_try write failed (NVS full?), bootloader rollback and Back at boot remain the backstop");
 }
 
 // Index of the bank that is not running, or -1; ok when it passes imagecheck (marker not required).
@@ -44,6 +54,8 @@ bool other_is_valid(hal::ota::Bank& other, int* idx) {
   return sys::imagecheck::check_bank(other, {false}) == sys::imagecheck::Result::Ok;
 }
 }  // namespace
+
+bool boot_try_write_failed() { return g_write_failed; }
 
 Decision decide(const BootInputs& in) {
   Decision d{false, in.boot_try};

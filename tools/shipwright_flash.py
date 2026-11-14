@@ -198,12 +198,61 @@ def cmd_backup(runner, args, out) -> int:
         reset_if_answered(runner, r, out)
 
 
+def _original_is_valid(d: str, mac: str) -> bool:
+    """True when `d` holds a complete, self-consistent first backup (bin, sha256, record, all agreeing)."""
+    binp = os.path.join(d, "flash-16mb.bin")
+    rec_path = os.path.join(d, "backup.json")
+    try:
+        if not (os.path.isfile(binp) and os.path.isfile(rec_path) and os.path.isfile(binp + ".sha256")):
+            return False
+        with open(rec_path) as f:
+            rec = json.load(f)
+        with open(binp, "rb") as f:
+            blob = f.read()
+        with open(binp + ".sha256") as f:
+            recorded = f.read().split()[0]
+    except (OSError, ValueError, IndexError):
+        return False
+    return (len(blob) == FLASH_SIZE and sha256_hex(blob) == recorded == rec.get("sha256")
+            and rec.get("mac") == mac and rec.get("method") in ("double-read", "verify-existing"))
+
+
+def _set_aside(d: str, stamp: str) -> None:
+    """Move an unusable first-backup set out of the way (never deleted: it may hold the only good copy)."""
+    for name in ("flash-16mb.bin", "flash-16mb.bin.sha256", "backup.json", "otadata-original.bin"):
+        src = os.path.join(d, name)
+        if os.path.exists(src):
+            os.replace(src, os.path.join(d, "unverified-%s-%s" % (stamp, name)))
+
+
+def _discard_partial(part: str, out, why: str) -> None:
+    try:
+        os.remove(part)
+    except OSError:
+        pass
+    print("discarded %s (%s)" % (os.path.basename(part), why), file=out)
+
+
 def _backup(runner, args, out, r) -> int:
     describe(r, out)
     r.require_ok()
     d = backup_dir(args.backups_dir, r.mac)
     os.makedirs(d, exist_ok=True)
-    final = os.path.join(d, "flash-16mb.bin")
+    stamp = datetime.datetime.now().strftime("%Y%m%dT%H%M%S")
+    # The FIRST verified backup is the original: install and revert rely on it and it is never overwritten.
+    # Later backups get timestamped names and do not change what "original" means.
+    original = _original_is_valid(d, r.mac)
+    if not original:
+        _set_aside(d, stamp)
+        tag = ""
+    else:
+        tag = "-" + stamp
+        n = 1
+        while os.path.exists(os.path.join(d, "flash-16mb%s.bin" % tag)):
+            n += 1
+            tag = "-%s-%d" % (stamp, n)
+        print("the original backup is kept; this backup is saved as flash-16mb%s.bin" % tag, file=out)
+    final = os.path.join(d, "flash-16mb%s.bin" % tag)
     ota = r.table.otadata()
     if args.verify_existing:
         with open(args.verify_existing, "rb") as f:
@@ -224,6 +273,18 @@ def _backup(runner, args, out, r) -> int:
     else:
         part = final + ".partial"
         have = os.path.getsize(part) // CHUNK * CHUNK if os.path.exists(part) else 0
+        if have > FLASH_SIZE:
+            _discard_partial(part, out, "larger than the flash")
+            have = 0
+        if have:
+            # a .partial from an earlier session is only trusted if its first and last chunk still match the device
+            with open(part, "rb") as f:
+                head = f.read(CHUNK)
+                f.seek(have - CHUNK)
+                tail = f.read(CHUNK)
+            if read_flash(runner, 0, CHUNK) != head or read_flash(runner, have - CHUNK, CHUNK) != tail:
+                _discard_partial(part, out, "does not match the device")
+                have = 0
         if have:
             print("resuming first read at %s" % hex(have), file=out)
         with open(part, "ab") as f:
@@ -235,6 +296,8 @@ def _backup(runner, args, out, r) -> int:
 
         def second(off, data):
             if data != first[off:off + CHUNK]:
+                # a bad .partial must not block every later backup
+                _discard_partial(part, out, "second read differs")
                 raise InstallerError("second read differs from the first at %s; not trusting this backup" % hex(off))
         read_all(runner, "read 2", out, sink=second)
         os.replace(part, final)
@@ -242,11 +305,14 @@ def _backup(runner, args, out, r) -> int:
         method = "double-read"
     h = sha256_hex(blob)
     with open(final + ".sha256", "w") as f:
-        f.write("%s  flash-16mb.bin\n" % h)
-    with open(os.path.join(d, "otadata-original.bin"), "wb") as f:
-        f.write(blob[ota.offset:ota.end])
-    with open(os.path.join(d, "backup.json"), "w") as f:
+        f.write("%s  %s\n" % (h, os.path.basename(final)))
+    if not original:
+        with open(os.path.join(d, "otadata-original.bin"), "wb") as f:
+            f.write(blob[ota.offset:ota.end])
+    rec_name = "backup.json" if not original else "backup%s.json" % tag
+    with open(os.path.join(d, rec_name), "w") as f:
         json.dump({"mac": r.mac, "method": method, "sha256": h, "created": datetime.datetime.now().isoformat(),
+                   "role": "later" if original else "original",
                    "note": "contains NVS (Wi-Fi credentials): never commit or share"}, f, indent=1)
     print("backup ok (%s): %s sha256 %s" % (method, final, h), file=out)
     return 0
@@ -374,21 +440,35 @@ def cmd_revert(runner, args, out) -> int:
         reset_if_answered(runner, r, out)
 
 
+def original_firmware(rec: dict, r: PreflightReport):
+    """(bank, image) of the NON-Shipwright firmware in the original backup. Prefers the bank that was live
+    then; skips banks that hold no acceptable ESP32-S3 image or that carry the Shipwright marker."""
+    blob = rec["_blob"]
+    ota = r.table.otadata()
+    first = otadata.live_bank(otadata.decode_sectors(blob[ota.offset:ota.end]))
+    for idx in (first, 1 - first):
+        saved = backup_bank_image(rec, r.table.banks()[idx])
+        if saved is None:
+            continue
+        try:
+            info = check_image(saved, expect_chip=CHIP_ID_ESP32S3)
+        except ImageError:
+            continue
+        if not info.is_shipwright:
+            return idx, saved
+    raise InstallerError("the original backup holds no non-Shipwright firmware to revert to")
+
+
+MANUAL_PATH = ("neither bank can be started from here. Manual path: hold the upper side key (GPIO0) while the chip "
+               "resets to enter download mode, then run `select app0` or `select app1` for a bank that holds a "
+               "good image, or run a fresh `install` of a Shipwright image (see docs/RECOVERY.md)")
+
+
 def _revert(runner, args, out, r) -> int:
     describe(r, out)
     r.require_ok()
     rec = find_backup(args.backups_dir, r)
-    blob = rec["_blob"]
-    ota = r.table.otadata()
-    orig = otadata.live_bank(otadata.decode_sectors(blob[ota.offset:ota.end]))
-    part = r.table.banks()[orig]
-    saved = backup_bank_image(rec, part)
-    if saved is None:
-        raise InstallerError("the backup's app%d does not hold an image; cannot revert" % orig)
-    try:
-        check_image(saved, expect_chip=CHIP_ID_ESP32S3)
-    except ImageError as e:
-        raise InstallerError("the backed-up app%d image is not acceptable: %s" % (orig, e))
+    orig, saved = original_firmware(rec, r)
     dev = r.banks[orig]
     if dev.state == "image" and dev.data == saved:
         print("app%d still holds the backed-up image" % orig, file=out)
@@ -396,7 +476,7 @@ def _revert(runner, args, out, r) -> int:
         print("app%d differs from the backup; restoring it from the backup" % orig, file=out)
         if orig == r.live_bank:
             if not r.banks[1 - orig].bootable:
-                raise InstallerError("app%d is live, damaged, and app%d cannot boot; use the recovery ladder" % (orig, 1 - orig))
+                raise InstallerError("app%d is live and damaged, and app%d cannot boot: %s" % (orig, 1 - orig, MANUAL_PATH))
             write_selection(runner, r, 1 - orig, otadata.STATE_VALID, out)
         write_bank(runner, r, orig, saved, out)
     if r.live_bank == orig:

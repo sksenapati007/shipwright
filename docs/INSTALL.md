@@ -61,7 +61,9 @@ You can also verify an existing backup file against one fresh read. Every region
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 backup --verify-existing /Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin
 ```
 
-Keep the backup file. It is the only copy of the original firmware for this unit.
+The first verified backup for this device is the original. It is never overwritten: a later `backup` is saved under a
+timestamped name (`flash-16mb-<time>.bin`) and does not change what `revert` restores. Keep the backup folder. It holds the
+only copy of the original firmware for this unit.
 
 ### 3. Install
 
@@ -87,7 +89,8 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 
 ### 5. Go back, or pick a bank
 
-`revert` selects the backed-up firmware again. It writes otadata only.
+`revert` selects the non-Shipwright firmware from the original backup again. It normally writes otadata only; if that bank
+is damaged it rewrites the bank from the backup first.
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 revert

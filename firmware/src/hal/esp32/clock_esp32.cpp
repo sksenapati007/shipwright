@@ -5,6 +5,7 @@
 #include <time.h>
 
 #include "hal/clock.h"
+#include "hal/clock_probe.h"
 
 namespace {
 freeink::Rtc g_rtc;
@@ -66,6 +67,10 @@ bool set(int64_t unix) {
 bool rtc_ok() {
   ensure();
   return g_ok;
+}
+bool rtc_present() {
+  ensure();
+  return g_rtc.present();  // begin() succeeded: the chip ACKed at its I2C address, whatever its VL flag says
 }
 uint32_t millis() { return (uint32_t)(esp_timer_get_time() / 1000); }
 }  // namespace hal::clock

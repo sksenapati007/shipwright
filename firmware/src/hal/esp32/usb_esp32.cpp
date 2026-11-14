@@ -26,6 +26,7 @@
 #include <soc/usb_serial_jtag_struct.h>
 
 #include "hal/esp32/usb_boot.h"
+#include "hal/esp32/usb_flow.h"
 #include "hal/usb.h"
 
 extern "C" esp_err_t deinit_usb_hal();
@@ -135,14 +136,30 @@ bool usb_host_present() {
 
 
 namespace hal::usb {
+namespace {
+// Adapter for usb_flow: a failed SDK start may have switched the PHY, so it ends in handoff + restart (audit F7).
+struct StartApi {
+  FsBlockDeviceInterface* dev = nullptr;
+  bool prepare() {
+    // The caller unmounted the filesystem (and released the radios) first. SDCardManager::shutdown() also stopped the
+    // card host, so bring the card up again and detach the FAT volume: the SDK hands the raw block device to the host.
+    // ponytail: re-init costs about 100 ms, upgrade by having fs::unmount() keep the block device alive.
+    if (!SdMan.ready() && !SdMan.begin()) return false;
+    dev = SdMan.detachFilesystemForRawAccess();
+    return dev != nullptr;
+  }
+  bool begin() { return g_msc.begin(dev); }
+  void recover() {
+    handoffUsbOtgToSerialJtag();
+    esp_restart();
+  }
+};
+}  // namespace
+
 bool msc_start() {
   if (g_msc_on) return true;
-  // The caller unmounted the filesystem (and released the radios) first. SDCardManager::shutdown() also stopped the
-  // card host, so bring the card up again and detach the FAT volume: the SDK hands the raw block device to the host.
-  // ponytail: re-init costs about 100 ms, upgrade by having fs::unmount() keep the block device alive.
-  if (!SdMan.ready() && !SdMan.begin()) return false;
-  FsBlockDeviceInterface* dev = SdMan.detachFilesystemForRawAccess();
-  if (!dev || !g_msc.begin(dev)) return false;
+  StartApi api;
+  if (!usb_flow::start(api)) return false;
   g_msc_on = true;
   return true;
 }

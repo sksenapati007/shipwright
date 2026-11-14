@@ -621,6 +621,33 @@ void test_battery_flat_sleeps_again_after_the_self_test_confirms() {
   TEST_ASSERT_TRUE_MESSAGE(H::ota_marked_valid(), "the image is confirmed before the flat-battery sleep");
 }
 
+void test_battery_flat_with_usb_host_does_not_sleep_after_the_self_test() {
+  H::power_set_battery({true, 2, 3300, false});
+  H::power_set_usb_host(true);
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
+  TEST_ASSERT_FALSE_MESSAGE(run_until_sleep(700), "a USB host is present: no flat-battery sleep");
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_TRUE_MESSAGE(sh::stack().top() == &sh::home_screen, "the normal UI runs");
+}
+
+void test_battery_flat_at_boot_then_usb_host_appears_runs_the_normal_ui() {
+  H::power_set_battery({true, 2, 3300, false});
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
+  const int shows_after_boot = shows();
+  TEST_ASSERT_FALSE_MESSAGE(run_until_sleep(2), "no sleep before the self-test confirms");
+  H::power_set_usb_host(true);  // appears after boot, before the self-test passes
+  TEST_ASSERT_FALSE_MESSAGE(run_until_sleep(700), "a USB host appeared: no flat-battery sleep");
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_TRUE_MESSAGE(sh::stack().top() == &sh::home_screen, "the normal UI runs");
+  TEST_ASSERT_TRUE_MESSAGE(shows() > shows_after_boot, "the home screen replaced the flat screen");
+}
+
+void test_battery_flat_while_charging_does_not_sleep() {
+  H::power_set_battery({true, 2, 3300, true});
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
+  TEST_ASSERT_FALSE_MESSAGE(run_until_sleep(700), "charging: no flat-battery sleep");
+}
+
 // ---- calibration ----
 static void open_calibration() {
   open_settings();
@@ -739,6 +766,9 @@ int main(int, char**) {
   RUN_TEST(test_power_press_that_woke_the_device_does_not_sleep_again);
   RUN_TEST(test_resume_state_returns_to_the_screen_before_sleep);
   RUN_TEST(test_battery_flat_sleeps_again_after_the_self_test_confirms);
+  RUN_TEST(test_battery_flat_with_usb_host_does_not_sleep_after_the_self_test);
+  RUN_TEST(test_battery_flat_at_boot_then_usb_host_appears_runs_the_normal_ui);
+  RUN_TEST(test_battery_flat_while_charging_does_not_sleep);
   RUN_TEST(test_calibration_sharp_no_keeps_fast_off);
   RUN_TEST(test_calibration_sharp_yes_enables_fast);
   RUN_TEST(test_calibration_aborts_and_stays_off_when_the_panel_fails);

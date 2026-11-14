@@ -395,6 +395,20 @@
    "error": "bad_value"
   },
   {
+   "name": "weather aqi scale in",
+   "text": "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"weather.aqi\":\"in\"}}",
+   "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22776561746865722e617169223a22696e227d7d",
+   "ok": true,
+   "keys": "weather.aqi"
+  },
+  {
+   "name": "weather aqi scale not allowed",
+   "text": "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"weather.aqi\":\"xx\"}}",
+   "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22776561746865722e617169223a227878227d7d",
+   "ok": false,
+   "error": "bad_value"
+  },
+  {
    "name": "weather city too long",
    "text": "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"weather.city\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
    "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22776561746865722e63697479223a2261616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161227d7d",

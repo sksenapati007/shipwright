@@ -25,6 +25,8 @@ void UsbDrive::start() {
     suspended_ = false;
     return;
   }
+  // msc_start() returns false only when nothing USB-related changed (card init failed). A failure after the PHY switch
+  // never returns: the device HAL hands USB back to Serial/JTAG and restarts (audit F7, tested in test_usbdrive).
   hal::fs::mount();  // the card is ours again
   phase_ = Phase::Failed;
 }

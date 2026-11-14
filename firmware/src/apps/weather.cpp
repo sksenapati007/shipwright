@@ -3,7 +3,7 @@
 // here or a Harbor push), so it works with Wi-Fi off. OK refreshes over Wi-Fi: it looks the city up first when the
 // settings key weather.city names one that /data/place.json does not (Open-Meteo, no API key). Past 12 h the forecast
 // gets a banner. Units come from settings key weather.units ("metric" default, or "us"); numbers stored in the other
-// units are converted for display. Today also shows sunrise / sunset and air quality (settings key weather.aqi: us | in | eu); each day
+// units are converted for display. Today also shows sunrise / sunset (clock.24h applies) and air quality (settings key weather.aqi: us | in | eu); each day
 // row shows its sunrise / sunset. Missing data (older weather.json) shows "-". Status line: "days 1-4 of 6 - updated N min ago". Portable.
 #include <math.h>
 #include <stdio.h>
@@ -245,7 +245,7 @@ void draw_day_row(Painter& pt, int y, const om::Day& d, bool us) {
     char a[8], b[8];
     sun::hm(d.sunrise, a, sizeof a);
     sun::hm(d.sunset, b, sizeof b);
-    const int gl = 12, sh = pt.line_h(Font::Small);
+    const int gl = 14, sh = pt.line_h(Font::Small);
     const int w = gl + 2 + pt.text_width(a, Font::Small) + 8 + gl + 2 + pt.text_width(b, Font::Small);
     int cx = L::RIGHT_X - w;
     const int sy = y + 6 + hl + 2, gy = sy + (sh - gl) / 2;

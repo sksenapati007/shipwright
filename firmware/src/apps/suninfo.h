@@ -1,6 +1,7 @@
 // Sunrise / sunset glyphs and the "up 06:58  down 17:21" line shared by the Weather app and the weather lock page.
 // The fonts cover U+0020-017F only, so the arrows are drawn as small pixel icons (sun on the horizon with an arrow above
-// it), not as glyphs. Times are 24-hour "HH:MM" (the API gives local time; the clock-format setting is not applied).
+// it), not as glyphs. Times are local (the API gives local time) and follow the clock.24h setting: "06:58" or, in
+// 12-hour mode, "6:58a" (same format as the status-bar clock).
 // ponytail: drawn in code, not from pixelarticons (the icon set has no sunrise glyph and gfx/ is not this task's);
 // upgrade path: add sunrise / sunset to scripts/gen_icons.py. Portable, header-only.
 #pragma once
@@ -8,6 +9,7 @@
 
 #include "gfx/target.h"
 #include "net/openmeteo.h"
+#include "sys/settings.h"
 #include "ui/chrome.h"
 
 namespace apps {
@@ -25,7 +27,7 @@ inline void draw_glyph(gfx::Target& t, int x, int y, bool rising, int s) {
   const int top = y, bot = hz - r - 2;     // arrow occupies [top, bot]
   if (bot - top < 3) return;
   t.fill(cx, top, 2, bot - top + 1, gfx::Ink::Black);  // 2 px shaft
-  const int hd = bot - top >= 8 ? 3 : 2;  // arrow head depth
+  const int hd = bot - top >= 6 ? 3 : 2;  // arrow head depth (a solid triangle, widest 2*hd+2 px: reads as up / down at 14 px)
   for (int i = 1; i <= hd; i++) {
     const int yy = rising ? top + i : bot - i;
     t.fill(cx - i, yy, 2 + 2 * i, 1, gfx::Ink::Black);
@@ -34,7 +36,7 @@ inline void draw_glyph(gfx::Target& t, int x, int y, bool rising, int s) {
 
 inline void hm(int m, char* out, size_t cap) {
   if (m < 0) snprintf(out, cap, "-");
-  else snprintf(out, cap, "%02d:%02d", m / 60, m % 60);
+  else ui::chrome::format_clock(out, cap, m / 60, m % 60, sys::settings::get_bool("clock.24h"));
 }
 
 // Draws "[up glyph] 06:58   [down glyph] 17:21" with its text top at y; returns the width used. Missing times show "-".

@@ -639,6 +639,11 @@ Built-in ships `snake.lua` and `blackjack.lua` are embedded (`lua/builtin_ships.
 /data/weather.json   {"v":1,"place":"Lisbon","lat":38.72,"lon":-9.14,"fetched":unix,"units":"metric",
                     "now":{"t":18.2,"code":3},
                     "days":[{"d":"2026-11-13","code":61,"hi":19,"lo":12,"pop":70,"wind":22} x6]}   // code = WMO
+                    optional per day: "sr":"06:58","ss":"17:21" (local sunrise / sunset, 24 h text; shown per clock.24h)
+                    optional top level: "aq":{"us":42,"eu":25,"pm25":10.4,"pm10":18,"o3":62,"no2":14.2,"so2":3.1,"co":180,"at":unix}
+                      (us/eu = AQI 0..999, clamped; others ug/m3; every field optional; "at" = when fetched, the device fetches
+                      AQI at most once an hour; the Indian AQI is computed on the device from the pollutants)
+                    older files without sr/ss/aq stay valid and show "-"
 /data/calendar.jsonl line 1: {"v":1,"synced":unix,"source":"google|ics"}
                    then:   {"s":unix,"e":unix,"all":false,"t":"title","loc":"","d":"500 chars or less"}
                            sorted by s, window -7..+90 days, 2000 or fewer events, recurrences already expanded

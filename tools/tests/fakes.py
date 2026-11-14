@@ -5,6 +5,7 @@ The runner replaces esptool and the eFuse reader. It can fail at a given write c
 and report a configurable chip, flash, PSRAM, security and eFuse state.
 """
 import hashlib
+import json
 import os
 import random
 import struct
@@ -75,22 +76,23 @@ def _xor_fast(b, init):
     return init
 
 
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
+
+
+def _fixture(name):
+    with open(os.path.join(FIXTURES, name)) as f:
+        return f.read()
+
+
 def efuse_text(overrides=None):
-    fields = {
-        "DIS_DOWNLOAD_MODE": 0, "DIS_USB_SERIAL_JTAG": 0, "DIS_USB_SERIAL_JTAG_DOWNLOAD_MODE": 0,
-        "DIS_FORCE_DOWNLOAD": 0, "SECURE_BOOT_EN": 0, "SPI_BOOT_CRYPT_CNT": 0, "STRAP_JTAG_SEL": 0,
-        "USB_PHY_SEL": 0,
-    }
-    fields.update(overrides or {})
-    lines = ["Security fuses:"]
-    for k, v in fields.items():
-        if k == "SPI_BOOT_CRYPT_CNT":
-            lines.append("%s (BLOCK0)  Enables flash encryption when 1 or 3 bits are set  = %s R/W (0b%s)"
-                         % (k, "Disable" if v == 0 else "Enable", format(v, "03b")))
-        else:
-            lines.append("%s (BLOCK0)  some description of the fuse  = %s R/W (0b%d)" % (k, bool(v), v))
-    lines.append("USER_DATA (BLOCK3)  User data  = 58 34 43 00 R/W")
-    return "\n".join(lines) + "\n"
+    """Real fuse-reader `summary --format json` (esp32s3, virtual chip) output (tools/tests/fixtures), with the
+    raw value of the named fields replaced."""
+    text = _fixture("efuse_summary.json")
+    i = text.index("\n{") + 1
+    obj = json.loads(text[i:])
+    for k, v in (overrides or {}).items():
+        obj[k]["raw_value"] = hex(v)
+    return text[:i] + json.dumps(obj, indent=4) + "\n"
 
 
 class FakeFlash:

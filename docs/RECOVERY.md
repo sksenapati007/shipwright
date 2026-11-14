@@ -11,7 +11,8 @@ backup `/Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin`. Activate t
 1. **Hold Back while waking the device.** Shipwright boots the other firmware (CrossPoint) when Back is held at boot and the other bank validates.
 
 2. **Run revert.** esptool resets the chip into download mode over USB-Serial/JTAG by itself; this works while any firmware is
-running or boot-looping. It rewrites only otadata, pointing at the backed-up firmware.
+running or boot-looping. It selects the non-Shipwright firmware held in the original backup (the first verified backup, which is never overwritten).
+It normally writes only otadata; if that bank is damaged, revert can rewrite the bank from the backup first.
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 revert
@@ -39,7 +40,18 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 ## If revert refuses
 
 `revert` refuses (and says why) when the backed-up bank is damaged. Re-run `backup --verify-existing` against the backup file
-to see which region differs. As long as the bootloader and partition table are intact (the installer never touches them),
+to see which region differs.
+
+If revert refuses because the live bank is damaged and the other bank cannot boot, it prints the manual path, which is this:
+enter download mode by holding the upper side key (GPIO0) while the chip takes a hardware reset (step 4), then either
+`select app0` / `select app1` for a bank that still holds a good image, or run a fresh `install` of a Shipwright image
+(it needs the verified backup, which is still there).
+
+```
+python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 select app0
+```
+
+As long as the bootloader and partition table are intact (the installer never touches them),
 the device stays recoverable over USB.
 
 ## If an update from the SD card or Dock fails
@@ -51,4 +63,6 @@ If the new bank does not boot, hold Back while waking (step 1). If that fails, u
 
 - A failed or interrupted install leaves a live otadata entry pointing at a bank that still holds a bootable image; rerun `install` to finish.
 - The installer only writes the otadata partition and the two OTA app banks, and only after a verified backup.
-- Keep the backup file. It is the only copy of the original firmware image for this unit.
+- Keep the backup file. It is the only copy of the original firmware image for this unit. Re-running `backup` never replaces it
+  (later backups get timestamped names). A stale `.partial` file from an earlier session is checked and discarded if it does not
+  match the device.

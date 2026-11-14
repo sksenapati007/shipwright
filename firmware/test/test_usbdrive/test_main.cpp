@@ -8,6 +8,7 @@
 #include "apps/usbdrive.h"
 #include "ui/dl.h"
 #include "ui/dl_render.h"
+#include "hal/esp32/usb_flow.h"
 #include "hal/host/hooks.h"
 #include "hal/host/usb_host_hooks.h"
 
@@ -195,6 +196,34 @@ void test_transfer_menu() {
   TEST_ASSERT_GREATER_THAN(100, dark_pixels(fb));
 }
 
+// ---- device start policy (audit F7): a failure after the PHY switch hands USB back and restarts ----
+struct FakeUsbApi {
+  bool prep_ok = true, begin_ok = true;
+  int prepared = 0, began = 0, recovered = 0;
+  bool prepare() { prepared++; return prep_ok; }
+  bool begin() { began++; return begin_ok; }
+  void recover() { recovered++; }
+};
+
+void test_flow_success_does_not_recover() {
+  FakeUsbApi a;
+  TEST_ASSERT_TRUE(hal::usb_flow::start(a));
+  TEST_ASSERT_EQUAL_INT(0, a.recovered);
+}
+void test_flow_prepare_failure_never_touches_phy() {
+  FakeUsbApi a;
+  a.prep_ok = false;
+  TEST_ASSERT_FALSE(hal::usb_flow::start(a));
+  TEST_ASSERT_EQUAL_INT(0, a.began);
+  TEST_ASSERT_EQUAL_INT(0, a.recovered);
+}
+void test_flow_begin_failure_hands_back_and_restarts() {
+  FakeUsbApi a;
+  a.begin_ok = false;
+  TEST_ASSERT_FALSE(hal::usb_flow::start(a));
+  TEST_ASSERT_EQUAL_INT(1, a.recovered);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_confirm_required);
@@ -207,5 +236,8 @@ int main() {
   RUN_TEST(test_start_failure_remounts_and_shows_error);
   RUN_TEST(test_draw_each_phase_not_blank);
   RUN_TEST(test_transfer_menu);
+  RUN_TEST(test_flow_success_does_not_recover);
+  RUN_TEST(test_flow_prepare_failure_never_touches_phy);
+  RUN_TEST(test_flow_begin_failure_hands_back_and_restarts);
   return UNITY_END();
 }
