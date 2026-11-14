@@ -162,6 +162,7 @@ default I used so work could continue. Change any default and I will apply it.
 - 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
   on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
 - 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14 18:4x: All 17 commits rewritten to author catchshubu <12647032+sksenapati007@users.noreply.github.com> (answer to Q36), before any push. Hashes in this file are the new ones. File contents unchanged.
 - 2026-11-14: Sunrise and sunset times follow the 12/24-hour clock setting; AQI is fetched at most once an hour and clamped to 0-999 (Phase 9.1 review, applied in 9.2).
 - 2026-11-14: Phase 8 agents 8A, 8B, 8D, 8G, 8L and 8X wrote some code before their tests (test-first order not followed). The tests exist and are not weakened.
 - 2026-11-14: In-book search gets a Back-to-cancel key, and the file manager asks twice before it deletes a
@@ -186,20 +187,20 @@ default I used so work could continue. Change any default and I will apply it.
 
 | Phase | What | Commit |
 |---|---|---|
-| 0 | Toolchain, repo, safety gates, vendored code | 51e3d66 |
-| 1 | Installer, board HAL, display policy, boot safety, bring-up shell | fd84d2b |
-| 2 | Core OS (gfx, UI kit, storage, time/sleep, shell, USB Drive) | a9c5179 |
-| 3 | Reader | ddfdce7 |
-| 4 | Lua runtime, ship API, Drydock, launcher, Snake/Blackjack | bc6c321 |
-| 4.5 | Shipwright look (chrome, launcher, icons, fonts, lock screen) | 35e2d5f |
-| 5 | Wi-Fi, HTTPS, browser, Dock, transfer, NTP | 7bfb6bf |
-| 5.5a | Fonts (1-bit Medium), subsetting, alignment, battery %, relative time, invert, remap. Image 4.35 MB → 2.83 MB | 210c58a |
-| 5.5b | Power, CPU 80/240 MHz, light sleep, power log, redirects, factory reset, safe mode, crash reports, low battery, charging screen, SD card screens, leak tests, RAM gate | (this commit) |
-| 6 | BLE sync, Harbor PWA, settings backup/restore, Dock URL from Harbor | (this commit) |
-| 7 | Clock, calendar, weather, Focus (to-do + Pomodoro), Reminders, Timer, city time zones with DST, Blockfall, Stocks. Image 3.12 MB | (this commit) |
-| 7.5 | Reader+: library and in-book search, StarDict dictionary, highlights and notes (export), reading stats, landscape reading, file manager, grouped Home. Image 3.17 MB | (this commit) |
-| 8 | Connections, GitHub ship, Pages over ntfy, Messages, Companion, 7 lock screen options with quiet wake, RSS/News, Gmail/Drive snapshots, Analytics; DRAM freed (127.2 KB). Image 3.24 MB | (this commit) |
-| 8.5 | Now Reading + Reading Stats redesign, Coin ship (built in), Pages AES-256-GCM end-to-end, hosting on sksenapati007.github.io, Serif default, NSE/BSE symbols, verified preset feeds, guides, Home Connect folder, masked password, quiet hours page, DRAM gate 130 KB (122.6 KB used). Image 3.31 MB | (this commit) |
-| 9 | On-device update with CrossPoint warning, docs (INSTALL/RECOVERY/README/checklist), release.sh, Hindi (HarfBuzz tiny), IRAM trace (core BLE, nothing to move), real-backup dry run passed. Image 3.83 MB, DRAM 125.4/130 KB | (this commit) |
-| 9.1 | Sunrise/sunset + AQI (US default; Indian CPCB estimate and European in Settings) on Weather and the weather lock screen; README rewritten | (this commit) |
-| 9.2 | All 11 Opus safety audit findings fixed with tests (F1 preflight parses real espefuse 5.6 output, F2 revert always restores CrossPoint, F3 RTC presence probe, F4 sequential OTA erase, F5-F11); 1298/1298 native tests pass alone; release records the commit | (this commit) |
+| 0 | Toolchain, repo, safety gates, vendored code | 8cd17bb |
+| 1 | Installer, board HAL, display policy, boot safety, bring-up shell | ba58712 |
+| 2 | Core OS (gfx, UI kit, storage, time/sleep, shell, USB Drive) | b3500d0 |
+| 3 | Reader | cfd1645 |
+| 4 | Lua runtime, ship API, Drydock, launcher, Snake/Blackjack | 419c4d0 |
+| 4.5 | Shipwright look (chrome, launcher, icons, fonts, lock screen) | 26fbac1 |
+| 5 | Wi-Fi, HTTPS, browser, Dock, transfer, NTP | 44b8b4e |
+| 5.5a | Fonts (1-bit Medium), subsetting, alignment, battery %, relative time, invert, remap. Image 4.35 MB → 2.83 MB | e9e8638 |
+| 5.5b | Power, CPU 80/240 MHz, light sleep, power log, redirects, factory reset, safe mode, crash reports, low battery, charging screen, SD card screens, leak tests, RAM gate | 30c99f6 |
+| 6 | BLE sync, Harbor PWA, settings backup/restore, Dock URL from Harbor | dd7e94d |
+| 7 | Clock, calendar, weather, Focus (to-do + Pomodoro), Reminders, Timer, city time zones with DST, Blockfall, Stocks. Image 3.12 MB | a799dec |
+| 7.5 | Reader+: library and in-book search, StarDict dictionary, highlights and notes (export), reading stats, landscape reading, file manager, grouped Home. Image 3.17 MB | f3d9b76 |
+| 8 | Connections, GitHub ship, Pages over ntfy, Messages, Companion, 7 lock screen options with quiet wake, RSS/News, Gmail/Drive snapshots, Analytics; DRAM freed (127.2 KB). Image 3.24 MB | bbbd7cb |
+| 8.5 | Now Reading + Reading Stats redesign, Coin ship (built in), Pages AES-256-GCM end-to-end, hosting on sksenapati007.github.io, Serif default, NSE/BSE symbols, verified preset feeds, guides, Home Connect folder, masked password, quiet hours page, DRAM gate 130 KB (122.6 KB used). Image 3.31 MB | b51b7c8 |
+| 9 | On-device update with CrossPoint warning, docs (INSTALL/RECOVERY/README/checklist), release.sh, Hindi (HarfBuzz tiny), IRAM trace (core BLE, nothing to move), real-backup dry run passed. Image 3.83 MB, DRAM 125.4/130 KB | 56ee066 |
+| 9.1 | Sunrise/sunset + AQI (US default; Indian CPCB estimate and European in Settings) on Weather and the weather lock screen; README rewritten | b48d6b4 |
+| 9.2 | All 11 Opus safety audit findings fixed with tests (F1 preflight parses real espefuse 5.6 output, F2 revert always restores CrossPoint, F3 RTC presence probe, F4 sequential OTA erase, F5-F11); 1298/1298 native tests pass alone; release records the commit | dfa70ad |
