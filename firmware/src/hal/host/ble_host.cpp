@@ -1,6 +1,8 @@
 // Host ble: length-prefixed (2 byte big endian) frames over optional stdio streams; always recorded in memory.
 #include <string.h>
 
+#include "hal/ble_id.h"
+#include "hal/host/ble_hooks.h"
 #include "hal/host/hooks.h"
 
 namespace {
@@ -10,6 +12,10 @@ bool g_started = false, g_up = false;
 int g_mtu = 247;
 FILE *g_in = nullptr, *g_out = nullptr;
 std::vector<std::vector<uint8_t>> g_sent;
+char g_mac[18] = "02:00:00:00:A1:B2";
+int g_starts = 0, g_stops = 0;
+bool g_start_ok = true;
+uint32_t g_adv_ms = 0;
 }  // namespace
 
 namespace hal::host {
@@ -20,6 +26,10 @@ void ble_reset() {
   g_mtu = 247;
   g_in = g_out = nullptr;
   g_sent.clear();
+  strcpy(g_mac, "02:00:00:00:A1:B2");
+  g_starts = g_stops = 0;
+  g_start_ok = true;
+  g_adv_ms = 0;
 }
 void ble_set_streams(FILE* in, FILE* out) {
   g_in = in;
@@ -42,12 +52,30 @@ bool ble_pump() {
   ble_inject(buf.data(), n);
   return true;
 }
+void ble_set_mac(const char* mac) {
+  strncpy(g_mac, mac, sizeof g_mac - 1);
+  g_mac[sizeof g_mac - 1] = 0;
+}
+int ble_start_count() { return g_starts; }
+int ble_stop_count() { return g_stops; }
+void ble_set_start_ok(bool ok) { g_start_ok = ok; }
 const std::vector<std::vector<uint8_t>>& ble_sent() { return g_sent; }
 void ble_set_mtu(int mtu) { g_mtu = mtu; }
 }  // namespace hal::host
 
 namespace hal::ble {
+void local_id(char* out, size_t cap) {
+  if (cap < 18) {
+    if (cap) out[0] = 0;
+    return;
+  }
+  strcpy(out, g_mac);
+}
+uint32_t adv_interval_ms() { return g_adv_ms; }
 bool start(const char*, uint32_t, Rx rx, void (*conn)(bool up)) {
+  if (!g_start_ok) return false;
+  g_starts++;
+  g_adv_ms = kAdvIntervalMinMs;
   g_rx = rx;
   g_conn = conn;
   g_started = true;
@@ -66,6 +94,8 @@ bool send(const uint8_t* p, size_t n) {
 }
 int mtu() { return g_mtu; }
 void stop() {
+  g_stops++;
+  g_adv_ms = 0;
   g_started = false;
   g_up = false;
   g_rx = nullptr;

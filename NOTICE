@@ -37,7 +37,9 @@ This project includes or builds on third-party work:
   U+00A0-024F, U+02B0-02FF, U+0300-036F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF, U+2212, U+25CC, U+FB00-FB06 and U+FFFD were removed;
   layout features (kerning, ligatures) and hinting are kept. The OFL texts are firmware/assets/fonts/subset/OFL-NotoSerif.txt (Noto Serif, Copyright 2022 The Noto Project Authors) and
   firmware/assets/fonts/subset/OFL-JetBrainsMono.txt (JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors).
+  Harbor also ships JetBrains Mono as harbor/public/fonts/*.woff2 (licence: harbor/LICENSES/JetBrainsMono-OFL.txt).
 - pixelarticons v2.4.2 (MIT), Copyright (c) 2019 Gerrit Halfmann. https://github.com/halfmage/pixelarticons
   (release tag v2.4.2, archive sha256 c33e5b14a11607718bb80ff76a553f68ba8ed94472b0aac827fcf8125a75b68e).
   Selected SVGs vendored unmodified in firmware/assets/icons (license text: firmware/assets/icons/LICENSE);
   rasterised into firmware/src/gfx/icons.cpp by scripts/gen_icons.py.
+- pixelarticons 2.4.2 (MIT), used as inlined SVG path data in harbor/src/lib/icons.ts, licence in harbor/LICENSES/pixelarticons-MIT.txt

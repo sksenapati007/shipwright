@@ -5,6 +5,7 @@
 #include <new>
 
 #include "apps/browser.h"
+#include "apps/harbor.h"
 #include "apps/reader.h"
 #include "apps/settings.h"
 #include "apps/sysui.h"
@@ -21,6 +22,7 @@
 #include "hal/input.h"
 #include "hal/power.h"
 #include "lua/ship_screen.h"
+#include "sys/backup.h"
 #include "sys/cardcheck.h"
 #include "sys/crash.h"
 #include "sys/radio.h"
@@ -278,6 +280,7 @@ void reset() {
   sys::safemode::reset();
   sys::reset::clear_request();
   home_reset();
+  harbor_reset();
   settings_reset();
   transfer_reset();
   dock_reset();
@@ -315,6 +318,7 @@ uint32_t idle_timeout_min() {
 }
 
 [[noreturn]] void sleep_now(bool battery_flat) {
+  harbor_stop();  // close the Server's .part file and release BLE before the card is unmounted
   lua::ship_screen::dock_for_sleep();  // a deep sleep ends the VM: ship.dock() is the last chance to ship.save
   const uint32_t id = screen_id(g_stack.top());
   sleepmgr::resume_save(id, id == kReader ? book_reader::resume_arg() : 0);
@@ -337,6 +341,7 @@ void apply_layout() {
 
 static display::Config load_config() {
   sys::settings::load();  // after the card is mounted; no card: defaults
+  sys::backup::boot_apply();  // /data/backup/restore.json and patch.json (6G)
   apply_layout();
   sys::crash::report_if_new();  // a core dump left by the last crash becomes /data/crash/<ts>.txt, once
   // Home was entered before the card was mounted: install the built-in ships and list /ships before the first frame.
@@ -368,6 +373,14 @@ Flow boot() {
   }
   dg().embed(&g_policy, boot_draw, load_config);
   if (dg().boot() == Flow::Restart) return Flow::Restart;
+  {
+    const char* line = nullptr;
+    if (sys::backup::take_notice(&line)) {
+      static const char* const kOkB[1] = {"OK"};
+      g_batt_dlg.open("Settings", line, kOkB, 1, 0);
+      g_batt_dlg_open = true;
+    }
+  }
   if (dg().self_test() == SelfTest::Failed) push(&diagnostics_screen);  // "no other bank": stay on the reason
   // Plan 2.6: sleeping in the reader wakes back into that book at its saved page (Back then returns to Home).
   g_last_top = g_stack.top();  // what the boot flow drew; the reader frame that follows is a screen change (Clean)
@@ -418,6 +431,7 @@ Flow loop_once() {
   if (usb_drive_active() || wifi_transfer_active()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
   if (g_sleep_req && dg().self_test() != SelfTest::Pending) sleep_now();
   g_stack.tick();
+  harbor_background_tick();
 
   sleepmgr::IdleIn in;
   in.now_ms = now;
@@ -427,7 +441,7 @@ Flow loop_once() {
   in.usb_host = hal::power::usb_host();
   in.stay_awake_usb = sys::settings::get_int("sleep.usb_awake", 1) != 0;
   if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active() &&
-      !wifi_transfer_active()) {
+      !wifi_transfer_active() && !harbor_busy()) {
     g_sleep_kind = SleepKind::Idle;
     sleep_now();
   }

@@ -5,6 +5,8 @@
 //   sim shot SHIP [--keys K] [-o out.png]     run SHIP, press keys, write the last frame
 //   sim run  SHIP --keys K --out DIR          same, one frame per key token (frame_0000 = after launch)
 //   sim os   --keys K --out DIR               whole OS UI from the card, no ship
+//   sim sync --sd DIR [--mtu N]               Harbor sync server over stdio (2-byte big-endian length + frame), for the
+//                                             contract test (6F); stdout carries frames only, diagnostics go to stderr
 //   sim sbm  FILE.sbm                         parse with gfx::sbm and print "W H" (round-trip check for `drydock art`)
 // Host flags (before or after the subcommand): --sd DIR --time UNIX --seed N --fixtures FILE|DIR --live --kv FILE
 //   --kv-limit N --ota-dir DIR. Without --sd the card is a fresh temp directory holding /ships/<ship>.lua and the
@@ -27,10 +29,12 @@ extern "C" {
 #include "gfx/png_out.h"
 #include "gfx/sbm.h"
 #include "gfx/target.h"
+#include "hal/ble_id.h"
 #include "hal/host/hooks.h"
 #include "hal/host/lint.h"
 #include "lua/api.h"
 #include "lua/ship_screen.h"
+#include "sync/server.h"
 #include "sys/settings.h"
 #include "version.h"
 
@@ -46,6 +50,7 @@ int usage() {
           "       sim shot SHIP [--keys K] [-o out.png]\n"
           "       sim run  SHIP --keys K --out DIR\n"
           "       sim os   --keys K --out DIR\n"
+          "       sim sync --sd DIR [--mtu N]\n"
           "       sim sbm  FILE.sbm\n");
   return 2;
 }
@@ -170,12 +175,51 @@ int sbm_info(const char* path) {
   return 0;
 }
 
+// `sim sync`: the real hsync::Server on the host HAL, frames over stdin / stdout. Ends at EOF on stdin (a killed client
+// leaves its .part behind, exactly as a dropped BLE link does).
+hsync::Server* g_sync = nullptr;
+void sync_rx(const uint8_t* p, size_t n) { g_sync->on_rx(p, n); }
+bool sync_send(void*, const uint8_t* p, size_t n) { return hal::ble::send(p, n); }
+
+int sync_main(int mtu) {
+  if (!hal::fs::mounted()) {
+    fprintf(stderr, "sim: sync needs --sd DIR with a card directory\n");
+    return 2;
+  }
+  sys::settings::load();
+  hal::host::ble_set_streams(stdin, stdout);
+  hal::host::ble_set_mtu(mtu);
+  hsync::Server srv;
+  g_sync = &srv;
+  if (!hal::ble::start("Shipwright-SIM0", 0, sync_rx, nullptr)) return 1;
+  hal::host::ble_set_connected(true);
+  hsync::Config cfg;
+  cfg.send = sync_send;
+  cfg.mtu = hal::ble::mtu();
+  cfg.name = "Shipwright-SIM0";
+  char mac[24];
+  hal::ble::local_id(mac, sizeof mac);
+  cfg.id = mac;
+  if (srv.begin(cfg) != hsync::Start::Ok) {
+    fprintf(stderr, "sim: sync refused: %s\n", hsync::blocked_reason());
+    return 1;
+  }
+  while (hal::host::ble_pump()) {
+    while (srv.pump()) {
+    }
+  }
+  srv.end();
+  hal::ble::stop();
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::string cmd, ship, keys, out_path, out_dir, sd, fixtures;
   int64_t seed = 1;
   int64_t tm = 1700000000;
+  int sync_mtu = 247;
   bool legacy_only = true;
   for (int i = 1; i < argc; i++) {
     const char* a = argv[i];
@@ -185,8 +229,8 @@ int main(int argc, char** argv) {
       legacy_only = false;
       if (cmd == "lint") return drydock::lint_main(argc - 1, argv + 1);
       if (cmd == "sbm") return i + 1 < argc ? sbm_info(argv[i + 1]) : usage();
-      if (cmd != "shot" && cmd != "run" && cmd != "os") return usage();
-      if (cmd != "os") {
+      if (cmd != "shot" && cmd != "run" && cmd != "os" && cmd != "sync") return usage();
+      if (cmd != "os" && cmd != "sync") {
         if (!has_val) return usage();
         ship = argv[++i];
       }
@@ -208,6 +252,8 @@ int main(int argc, char** argv) {
       hal::host::kv_set_limit(atoi(argv[++i]));
     } else if (!strcmp(a, "--ota-dir") && has_val) {
       hal::host::ota_set_dir(argv[++i]);
+    } else if (!strcmp(a, "--mtu") && has_val) {
+      sync_mtu = atoi(argv[++i]);
     } else if (!strcmp(a, "--keys") && has_val) {
       keys = argv[++i];
     } else if (!strcmp(a, "-o") && has_val) {
@@ -234,6 +280,12 @@ int main(int argc, char** argv) {
     printf("shipwright sim %s (%s) time=%lld sd=%s\n", version::VERSION, version::BOARD_TAG,
            (long long)hal::clock::now(), hal::fs::mounted() ? "mounted" : "none");
     return 0;
+  }
+
+  if (cmd == "sync") {
+    if (sync_mtu < hsync::kMtuMin || sync_mtu > hsync::kMtuMax) return usage();
+    hal::fs::mount();
+    return sync_main(sync_mtu);
   }
 
   std::vector<Token> toks;

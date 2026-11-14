@@ -85,7 +85,10 @@ run_dock() {
 run_harbor() {
   if [ ! -f harbor/package.json ]; then skip "harbor (no harbor/package.json yet)"; return; fi
   step "harbor typecheck" npm --prefix harbor run typecheck
-  step "harbor test" npm --prefix harbor test
+  # The contract test (harbor/tests/contract.test.ts) drives the real C++ sync server through the sim binary,
+  # so build it first; CONTRACT_REQUIRED=1 makes a missing binary a failure instead of a skip.
+  step "pio run sim (for harbor contract test)" pio run -d firmware -e sim
+  step "harbor test (incl. contract)" env CONTRACT_REQUIRED=1 npm --prefix harbor test
   step "harbor e2e" npm --prefix harbor run e2e
 }
 

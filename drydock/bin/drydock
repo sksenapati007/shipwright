@@ -6,13 +6,14 @@
   drydock os    --sd ./sdcard --keys "..." --out frames/
   drydock art   in.(jpg|png) out.sbm [--width 480]
   drydock lint  ship.lua ...        (handled by the sim binary)
+  drydock sync --sd DIR [--mtu N]   (Harbor sync server over stdio, handled by the sim binary)
   drydock install-skill (--claude | --codex) [--project DIR] [--agents-md] [--force] [--dry-run]
       Install the ship-writing skill for Claude Code (~/.claude/skills/shipwright-ships, or
       DIR/.claude/skills/...) and/or Codex (~/.codex/skills/shipwright-ships, or DIR/.codex/skills/...).
       --agents-md (Codex) also adds a marked section to AGENTS.md (DIR/AGENTS.md, or ~/.codex/AGENTS.md).
       Never overwrites without --force; --dry-run only prints the actions.
 
-shot/run/os/lint run the firmware `sim` binary, rebuilding it when the sources are newer. Environment:
+shot/run/os/lint/sync run the firmware `sim` binary, rebuilding it when the sources are newer. Environment:
   DRYDOCK_SIM            path to a prebuilt sim binary (no rebuild check)
   PLATFORMIO_BUILD_DIR   PlatformIO build dir; the binary is <dir>/sim/program
 Exit codes pass through from sim: 0 ok, 1 ship error (message is file:line: text), 2 usage.

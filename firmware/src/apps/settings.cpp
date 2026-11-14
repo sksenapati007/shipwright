@@ -17,6 +17,7 @@
 #include "hal/fs.h"
 #include "hal/net.h"
 #include "apps/wifi.h"
+#include "sys/backup.h"
 #include "sys/cardcheck.h"
 #include "sys/crash.h"
 #include "sys/radio.h"
@@ -413,10 +414,216 @@ void reset_draw() {
 }
 const ui::Screen reset_screen = {reset_enter, reset_key, nullptr, reset_draw, nullptr};
 
+// ---- Backup & restore (Settings > System): settings to a file on the card and back (sys/backup.h) ----
+// Wi-Fi networks and accounts are never part of a backup. Restore merges the file into the settings, then restarts.
+char g_bmsg[48];  // result of the last "Back up" this visit
+char g_bvals[2][64];
+int g_bcount = 0;
+ui::ListView g_blist;
+
+void backup_stamp_text(const char* name, char* out, size_t cap) {  // settings-YYYYMMDD-HHMM.json
+  const char* d = name + 9;
+  if (!strncmp(d, "00000000", 8)) snprintf(out, cap, "Time unknown");
+  else snprintf(out, cap, "%.4s-%.2s-%.2s %.2s:%.2s", d, d + 4, d + 6, d + 9, d + 11);
+}
+char g_bnewest[24];  // title of the newest backup (valid when g_bcount > 0)
+void backup_count() {
+  static char all[sys::backup::kListMax][sys::backup::kNameCap];
+  g_bcount = sys::backup::list(all, sys::backup::kListMax);
+  if (g_bcount) backup_stamp_text(all[0], g_bnewest, sizeof g_bnewest);
+}
+void backup_row(void*, int i, ui::ListView::Row* o) {
+  o->label = i == 0 ? "Back up settings to card" : "Restore from card";
+  char* v = g_bvals[i];
+  if (i == 0) {
+    snprintf(v, sizeof g_bvals[0], "%s", g_bmsg[0] ? g_bmsg : "Writes a file to the card");
+  } else if (!hal::fs::mounted()) {
+    snprintf(v, sizeof g_bvals[0], "Needs the SD card");
+  } else if (g_bcount == 0) {
+    snprintf(v, sizeof g_bvals[0], "No backups yet");
+  } else {
+    if (g_bcount == 1) snprintf(v, sizeof g_bvals[0], "1 backup, from %s", g_bnewest);
+    else snprintf(v, sizeof g_bvals[0], "%d backups, newest %s", g_bcount, g_bnewest);
+  }
+  o->value = v;
+}
+void backup_enter() {
+  g_bmsg[0] = 0;
+  backup_count();
+  g_blist.set(2, backup_row, nullptr);
+  mark_dirty();
+}
+void backup_do() {
+  if (!hal::fs::mounted()) {
+    snprintf(g_bmsg, sizeof g_bmsg, "Insert the SD card");
+    return;
+  }
+  const int64_t local = hal::clock::rtc_ok() ? timeutil::local_time(load_tz(), hal::clock::now()) : 0;
+  char name[sys::backup::kNameCap];
+  if (!sys::backup::create(local, name, sizeof name)) {
+    snprintf(g_bmsg, sizeof g_bmsg, "Could not write the file");
+    return;
+  }
+  char t[24];
+  backup_stamp_text(name, t, sizeof t);
+  snprintf(g_bmsg, sizeof g_bmsg, "Saved %s", t);
+  backup_count();
+}
+
+// The list of backups and the confirm / restart / failure stages.
+enum class BStage : uint8_t { List, Confirm, Done, Failed };
+BStage g_bstage = BStage::List;
+char g_bnames[sys::backup::kListMax][sys::backup::kNameCap];
+char g_btitle[sys::backup::kListMax][24];
+int g_bn = 0;
+ui::ListView g_bflist;
+ui::Dialog g_bdlg;
+sys::backup::Err g_berr = sys::backup::Err::Ok;
+
+const char* backup_reason(sys::backup::Err e) {
+  using sys::backup::Err;
+  switch (e) {
+    case Err::NotJson: return "The file is damaged.";
+    case Err::TooLarge: return "The file is too large.";
+    case Err::BadSchema: return "This is not a Shipwright settings file.";
+    case Err::UnknownKey: return "It names settings this version does not know.";
+    case Err::BadValue: return "A value in it is out of range.";
+    default: return "The file could not be read from the card.";
+  }
+}
+void brow(void*, int i, ui::ListView::Row* o) {
+  o->label = g_btitle[i];
+  o->value = g_bnames[i];
+}
+void brestore_enter() {
+  g_bstage = BStage::List;
+  g_bn = sys::backup::list(g_bnames, sys::backup::kListMax);
+  for (int i = 0; i < g_bn; i++) backup_stamp_text(g_bnames[i], g_btitle[i], sizeof g_btitle[i]);
+  g_bflist.set(g_bn, brow, nullptr);
+  mark_dirty();
+}
+void brestore_key(input::Key k, bool held) {
+  if (held) return;
+  if (g_bstage == BStage::Done) return;  // the restart is under way
+  if (g_bstage == BStage::Failed) {
+    if (k == input::Key::Back || k == input::Key::Ok) {
+      g_bstage = BStage::List;
+      mark_dirty();
+    }
+    return;
+  }
+  if (g_bstage == BStage::Confirm) {
+    const ui::Dialog::Result r = g_bdlg.key(k);
+    if (r.kind == ui::Dialog::Kind::None) return;
+    g_bstage = BStage::List;
+    if (r.kind == ui::Dialog::Kind::Chosen && r.index == 1) {
+      g_berr = sys::backup::restore(g_bnames[g_bflist.selected()]);
+      if (g_berr == sys::backup::Err::Ok) {
+        sys::reset::request_restart();  // the new values are read at start-up
+        g_bstage = BStage::Done;
+      } else {
+        g_bstage = BStage::Failed;
+      }
+    }
+    mark_dirty();
+    return;
+  }
+  if (k == input::Key::Back) {
+    pop();
+    return;
+  }
+  if (g_bflist.key(k)) mark_dirty();
+  if (k == input::Key::Ok && g_bn > 0) {
+    static const char* const kOpts[2] = {"Cancel", "Restore"};
+    g_bdlg.open("Restore settings?",
+                "These settings replace the current ones. Wi-Fi networks and accounts are kept. The device restarts.", kOpts, 2, 0);
+    g_bstage = BStage::Confirm;
+    mark_dirty();
+  }
+}
+void brestore_draw() {
+  using ui::chrome::Painter;
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Restore settings");
+  const ui::chrome::Rect cr = Painter::content_rect();
+  if (g_bstage == BStage::Done) {
+    sysui::draw_note(p, cr, "gear", "Restarting", "The settings are restored.", "The device restarts now.");
+    return;
+  }
+  if (g_bstage == BStage::Failed) {
+    sysui::draw_note(p, cr, "info", "Could not restore", backup_reason(g_berr), "Nothing was changed.");
+    sysui::hint_bar(p, "back", "", "", "");
+    return;
+  }
+  int y = cr.y;
+  for (int i = 0; i < g_bn; i++) {
+    ui::ListView::Row r;
+    brow(nullptr, i, &r);
+    sysui::Row sr;
+    sr.icon = "folder";
+    sr.label = r.label;
+    sr.sub = r.value;
+    sr.two_line = true;
+    sr.selected = i == g_bflist.selected();
+    sr.chevron = false;
+    sr.rule = true;
+    y += sysui::draw_row(p, y, sr);
+  }
+  sysui::hint_bar(p, "back", "restore", "up", "down");
+  if (g_bstage == BStage::Confirm) {
+    ui::Canvas c(hal::display::fb());
+    g_bdlg.draw(c);
+  }
+}
+const ui::Screen brestore_screen = {brestore_enter, brestore_key, nullptr, brestore_draw, nullptr};
+
+void backup_key(input::Key k, bool held) {
+  if (held) return;
+  if (k == input::Key::Back) {
+    pop();
+    return;
+  }
+  if (g_blist.key(k)) mark_dirty();
+  if (k != input::Key::Ok) return;
+  if (g_blist.selected() == 0) {
+    backup_do();
+  } else if (hal::fs::mounted() && g_bcount > 0) {
+    push(&brestore_screen);
+    return;
+  }
+  mark_dirty();
+}
+void backup_draw() {
+  using ui::chrome::Painter;
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Backup & restore");
+  int y = Painter::content_rect().y;
+  y = sysui::draw_para(p, ui::layout::MARGIN, y + ui::layout::INTRO_GAP, ui::layout::CONTENT_W,
+                       "Wi-Fi networks and accounts are never saved.") + ui::layout::INTRO_GAP;
+  static const char* const kIcons[2] = {"folder", "library"};
+  for (int i = 0; i < 2; i++) {
+    ui::ListView::Row r;
+    backup_row(nullptr, i, &r);
+    sysui::Row sr;
+    sr.icon = kIcons[i];
+    sr.label = r.label;
+    sr.sub = r.value;
+    sr.two_line = true;
+    sr.selected = i == g_blist.selected();
+    sr.chevron = i == 1;
+    sr.rule = true;
+    y += sysui::draw_row(p, y, sr);
+  }
+  sysui::hint_bar(p, "back", "choose", "up", "down");
+}
+const ui::Screen backup_screen = {backup_enter, backup_key, nullptr, backup_draw, nullptr};
+
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kRows };
 
 char g_vals[kRows][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
@@ -442,7 +649,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore"};
   out->label = labels[i];
   char* v = g_vals[i];
   v[0] = 0;
@@ -464,6 +671,7 @@ void row(void*, int i, ui::ListView::Row* out) {
     case kDiag: snprintf(v, sizeof g_vals[0], "Hardware and storage checks"); break;
     case kCard: snprintf(v, sizeof g_vals[0], "Size, space, file system, test"); break;
     case kCrash: snprintf(v, sizeof g_vals[0], "%s", g_cn ? (g_cn == 1 ? "1 report" : "Reports from earlier crashes") : "None"); break;
+    case kBackup: snprintf(v, sizeof g_vals[0], "Settings to the card and back"); break;
     case kSafe:
       snprintf(v, sizeof g_vals[0], "%s", sys::safemode::active() ? "On. Ok restarts normally" : "Off. Hold Left+Right at power on");
       break;
@@ -504,6 +712,7 @@ void activate(int i) {
     case kDiag: push(&diagnostics_screen); return;
     case kCard: push(&card_screen); return;
     case kCrash: push(&crash_screen); return;
+    case kBackup: push(&backup_screen); return;
     case kSafe:
       if (sys::safemode::active()) {
         sys::reset::request_restart();  // safe mode lasts until the next boot: leaving it is a normal restart
@@ -540,7 +749,7 @@ void leave() { g_active = false; }
 void draw() {
   if (!g_active) return;
   using ui::chrome::Painter;
-  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor"};
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor", "folder"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Settings");
@@ -573,7 +782,7 @@ void draw() {
     sr.sub = r.value;
     sr.two_line = true;
     sr.selected = i == sel;
-    sr.chevron = i == kTime || i == kFast || i == kDiag || i == kCard || i == kCrash || i == kReset;
+    sr.chevron = i == kTime || i == kFast || i == kDiag || i == kCard || i == kCrash || i == kBackup || i == kReset;
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);
   }
@@ -587,6 +796,11 @@ void settings_reset() {
   g_tlist = ui::ListView();
   g_rlist = ui::ListView();
   g_rstage = RStage::Choose;
+  g_blist = ui::ListView();
+  g_bflist = ui::ListView();
+  g_bstage = BStage::List;
+  g_bmsg[0] = 0;
+  g_bn = g_bcount = 0;
   g_cn = g_csel = 0;
   g_cdetail = false;
   g_active = false;

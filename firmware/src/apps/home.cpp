@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "apps/browser.h"
+#include "apps/harbor.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "apps/wifi.h"
@@ -48,6 +49,7 @@ const Item kItems[] = {
     {"Dock", "download", &dock_screen, true},
     {"Browser", "globe", &apps::browser::browser_screen, true},
     {"Transfer", "transfer", &transfer_screen, true},
+    {"Harbor", "anchor", &apps::shell::harbor_screen, true},
     {"Wi-Fi", "wifi", &wifi_screen, false},
     {"Settings", "settings", &settings_screen, false},
     {"Diagnostics", "info", &diagnostics_screen, false},

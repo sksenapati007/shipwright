@@ -77,6 +77,8 @@ default I used so work could continue. Change any default and I will apply it.
     *Default:* keep the patterns listed.
 23. **Dock catalogue URL.** There is no Settings row to type the Dock URL yet (it needs a keyboard screen). Harbor
     can send it in Phase 6. *Default:* set it from Harbor or in `/data/settings.json`.
+    *Answered (6G):* Harbor now has a "Dock catalogue URL" field that writes `/data/backup/patch.json` (only
+    `dock_url`), applied at the device's next start.
 24. **Status line.** Your shell has no PS1, so the Claude Code status line is not set. Tell me what to show.
     *Recommended:* model · directory · git branch · context % used.
 26. **GPIO0 as a light-sleep wake key.** The upper side key (GPIO0, a strap pin) can wake the device from light
@@ -84,6 +86,11 @@ default I used so work could continue. Change any default and I will apply it.
     *Default:* GPIO0 is a wake source. *Where to change:* `kKeyPins` in `hal/esp32/power_esp32.cpp`.
 27. **Diagnostics Power page.** Hold Right on Diagnostics to open the Power page, hold Left to go back. Do you want
     a visible hint for this? *Default:* no hint.
+28. **Internal fast RAM (IRAM) limit.** IRAM code grew from 83 KB to 105 KB in Phase 6. The limit in
+    `scripts/size_gate.py` went from 100 KB to 120 KB. The cause of the growth is not traced yet.
+    *Default:* accept 120 KB; I trace the growth in Phase 9.
+29. **Harbor install limits.** Harbor installs only ships from the Dock catalogue (no books or art), and lists only
+    the top folder of /books. *Default:* accept for v1.
 25. **Safe mode key combination.** Hold the bottom Left and Right keys during boot to start in safe mode.
     Back held at boot still starts the other firmware. Is this combination easy to press on your unit?
     *Default:* Left + Right at boot.
@@ -101,9 +108,15 @@ default I used so work could continue. Change any default and I will apply it.
 - 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
   on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
 - 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14: Account secret names are limited to acct. plus 1-10 characters, because NVS keys have a 15-character
+  limit (Phase 6).
+- 2026-11-14: Settings backups go to /data/backup. A restore merges the file into the current settings. The
+  keep-link setting will not be restorable (fix in Phase 7). Backups never contain passwords or tokens.
 - 2026-11-14: Light sleep is not used while USB power is connected (charging) or a radio is on. This keeps the
   USB recovery path safe (safety rule S4, review finding in 5.5b).
 - 2026-11-14: CPU runs at 80 MHz by default and at 240 MHz only during layout, Lua, HTTPS and JSON work (5.5b).
+- 2026-11-14: `nimble_psram.h` now also reduces NimBLE to peripheral-only with 1 connection, and `hal/ble_id.h` was
+  added next to the frozen HAL headers (6B).
 
 ## Progress
 
@@ -118,4 +131,5 @@ default I used so work could continue. Change any default and I will apply it.
 | 5 | Wi-Fi, HTTPS, browser, Dock, transfer, NTP | 7bfb6bf |
 | 5.5a | Fonts (1-bit Medium), subsetting, alignment, battery %, relative time, invert, remap. Image 4.35 MB → 2.83 MB | 210c58a |
 | 5.5b | Power, CPU 80/240 MHz, light sleep, power log, redirects, factory reset, safe mode, crash reports, low battery, charging screen, SD card screens, leak tests, RAM gate | (this commit) |
-| 6 | BLE sync and Harbor | running |
+| 6 | BLE sync, Harbor PWA, settings backup/restore, Dock URL from Harbor | (this commit) |
+| 7 | Clock, calendar, weather, Focus, Reminders, Timer, city time zones, Tetris, Stocks | running |

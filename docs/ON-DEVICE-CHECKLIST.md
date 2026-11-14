@@ -251,3 +251,51 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] P4 'updated N min ago' text after setting the clock: Browser cached page, Dock catalogue line and the Wi-Fi 'Scanned ...' line. With the RTC unset they fall back to plain 'cached' and '6 items'.
 - [ ] P4 Library row hairlines and Lua list row hairlines and scrollbar are now solid 1-bit lines: check they are not too heavy on the e-ink panel.
 - [ ] P5 USB attach during idle sleep (S4): run it at 100% charge (charger not charging, which does not mask the case) and again on battery: leave the device idle 1 min (it light-sleeps), plug in USB, and confirm the serial port enumerates within a few seconds without a key press and that `shipwright_flash.py status` works. Then recovery step 3: from idle light sleep, Power puts the device into deep sleep (the port disappears); press Power again to boot it (the boot hold keeps it awake 5 s) and run `shipwright_flash.py status` within that time. Any other key wakes it from light sleep with the same 5 s hold. Policy (sys/sleep_gate.h): after 3 s of sleep the device stays awake 1 s for USB detection, 2 s after a host/charger/radio was seen, 5 s after any key, key wake or boot.
+
+## Phase 6
+
+- [ ] Harbor BLE sync (6B): pair from Android Chrome and from desktop Chrome/Edge (passkey shown on the device). Send a 2 MB EPUB and record the throughput; disconnect mid-transfer and confirm the transfer resumes from where it stopped.
+- [ ] Harbor BLE sync (6B): while the Harbor screen holds BLE, confirm light sleep stays off (Diagnostics > Power shows a radio reason); leaving the screen releases it.
+- [ ] Coexistence: run a Harbor transfer while the browser app is fetching over Wi-Fi.
+- [ ] Harbor PWA (6C): install Harbor to the home screen on Android Chrome and confirm the app icon, standalone display and offline launch (only the manifest is checked on the host).
+
+### 6B Harbor screen and BLE HAL (hardware steps)
+
+- [ ] 6B Build sanity: `pio run -d firmware -e x4c` links with NimBLE reduced to peripheral-only (central and observer roles undefined in `hal/esp32/nimble_psram.h`, `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`). If the link fails or the NimBLE sources complain about the role macros, the force-included header is the place to look. Note the internal-RAM and flash cost of BLE with `Diagnostics`.
+- [ ] 6B Open Home > Harbor (anchor icon). The screen shows `Shipwright-XXXX` (last two bytes of the Bluetooth MAC) and a random 6-digit passkey in big digits. The name matches what the phone's Bluetooth scan or Harbor's chooser lists.
+- [ ] 6B Pairing: from Android Chrome and from desktop Chrome or Edge, connect and type the passkey. A wrong passkey must fail without exposing the files. After pairing, the screen changes to "LINKED". Reconnecting later does not ask for the passkey again (bond kept); remove the bond on the phone and confirm the passkey is asked again. Only one phone can connect at a time.
+- [ ] 6B Unauthenticated access: with a generic BLE app (nRF Connect) connect without pairing, try to write to the RX characteristic and subscribe to TX: both must be refused (encryption and authentication required). Confirm the device drops an unauthenticated link.
+- [ ] 6B Advertising power: with a USB power meter or the `Diagnostics > Power` drop estimate, confirm the advertising draw is small (advertising interval 1 to 1.2 s). Record mA while waiting on the Harbor screen with no link.
+- [ ] 6B BLE lifetime: leave the Harbor screen with Back and confirm the device disappears from the phone's scan within a few seconds and `Diagnostics > Power` shows no radio reason; light sleep works again. Leave Harbor waiting for 10 minutes: "Harbor stopped" appears and BLE is off.
+- [ ] 6B Keep-link: on the Harbor screen press Ok (hint shows `keep: on`). Press Back: the device stays discoverable and a Harbor connection still works from Home; light sleep stays off; idle sleep (deep) drops BLE and the link. Turn it off again with Ok and confirm Back then releases BLE. Record the battery drop per hour with keep-link on.
+- [ ] 6B BLE never starts in safe mode or at 5 % battery or less (not charging): Harbor shows "Bluetooth is off" and the reason. At 6 % it works. Unplug the charger mid-session at 5 % and confirm the link drops cleanly.
+- [ ] 6B Coexistence: join Wi-Fi, open Harbor, and confirm Wi-Fi stays connected while BLE is up (and the Wi-Fi idle timer still turns it off 60 s after its last holder). Open Wi-Fi transfer in the browser while a BLE transfer runs.
+- [ ] 6B Throughput and screen: send a 2 MB EPUB; the percentage and size update about every 3 s (not on every packet) and the transfer is not slower than the same transfer with the screen showing "LINKED". Record KB/s at 247 and 512 MTU if the phone allows it.
+- [ ] 6B Disconnect mid-transfer (turn off phone Bluetooth, or walk away), reconnect and PUT the same file again: it resumes from the received offset ("from" greater than 0), the file completes and opens in Library.
+- [ ] 6B Sleep during a transfer: the idle timer does not put the device to sleep while a Harbor client is linked (shell hook), and the Power key still sleeps it and drops the link.
+
+### Settings backup and restore (6G)
+
+- [ ] 6G Settings > Backup & restore > Back up settings to card: `/data/backup/settings-<date>.json` appears on the card and contains no Wi-Fi password or account token.
+- [ ] 6G Change a setting, then Restore from card (newest backup): check the confirm dialog, the restart, that the setting is back and saved Wi-Fi networks still connect.
+- [ ] 6G Harbor (Android Chrome / desktop Chrome, connected): press Back up and confirm the browser downloads the newest `settings-*.json`.
+- [ ] 6G Harbor: Restore from file with a backup JSON, restart the device, confirm it shows "Settings restored" once and `/data/backup/restore.json` was renamed to `restore-applied-*.json`.
+- [ ] 6G Harbor: enter a Dock catalogue URL and Send, restart, confirm the Dock uses it; Send an empty value and confirm the built-in catalogue returns.
+- [ ] 6G Upload a deliberately bad restore file (for example one with a `wifi.0` key): the device rejects it at boot, shows the rejected notice, renames it to `restore-rejected-*`, and changes nothing.
+
+### Phase 6 (6D Web Bluetooth)
+
+- [ ] 6D Web Bluetooth: pair from Android Chrome and desktop Chrome/Edge; confirm the client adopts the HELLO mtu (WebBluetoothTransport reports 23 because Web Bluetooth does not expose the MTU) and that writeValueWithoutResponse of mtu-3 byte frames is not truncated.
+- [ ] 6D Send a 2 MB EPUB over Web Bluetooth and record throughput; disconnect mid-transfer and confirm resume starts from the `.part` offset.
+
+### Phase 6 (6E Harbor feature panels)
+
+- [ ] 6E From Android Chrome and desktop Chrome/Edge, press Connect in the Device panel, pick Shipwright-XXXX and enter the passkey; confirm the panel shows firmware, battery and free space.
+- [ ] 6E Confirm the device clock and timezone were set automatically on connect (check the Clock app), including across a DST boundary if one is near.
+- [ ] 6E Add a 2 MB EPUB from the Books panel; confirm the progress bar moves, the book appears on the device Library, and the throughput is acceptable.
+- [ ] 6E Disconnect mid-upload, connect again and send the same file; confirm it resumes rather than restarting.
+- [ ] 6E Read a book part-way on the device, then refresh Books in Harbor; confirm it shows the right percent and bookmark count.
+- [ ] 6E Delete a book and a ship from Harbor; confirm they disappear from the device.
+- [ ] 6E Set a real Dock catalogue URL (CORS-enabled static host), Load, and install a ship; confirm it runs on the device. Reload with the network off and confirm the saved catalogue still shows.
+- [ ] 6E Upload a .lua over 128 KB and confirm Harbor refuses it with the size message.
+- [ ] 6E On iOS Safari confirm the 'cannot use Bluetooth' panel appears with the Wi-Fi transfer and USB Drive alternatives and no feature panels.

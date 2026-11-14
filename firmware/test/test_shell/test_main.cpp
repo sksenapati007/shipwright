@@ -268,13 +268,13 @@ void test_missing_card_gives_home_nocard() {
   TEST_ASSERT_FALSE(sh::has_card());
   check_golden("home_nocard");
   step(3);
-  for (int i = 0; i < 5; i++) tap(hal::input::Next);  // the list still works without a card
+  for (int i = 0; i < 6; i++) tap(hal::input::Next);  // the list still works without a card
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
 
 static void open_settings() {
-  for (int i = 0; i < 5; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer, Wi-Fi, Settings
+  for (int i = 0; i < 6; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer, Harbor, Wi-Fi, Settings
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
@@ -317,7 +317,7 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   sys::settings::get_str("home.pins", pins, sizeof pins);
   TEST_ASSERT_EQUAL_STRING("Transfer", pins);
   // Pin a ship too: it goes below Transfer in pin order.
-  for (int i = 0; i < 7; i++) tap(hal::input::Next);  // Library, Dock, Browser, Wi-Fi, Settings, Diagnostics, first ship
+  for (int i = 0; i < 8; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer, Harbor, Wi-Fi, Settings, Diagnostics, first ship
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(2, sh::home_pin_count());
   TEST_ASSERT_EQUAL(1, sh::home_selected());
@@ -330,8 +330,8 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   // Unpin the ship (selected): back to one pin; Ok on Transfer still opens it.
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
-  TEST_ASSERT_EQUAL(7, sh::home_selected());
-  for (int i = 0; i < 7; i++) tap(hal::input::Prev);
+  TEST_ASSERT_EQUAL(8, sh::home_selected());
+  for (int i = 0; i < 8; i++) tap(hal::input::Prev);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
 }
@@ -667,7 +667,7 @@ void test_calibration_refused_after_a_display_fault() {
 void test_diagnostics_opens_and_backs_out() {
   sh::boot();
   step(3);
-  for (int i = 0; i < 6; i++) tap(hal::input::Next);
+  for (int i = 0; i < 7; i++) tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
   tap(hal::input::Back);

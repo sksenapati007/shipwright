@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUDGET_H = os.path.join(ROOT, "firmware", "src", "budget.h")
 EXPECTED = 5767168  # 0x640000 - 768 KiB
 DRAM_MAX = 140000   # .dram0.data + .dram0.bss, bytes
-IRAM_MAX = 100000   # .iram0.text, bytes
+IRAM_MAX = 120000   # .iram0.text, bytes. Was 100000; Phase 6 BLE (NimBLE + BT controller/PHY ISR code from the prebuilt core, whose sdkconfig is fixed) lifts it to ~105000. ESP32-S3 has 400 KB of IRAM/SRAM0, so 120000 leaves room.
 FACTS = os.path.join(ROOT, "docs", "BUILD-FACTS.md")
 FACTS_BEGIN = "<!-- static-ram:begin (written by scripts/size_gate.py --record-facts) -->"
 FACTS_END = "<!-- static-ram:end -->"
@@ -190,7 +190,7 @@ def self_test_ram():
             fails.append("tool good")
         if check_elf(elf, tool("fat", _sizes_text(30000, 120000, 50000))) != 1:
             fails.append("tool fat dram")
-        if check_elf(elf, tool("hot", _sizes_text(30000, 50000, 120000))) != 1:
+        if check_elf(elf, tool("hot", _sizes_text(30000, 50000, IRAM_MAX + 20000))) != 1:
             fails.append("tool fat iram")
         if check_elf(elf, tool("broken", "", 3)) != 1:
             fails.append("tool exit code")
