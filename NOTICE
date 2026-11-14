@@ -33,7 +33,7 @@ This project includes or builds on third-party work:
   rasterized 1-bit bitmaps (from Medium and Bold) are in firmware/src/gfx/fonts/JetBrains*.
 - Subsetted fonts (modified versions of the OFL fonts above, produced by scripts/subset_fonts.py with
   fontTools pyftsubset): firmware/assets/fonts/subset/{NotoSerif-Regular,NotoSerif-Italic,NotoSerif-Bold,
-  JetBrainsMono-Medium,JetBrainsMono-Bold}.ttf are what the reader embeds. Glyphs outside U+0020-007E,
+  JetBrainsMono-Medium,JetBrainsMono-Bold,NotoSerifDevanagari-Regular,NotoSerifDevanagari-Bold}.ttf are what the reader embeds. Glyphs outside U+0020-007E,
   U+00A0-024F, U+02B0-02FF, U+0300-036F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF, U+2212, U+25CC, U+FB00-FB06 and U+FFFD were removed;
   layout features (kerning, ligatures) and hinting are kept. The OFL texts are firmware/assets/fonts/subset/OFL-NotoSerif.txt (Noto Serif, Copyright 2022 The Noto Project Authors) and
   firmware/assets/fonts/subset/OFL-JetBrainsMono.txt (JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors).
@@ -46,3 +46,15 @@ This project includes or builds on third-party work:
 - IANA Time Zone Database (public domain), via the PyPI `tzdata` package pinned in requirements-dev.txt (tzdata 2026.6).
   scripts/gen_tzdb.py reads each zone's POSIX TZ footer and writes firmware/src/sys/tzdb_data.cpp (a table of cities and
   their POSIX TZ rules for Settings > Time > Time zone). No tz source text is copied beyond those short rule strings.
+- HarfBuzz 11.2.1 (MIT, old MIT licence), Copyright The HarfBuzz authors.
+  https://github.com/harfbuzz/harfbuzz/releases/download/11.2.1/harfbuzz-11.2.1.tar.xz,
+  sha256 093714c8548a285094685f0bdc999e202d666b59eeb3df2ff921ab68b8336a49. Pruned, unmodified sources in
+  firmware/lib/harfbuzz (licence: firmware/lib/harfbuzz/COPYING; what was kept: firmware/lib/harfbuzz/README.shipwright.txt).
+  Used to shape Devanagari in book text.
+- Noto Serif Devanagari v2.006 (SIL OFL 1.1), Copyright 2022 The Noto Project Authors,
+  https://github.com/notofonts/devanagari, release zip sha256
+  b823456dfaf6ef8b438eeb906da42effe01927add1e3416ecc86c99c5f1cf098; sources and licence in
+  firmware/assets/fonts/NotoSerifDevanagari/ (SOURCE.txt, OFL.txt). The reader embeds subsets
+  (scripts/subset_fonts.py: U+0900-097F, U+1CD0-1CFF, U+200C, U+200D, U+25CC; layout features kept, hinting dropped)
+  in firmware/assets/fonts/subset/NotoSerifDevanagari-{Regular,Bold}.ttf; OFL text in
+  firmware/assets/fonts/subset/OFL-NotoSerifDevanagari.txt.

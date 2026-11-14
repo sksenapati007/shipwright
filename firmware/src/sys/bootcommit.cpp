@@ -93,4 +93,34 @@ Action on_selftest_fail(const char* reason) {
   return Action::Restart;
 }
 
+const char* switch_name(Switch r) {
+  switch (r) {
+    case Switch::Ok: return "ok";
+    case Switch::NoOtherBank: return "no other bank";
+    case Switch::Refused: return "image refused";
+    case Switch::WriteFailed: return "otadata write failed";
+  }
+  return "?";
+}
+
+Switch boot_other() {
+  hal::ota::Bank other;
+  int idx = -1;
+  if (!other_bank(other, &idx)) return Switch::NoOtherBank;
+  if (sys::imagecheck::check_bank(other, {false}) != sys::imagecheck::Result::Ok) return Switch::Refused;
+  if (sys::otadata::select_bank(idx, sys::otadata::Valid) != sys::otadata::Result::Ok) return Switch::WriteFailed;
+  write_try(0);
+  return Switch::Ok;
+}
+
+Switch commit_update(int bank_index) {
+  hal::ota::Bank b[2];
+  if (hal::ota::banks(b) != 2 || bank_index < 0 || bank_index > 1) return Switch::NoOtherBank;
+  if (b[bank_index].running) return Switch::NoOtherBank;
+  if (sys::imagecheck::check_bank(b[bank_index], {true}) != sys::imagecheck::Result::Ok) return Switch::Refused;
+  if (sys::otadata::select_bank(bank_index, sys::otadata::New) != sys::otadata::Result::Ok) return Switch::WriteFailed;
+  write_try(0);
+  return Switch::Ok;
+}
+
 }  // namespace sys::bootcommit

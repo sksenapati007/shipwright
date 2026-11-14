@@ -64,10 +64,10 @@ Board marker `SHIPWRIGHT-BOARD-V1:x4c;` present in the image: **yes**.
 
 | Region | Sections | Bytes | Ceiling |
 |---|---|---|---|
-| Internal DRAM | `.dram0.data` 28796 + `.dram0.bss` 93832 | 122628 | 130000 |
+| Internal DRAM | `.dram0.data` 30524 + `.dram0.bss` 94856 | 125380 | 130000 |
 | IRAM code | `.iram0.text` | 104735 | 120000 |
 
-DRAM margin: 7372 bytes (ceiling 130000 minus 122628; the gate requires at least 4000).
+DRAM margin: 4620 bytes (ceiling 130000 minus 125380; the gate requires at least 4000).
 
 `scripts/size_gate.py` fails the build over either ceiling. Re-record with `python3 scripts/size_gate.py firmware/.pio/build/x4c/firmware.bin --record-facts`.
 <!-- static-ram:end -->
@@ -105,3 +105,34 @@ fails when the margin under it is below `DRAM_MARGIN_MIN = 4000` (DRAM at most 1
 Result: .dram0.data + .bss 122,628 bytes, a margin of 7,372 bytes under 130,000 (the requirement is 4,000). Not moved: `apps::shell::g_order`
 (2000, dock.cpp), `_transfer_buf` (4096, transfer.cpp), the Wi-Fi list (`g_aps`, `g_rows`, wifi.cpp): not N6 files.
 
+
+## IRAM trace (task T1, Phase 9; answers open question Q3/Q28)
+
+Method: the linker map of the `x4c` build (`firmware/.pio/build/x4c/firmware.map`), every input piece placed in
+`.iram0.text`, summed per archive. Total 103,448 bytes of input pieces (the 104,735-byte section also includes alignment
+padding and vector tables).
+
+| Archive | Bytes | What it is |
+|---|---|---|
+| `libbtdm_app.a` | 20127 | BLE controller (ISR and timing-critical code, placed in IRAM by the prebuilt core) |
+| `libfreertos.a` | 15633 | scheduler and queue primitives |
+| `libesp_hw_support.a` | 11315 | clocks, sleep, interrupt allocation |
+| `libspi_flash.a` | 11057 | flash driver (must run while the cache is off) |
+| `libhal.a` | 8269 | SoC HAL inline-into-IRAM functions |
+| `libheap.a` | 6351 | heap allocator (`CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH` not set) |
+| `libphy.a` | 5146 | RF PHY calibration |
+| `libesp_ringbuf.a`, `libesp_system.a`, `libesp_driver_rmt.a`, others | about 25 KB together | IDF drivers |
+| Shipwright and vendored code | 139 bytes | `usb_esp32.cpp` ISR 46, `esp32-hal-tinyusb.c` 57, FreeInk `EpdBus` 36 |
+
+Findings:
+
+- The growth from 83 KB to about 105 KB in Phase 6 is the BLE controller. `libbtdm_app.a` alone is 20 KB, and the PHY, coexist
+  and `libpp` pieces that come with the radio add a few KB more. Phase 6 is the first phase to link them.
+- NimBLE host code (`libnimble`) places nothing in IRAM in this core. The controller is the only BLE contributor.
+- Shipwright-owned code in IRAM is 46 bytes: the single `IRAM_ATTR` in `firmware/src/hal/esp32/usb_esp32.cpp`
+  (`onUsbSerialJtagReset`). It is an interrupt handler that can run with the flash cache disabled, so it must stay in IRAM.
+  No `IRAM_ATTR` was removed; there is nothing else to remove in Shipwright code.
+- Reducing the rest would need IDF Kconfig options (`CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH`,
+  `CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH`, `CONFIG_SPI_FLASH_ROM_IMPL`, and similar). The prebuilt Arduino core fixes its
+  sdkconfig (plan R3), so they cannot be changed without building the core ourselves.
+- The 120,000-byte ceiling in `scripts/size_gate.py` is unchanged. Current IRAM code is 104,735 bytes, so the margin is 15,265.

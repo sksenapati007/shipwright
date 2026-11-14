@@ -53,6 +53,7 @@ class FeedSink : public freeink::book::PageSink {
 };
 
 constexpr uint32_t FONT_FINGERPRINT = 0x4E535331;  // "NSS1": bump when the embedded reader fonts change
+constexpr uint32_t DEVA_FINGERPRINT = 0x44455641;  // "DEVA": mixed in while the Devanagari faces are loaded (pages hold atoms)
 
 Err map_status(BookStatus s) {
   switch (s) {
@@ -115,6 +116,23 @@ extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Medium_ttf_start[
 extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Medium_ttf_end[] __attribute__((weak));
 extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Bold_ttf_start[] __attribute__((weak));
 extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Bold_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerifDevanagari_Regular_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerifDevanagari_Regular_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerifDevanagari_Bold_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerifDevanagari_Bold_ttf_end[] __attribute__((weak));
+}
+bool builtin_fonts_deva(FontSet* out) {
+  const uint8_t* const volatile a = _binary_assets_fonts_subset_NotoSerifDevanagari_Regular_ttf_start;
+  const uint8_t* const volatile ae = _binary_assets_fonts_subset_NotoSerifDevanagari_Regular_ttf_end;
+  const uint8_t* const volatile c = _binary_assets_fonts_subset_NotoSerifDevanagari_Bold_ttf_start;
+  const uint8_t* const volatile ce = _binary_assets_fonts_subset_NotoSerifDevanagari_Bold_ttf_end;
+  if (!a || !c) return false;
+  *out = FontSet();
+  out->regular = a;
+  out->regular_n = (uint32_t)(ae - a);
+  out->bold = c;
+  out->bold_n = (uint32_t)(ce - c);
+  return true;
 }
 bool builtin_fonts_mono(FontSet* out) {
   const uint8_t* const volatile a = _binary_assets_fonts_subset_JetBrainsMono_Medium_ttf_start;
@@ -183,6 +201,22 @@ bool builtin_fonts(FontSet* out) {
   *out = cached;
   return true;
 }
+bool builtin_fonts_deva(FontSet* out) {
+  static FontSet cached;
+  static bool have = false;
+  if (!have) {
+    const char* dir = getenv("SHIPWRIGHT_FONT_DIR");
+    if (!dir || !*dir) dir = "assets/fonts";
+    FontSet f;
+    if (!load_ttf(dir, "subset", "NotoSerifDevanagari-Regular.ttf", &f.regular, &f.regular_n) ||
+        !load_ttf(dir, "subset", "NotoSerifDevanagari-Bold.ttf", &f.bold, &f.bold_n))
+      return false;
+    cached = f;
+    have = true;
+  }
+  *out = cached;
+  return true;
+}
 bool builtin_fonts_mono(FontSet* out) {
   static FontSet cached;
   static bool have = false;
@@ -221,11 +255,26 @@ bool Session::init_fonts() {
   const uint8_t* data[3] = {fs.regular, fs.italic, fs.bold};
   const uint32_t len[3] = {fs.regular_n, fs.italic_n, fs.bold_n};
   const uint8_t flags[3] = {freeink::book::StyleNone, freeink::book::StyleItalic, freeink::book::StyleBold};
-  chain_ = freeink::book::FontChain();
+  for (auto& d : deva_) d.reset();  // before its arena is rewound: the face keeps its handle block there
+  chain_ = deva::Chain();
+  for (int i = 0; i < 5; i++) glyph_[i].reset();
   for (int i = 0; i < 3; i++) {
-    glyph_[i].reset();
     ttf_[i] = freeink::font::TtfFont();
     if (!ttf_[i].init(data[i], len[i], glyph_[i]) || !chain_.add(&ttf_[i], flags[i])) return false;
+  }
+  // Hindi: the Devanagari faces come after the Latin ones (line metrics stay the Latin face's) and only when the
+  // fonts exist; a failure here is not fatal, the book just has no Devanagari.
+  chain_.set_enabled(false);
+  FontSet dv;
+  if (builtin_fonts_deva(&dv) && deva_[0].init(dv.regular, dv.regular_n, glyph_[3], fs.regular, fs.regular_n) &&
+      deva_[1].init(dv.bold, dv.bold_n, glyph_[4], fs.regular, fs.regular_n) &&
+      chain_.add(&deva_[0], freeink::book::StyleNone) && chain_.add(&deva_[1], freeink::book::StyleBold)) {
+    chain_.set_enabled(true);
+  } else {
+    for (auto& d : deva_) d.reset();
+    chain_ = deva::Chain();
+    for (int i = 0; i < 3; i++)
+      if (!chain_.add(&ttf_[i], flags[i])) return false;
   }
   return true;
 }
@@ -249,7 +298,8 @@ void Session::close() {
   src_.close();
   book_ = freeink::book::Book();
   for (auto& t : ttf_) t = freeink::font::TtfFont();
-  chain_ = freeink::book::FontChain();
+  for (auto& d : deva_) d.reset();
+  chain_ = deva::Chain();
   free_arenas();
   open_ = false;
   txt_ = false;
@@ -293,8 +343,8 @@ Err Session::open(const char* path, const FontSet* fonts, const Sizes* sizes) {
   book_arena_.init(blocks_[0], sz.book);
   scratch_.init(blocks_[1], sz.scratch);
   index_.init(blocks_[3], sz.index);
-  const size_t part = (sz.glyph / 3) & ~(size_t)15;
-  for (int i = 0; i < 3; i++) glyph_[i].init((uint8_t*)blocks_[2] + (size_t)i * part, part);
+  const size_t part = (sz.glyph / 5) & ~(size_t)15;
+  for (int i = 0; i < 5; i++) glyph_[i].init((uint8_t*)blocks_[2] + (size_t)i * part, part);
 
   if (!init_fonts()) {
     close();
@@ -391,7 +441,8 @@ void Session::layout_params(LayoutParams* p) {
 uint32_t Session::generation() const {
   LayoutParams p;
   const_cast<Session*>(this)->layout_params(&p);
-  return freeink::book::layoutGenerationHash(p, FONT_FINGERPRINT ^ (mono_ ? 0x4D4F4E4Fu : 0u) ^ chain_.styleCoverage());
+  return freeink::book::layoutGenerationHash(p, FONT_FINGERPRINT ^ (mono_ ? 0x4D4F4E4Fu : 0u) ^ chain_.styleCoverage() ^
+                                              (chain_.enabled() ? DEVA_FINGERPRINT : 0u));
 }
 
 void Session::set_layout(int size_idx, bool justify) {

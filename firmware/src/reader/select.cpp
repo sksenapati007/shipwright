@@ -8,6 +8,7 @@
 #include "gfx/target.h"
 #include "hal/power.h"
 #include "reader/dict.h"
+#include "text/deva.h"
 
 namespace reader {
 namespace select {
@@ -81,14 +82,13 @@ bool Selector::begin(const Page& page, FontChain& fonts, uint16_t spine) {
         in_word = false;
         return;
       }
-      size_t tl = end_byte - wstart_byte;
-      if (tl > WORD_TEXT_MAX) {
-        tl = WORD_TEXT_MAX;
-        while (tl && ((unsigned char)run.text[wstart_byte + tl] & 0xC0) == 0x80) tl--;
-      }
+      // The stored text is real Unicode: Devanagari atoms of the baked page are unfolded here (text/deva.h). Whole
+      // codepoints only, at most WORD_TEXT_MAX bytes (longer words are cut, as before).
+      char tmp[WORD_TEXT_MAX + 1];
+      const size_t tl = deva::unfold_utf8(run.text + wstart_byte, end_byte - wstart_byte, tmp, WORD_TEXT_MAX);
       if (pool_n + tl + 1 <= POOL_BYTES) {
         Word& w = words_[n_++];
-        memcpy(pool_ + pool_n, run.text + wstart_byte, tl);
+        memcpy(pool_ + pool_n, tmp, tl);
         pool_[pool_n + tl] = 0;
         w.toff = (uint16_t)pool_n;
         w.tlen = (uint8_t)tl;
@@ -117,7 +117,7 @@ bool Selector::begin(const Page& page, FontChain& fonts, uint16_t spine) {
       }
       pen += fonts.advance(cp, run.sizePx, run.styleFlags);
       prev = cp;
-      count++;
+      count += (uint32_t)deva::source_chars(cp);  // a Devanagari atom stands for several source characters
     }
     close_word(run.len, pen);
     ch += count;

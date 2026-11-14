@@ -1,468 +1,481 @@
-# On-device checklist (user-run; agents never touch hardware)
+# On-device checklist
 
-Status: Phase 1 session written. Every item below is deferred to the Phase 1 on-device session and must be run by the user,
-from the repo root with the venv active (`source .venv/bin/activate`). Port names below are examples for macOS.
+You run these checks. Agents never touch the device.
 
-## Phase 1 manual session (run this first)
+How to use this list:
 
-Paths on the author's Mac: repo `/Users/admin/Documents/snailos-rea/shipwright`, port `/dev/cu.usbmodem1101`, existing backup
-`/Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin`, venv `.venv`, bring-up image `dist/shipwright-x4c-bringup.bin`.
+- Do the sessions in order. Do not skip a session.
+- Tick each box. Write a short result next to every item that says "record".
+- Run every command from the repo root with the venv active.
+- Read `RECOVERY.md` before Session 1. Keep it open.
+
+Paths on the author's Mac:
+
+| What | Path |
+|---|---|
+| Repo | `/Users/admin/Documents/snailos-rea/shipwright` |
+| Serial port | `/dev/cu.usbmodem1101` |
+| Existing backup | `/Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin` |
+| Venv | `.venv` (Python 3.12) |
+| Bring-up image | `dist/shipwright-x4c-bringup.bin` |
+| Full image | `dist/shipwright-x4c.bin` (made by `scripts/release.sh`) |
+
+Setup for every session:
 
 ```
 cd /Users/admin/Documents/snailos-rea/shipwright
 source .venv/bin/activate
 python -m pip install -r tools/requirements.txt
+ls /dev/cu.usbmodem*
+```
+
+Keep the device awake when you look for the port. Close miniterm before you run the installer.
+
+## Session 1: read-only check, backup, download mode, bring-up install
+
+Goal: prove the installer is safe on your unit. This session installs only the small bring-up image.
+
+### 1.1 Look at CrossPoint first (no write)
+
+```
 python -m serial.tools.miniterm /dev/cu.usbmodem1101 115200
+```
+
+- [ ] Reboot CrossPoint. Find the line `[XTDET] X4C:`. Record the controller id. Quit miniterm.
+
+### 1.2 Read-only preflight
+
+```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 check
+```
+
+- [ ] The command exits 0. It writes nothing.
+- [ ] Expected values: ESP32-S3, 16 MB flash, 8 MB PSRAM, all eFuse security fields 0, partition table MD5 valid, app0 holds CrossPoint x4c, app1 holds the C3 image, live bank app0.
+- [ ] The live bank has the board tag `CROSSPOINT-BOARD-V1:x4c;`.
+- [ ] The preflight parses the real esptool output (flash-id, get-security-info, read-mac, eFuse summary). If it misparses, save the exact output.
+- [ ] Record how long `check` takes. If it is too slow, hash only the first and last chunks (see the ponytail note in `ptable.inspect_bank`).
+
+### 1.3 Verified backup
+
+```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 backup --verify-existing /Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin
+python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 backup
+```
+
+- [ ] The first command passes, or it names the one region that differs. Record which.
+- [ ] The second command makes a fresh double read (two reads, equal chunk hashes). It stores the file under `backups/`. Record the time at the default baud (460800). Try 921600 with `--baud`.
+- [ ] Copy the new backup to a second place. Keep both files.
+
+### 1.4 Manual download mode (non-destructive re-check)
+
+RECOVERY.md step 4 is already verified by the owner. This is a harmless second look.
+
+- [ ] Hold the upper side key (GPIO0) while the chip takes a hardware reset.
+- [ ] Run `python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 check`. It must work.
+- [ ] Reset the device. CrossPoint boots normally.
+- [ ] Record: works or does not work.
+
+### 1.5 Bring-up install
+
+```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwright-x4c-bringup.bin
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
+```
+
+- [ ] The installer targets app1 only. CrossPoint stays in app0.
+- [ ] Each 1 MB piece is verified. The installer writes otadata seq 6, sector 1, state NEW, then hard-resets.
+- [ ] esptool accepts `--after no-reset` between operations. The last `read-mac --after hard-reset` starts the new firmware.
+- [ ] `status` shows the new bank selected.
+
+### 1.6 Bring-up firmware behaviour
+
+- [ ] Diagnostics screen matches reality: Firmware 0.0.1, bank app1 (running), controller name and VER id, battery percent and mV, RTC time, SD state, heap and PSRAM free and largest, NVS free entries. Record all values.
+- [ ] Serial log shows 7 `selftest probe` lines (panel, refresh, rtc, gauge, keys, heap, psram). Then `selftest probe keys: ok` and `selftest result: PASS` about 5 s after boot.
+- [ ] Record whether the bootloader moves otadata from NEW to valid after the self-test (rollback support).
+- [ ] Key tester: Back, Ok, Left, Right, Prev (upper side, GPIO0), Next (GPIO7) and Power each light while pressed. Last shows the key.
+- [ ] Hold Ok 0.6 s. The tier timing runs. Record busy ms for Deep, Clean, FastSafe and Fast.
+- [ ] A Fast refresh after the 3 s controller sleep shows no full flash and no ghosting. If it does, set `PANEL_IDLE_SLEEP_MS=0`.
+- [ ] The screen is upright. If not, adjust `UI_ORIENTATION`.
+- [ ] Battery percent, mV and charging flag are plausible. The gauge (0x63) answers.
+- [ ] RTC (0x51) answers. The time holds across a sleep.
+- [ ] SD mounts. Unmount then mount works.
+- [ ] Record heap: free internal heap and PSRAM after start. Update `INTERNAL_HEAP_ASSUMED` in `budget.h`.
+- [ ] Record NVS free entries. Check that a full 20 KB shared NVS makes `set()` return false.
+- [ ] Hold Power 0.6 s to deep-sleep. Press Power to wake. The wake press does not register as a key.
+- [ ] The panel rail latch (GPIO1) holds in deep sleep. No GPIO0 wake source is armed.
+- [ ] USB-Serial/JTAG enumerates after a hard reset and after a deep-sleep wake.
+- [ ] EPD pin table matches the board. BUSY is GPIO18. No Shipwright code touches GPIO19 or GPIO20.
+- [ ] Display uses the stock SDK waveforms only. No tuning.
+- [ ] Check each S6 limit in `display/limits.h` against the SSD1677 datasheet. Record the page numbers. The stricter value wins.
+- [ ] Measure TLS internal-heap use (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC` is not set; see `BUILD-FACTS.md`).
+
+### 1.7 Rollback, revert and reinstall
+
+```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 revert
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwright-x4c-bringup.bin
 ```
 
-Order: (1) miniterm, reboot CrossPoint, note the `[XTDET] X4C:` line (controller id), then quit miniterm (close the port
-before running the installer). (2) `check`. (3) `backup --verify-existing`. (4) `install`. (5) `status`. (6) `revert`, then
-`install` again. Also do the non-destructive manual download-mode test from `RECOVERY.md` step 4.
+- [ ] Wake the device with Back held. The other firmware (CrossPoint) boots.
+- [ ] `revert` writes only otadata (seq 7, sector 0, VALID). CrossPoint boots.
+- [ ] A second `install` works. Shipwright boots and confirms.
+- [ ] Never hold the upper side key while the device restarts in normal use. If the screen is dead after such a restart, run `status`. It resets the chip.
 
-### Results to record and send back
+### 1.8 Results to send back after Session 1
 
-- [ ] Controller and VER id (from the `[XTDET] X4C:` line and Diagnostics).
-- [ ] All seven keys register in the key tester.
-- [ ] Battery percent and charging flag are plausible.
-- [ ] RTC time holds across a sleep.
-- [ ] SD mounts.
-- [ ] Heap internal/PSRAM free and largest, NVS free entries.
+- [ ] Controller and VER id.
 - [ ] Busy ms for each refresh tier.
-- [ ] A fast refresh after the 3 s controller sleep: full flash or ghosting? (if so set `PANEL_IDLE_SLEEP_MS=0`).
-- [ ] Screen is upright (else adjust `UI_ORIENTATION`).
-- [ ] Back-held boot returns to CrossPoint.
-- [ ] Non-destructive manual download-mode test from S4 step 4 (works / does not work).
-- [ ] Serial log: does the bootloader move the new entry from NEW to pending (rollback support)?
-- [ ] `check` timing, `backup` timing at the chosen baud, and the exact esptool/espefuse output if the preflight misparses anything.
+- [ ] `check` and `backup` timing and baud.
+- [ ] Download-mode re-check result.
+- [ ] NEW to valid result from the serial log.
+- [ ] Heap and PSRAM numbers.
+- [ ] Any exact esptool or espefuse output the preflight misparsed.
 
 `budget.h`, `board.h` and `RECOVERY.md` are corrected from these results.
 
-## Phase 1 detailed items
+## Session 2: full install and update paths
 
+Goal: install the full image and test every way to update and go back. Start only after Session 1 is complete.
 
-- [ ] Find the port: `ls /dev/cu.usbmodem*` (device awake).
-- [ ] Read-only preflight (S3): `python3 tools/shipwright_flash.py --port /dev/cu.usbmodem1101 check`
-- [ ] Verified backup before any write (S3): two full reads with equal chunk hashes, stored under `backups/`.
-- [ ] Confirm the board tag in the live bank is `CROSSPOINT-BOARD-V1:x4c;` or `SHIPWRIGHT-BOARD-V1:x4c;`.
-- [ ] Manual download mode (S4 recovery step 4, UNVERIFIED): hold the upper side key (GPIO0) through a hardware reset, run `check`,
-      reset. Confirm or strike this step in `docs/RECOVERY.md`.
-- [ ] First install writes only app1; CrossPoint stays in app0 (S5). Boot Shipwright, confirm the self-test passes and the
-      otadata state moves NEW to confirmed.
-- [ ] Rollback test: Back held at boot selects the other bank; `revert` restores CrossPoint.
-- [ ] Heap probe: record free internal heap and PSRAM after core start; update `INTERNAL_HEAP_ASSUMED` in `budget.h`.
-- [ ] Measure TLS internal-heap use (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC` is not set, see `docs/BUILD-FACTS.md`).
-- [ ] Verify the bootloader's app-rollback behaviour on the device (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE` is set in the core's sdkconfig).
-- [ ] Verify EPD pin table against the board: BUSY is GPIO18; no Shipwright code touches GPIO19/20.
-- [ ] Display bring-up with the SDK's stock waveforms only (S6); no tuning.
-- [ ] `setup()` clears the software USB PHY-select bits first (S4; deferred from task 0.3). Check a reset after USB Drive lands on USB-Serial/JTAG.
-- [ ] Never hold the upper side key while the device restarts in normal use (S4 step 5).
+Build the full image first. Use `scripts/release.sh`. It puts the image and its sha256 in `dist/`.
 
-- [ ] Phase 1 group 1: run `check` on the real device; confirm the preflight parses real esptool output (flash-id, get-security-info, read-mac, eFuse summary). Expect ESP32-S3, 16 MB, PSRAM 8 MB, eFuse fields 0, table MD5 valid, app0 CROSSPOINT x4c, app1 C3 image, live bank app0 seq 5.
-- [ ] `backup --verify-existing ~/x4s3-backup-1.bin` (pass or a named region), then `backup` without the flag (double read, resume; default 460800 baud, try 921600).
-- [ ] `install shipwright-x4c-bringup.bin`: target app1, 1 MB pieces verified, otadata seq 6 in sector 1 state NEW, hard reset. Then `status`, `revert` (otadata-only, seq 7 sector 0 VALID), install again.
-- [ ] Time `check` (reads both banks over serial); if too slow hash only the first and last chunks (ponytail in ptable.inspect_bank).
-- [ ] Confirm esptool 5.6 accepts `--after no-reset` between operations and the final `read-mac --after hard-reset` resets into the new firmware.
-- [ ] Confirm from the serial log whether the bootloader moves the NEW otadata entry to pending/valid after the self-test (rollback support).
-- [ ] Display: VER id and controller name in Diagnostics; fast refresh after the 3 s controller sleep shows no full flash or ghosting (if it does, set `PANEL_IDLE_SLEEP_MS=0`).
-- [ ] Display deadline: RST is driven low, device restarts cleanly, `fault_latched()` is true on the next boot (do not force a hang on hardware unless intended).
-- [ ] Check each S6 limit in `display/limits.h` against the SSD1677 datasheet and record the page reference; the stricter value wins.
-- [ ] Run Calibrate/Diagnostics to learn expected busy ms per controller and tier into NVS `sw_disp`; confirm the [expected/3, expected*3] busy window does not false-trigger.
-- [ ] Input: all seven keys register via `InputManager::getState` (Prev=GPIO0 upper side key, Next=GPIO7); Power bit appears on power key press.
-- [ ] Battery: percentage, mV and charging flag are plausible; `Batt.ok=false` shows `?` when the gauge does not answer.
-- [ ] RTC: BM8563 seeds the system clock at boot, `set()` round-trips across sleep, `rtc_ok()` false when the oscillator-stopped flag is set.
-- [ ] SD: `hal::fs` mount/open/list/mkdirs/free_bytes work; `unmount()` allows a later `mount()`.
-- [ ] NVS: kv set/get/del/keys round-trip, `free_entries` plausible, `set()` returns false when the 20 KB shared NVS is full.
-- [ ] OTA: `hal::ota::banks()` lists app0/app1 with correct running flag; `otadata_read` matches the installer; record `mark_valid()` result.
-- [ ] Deep sleep: power key wakes the device, the panel rail latch (GPIO1) holds, no GPIO0 wake source is armed.
-- [ ] Back held at boot selects the other bank and returns to CrossPoint.
+### 2.1 Full install over USB
 
-## Later phases
+```
+python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwright-x4c.bin
+```
 
-Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi, BLE sync, deep sleep, clock drift).
+- [ ] Shipwright boots to Home and passes the self-test. The boot is confirmed. `sw.boot_try` is 0.
+- [ ] Home lists Snake, Blackjack, Blockfall and Coin after first boot (built-ins are written to `/ships` when absent).
+- [ ] Home with no SD card shows "No SD card". Settings still opens.
+- [ ] Hold Back at boot. CrossPoint boots.
 
-## Phase 1 (group 2: bring-up firmware, 1F)
+### 2.2 Revert and reinstall
 
-- [ ] Flash only `dist/shipwright-x4c-bringup.bin` with `tools/shipwright_flash.py` (never `firmware.factory.bin`). Expect target app1, otadata seq 6 state NEW.
-- [ ] Diagnostics screen matches reality: Firmware 0.0.1, bank app1 (running), panel controller name and VER id, battery percent and mV, RTC time, SD state, heap and PSRAM free/largest, NVS free entries.
-- [ ] Serial log shows 7 `selftest probe` lines (panel, refresh, rtc, gauge, keys, heap, psram), then `selftest probe keys: ok` and `selftest result: PASS` about 5 s after boot.
-- [ ] Bootloader moves otadata NEW to valid after mark_valid; rollback behaves if the self-test fails (simulate with Back held at boot, which selects CrossPoint in app0).
-- [ ] Key tester: Back, Ok, Left, Right, Prev, Next, Power each light while pressed; Last shows the key; hold Ok 0.6 s runs the tier timing and lists Deep/Clean/FastSafe/Fast busy ms (record them for the display policy).
-- [ ] Gauge (0x63) and RTC (0x51) probes pass on the real board (`battery().ok`, `rtc_ok()`); a failing gauge makes the self-test fail and switch banks.
-- [ ] USB-Serial/JTAG still enumerates after hard reset and after deep-sleep wake (`usb_boot_restore_serial_jtag` runs first in `setup()`).
-- [ ] Hold Power 0.6 s to deep-sleep; press Power to wake; the wake press must not register as a key event.
+- [ ] Run `revert`. CrossPoint boots.
+- [ ] Run `install dist/shipwright-x4c.bin` again. Shipwright boots.
 
-## Phase 2
+### 2.3 USB reinstall while Shipwright is live
 
-- [ ] gfx: QR codes scan from the physical panel (module size, quiet zone) and ship art (.sbm) renders upright.
-- [ ] UI kit: 14 px small text, hairline row separators, the dither-dimmed background behind a dialog, and gray hearts and diamonds on cards are legible on the real panel.
-- [ ] UI kit: tile grids up to 32x32 (14 px tiles) are readable; digit cells need a tile of at least 16 px.
-- [ ] UI kit: keyboard key size and dither background are fine, and the 600 ms hold for alternate characters and clear-all on Delete feels right.
+- [ ] With Shipwright running, run `install dist/shipwright-x4c.bin` again over USB.
+- [ ] The installer writes the spare bank only. CrossPoint survives. Run `revert` to confirm.
 
-## Phase 2 (group 2: shell, 2E)
+### 2.4 SD update
 
-- [ ] Short Power press: sleep screen, panel sleep, SD unmount, deep sleep. Power wakes the device to Home without a phantom key press.
-- [ ] Idle timeout sleeps after 2/5/10/30 min and never within 30 s of boot. With a USB host and 'Stay awake on USB' on it stays awake, and with it off it sleeps.
-- [ ] Resume: sleep from Settings or Diagnostics and confirm the device returns to that screen on wake.
-- [ ] Boot at under 3% battery shows 'Battery flat' and sleeps again after the self-test confirms (check the real gauge).
-- [ ] Settings > Fast ink > Calibrate: record the four tier timings. Answer No and confirm disp.fast stays 0. Answer Yes and confirm fast refresh after the next wake and a sharp sample.
-- [ ] Time zone manual offset shows correctly in the status line clock.
-- [ ] Home with the card removed shows the 'No SD card' notice and Settings still opens.
+- [ ] Copy `dist/shipwright-x4c.bin` to the card as `/update/shipwright.bin` and `dist/shipwright-x4c.bin.sha256` as `/update/shipwright.bin.sha256` (only the first 64 hex characters are read, so the name inside does not matter).
+- [ ] Open the Update app. It checks sha256 and the image before any write.
+- [ ] A fallback-replacement confirm appears when the other bank lacks a Shipwright marker. Accept it for this test.
+- [ ] The update finishes. The new bank boots with state NEW and then confirms.
+- [ ] "Boot other firmware" works when the other bank is valid. It refuses when the other bank is invalid.
+- [ ] Corrupt a copy of the file. The Update app refuses it and writes nothing.
+- [ ] Pull power in the middle of a write. The running bank stays selected. Shipwright (or CrossPoint) still boots.
 
-## Phase 2 (group 2: USB, 2F)
+### 2.5 Update from Dock
 
-- [ ] usb_host_present() is true with a PC attached and false on a bare power bank.
-- [ ] Transfer > USB drive > confirm: card mounts on the PC.
-- [ ] Eject on the PC: reader restarts and the serial port reappears.
-- [ ] Back, pulled cable (180 s suspend) and I/O error each restart and return the port to Serial/JTAG.
-- [ ] Failed start (for example no card) shows the error and the card is usable afterwards.
-- [ ] Home > Transfer opens the Transfer menu (needs a card), USB drive shows the confirm screen, and the panel updates Waiting/Connected.
-- [ ] Task watchdog: a deliberate hang in the app task (temporary test build with `for(;;){}` in loop()) restarts the device after about 30 s and the serial port comes back as USB-Serial/JTAG. Calibrate and Diagnostics tier timing must not trip it.
+- [ ] Join Wi-Fi. Open Update and choose the Dock `firmware` entry.
+- [ ] The download is verified. No `.part` file stays on the card.
 
-## Phase 3
+### 2.6 Safe mode
 
-- [ ] Open a real EPUB and confirm reader::builtin_fonts() finds the three embedded NotoSerif faces (no 'Reader fonts missing').
-- [ ] Time first-open pagination of a large chapter (the 5 MB image-heavy book) and cached reopen. 3A builds a chapter cache blockingly on first access; confirm this is acceptable.
-- [ ] Confirm /cache/books/<id8>/ is created on the card, and that a layout change (text size or justify) prunes old s0000-*.fibp generation files rather than filling the card.
-- [ ] Judge footer legibility and the 40 px footer band on the real panel.
-- [ ] Check image dithering on a real image-heavy EPUB.
-- [ ] Choose the final 4 text sizes (placeholders are 16, 19, 22 and 26 px).
-- [ ] Library: time the scan on a real card with hundreds of books and judge the list row legibility.
-- [ ] Open 3 real EPUBs (one image-heavy, one over 5 MB) and a TXT: first open shows the cover while the first chapter paginates, then page 1; a second open resumes on the saved page without the cover.
-- [ ] Time first-open pagination and page turns (cache reuse on reopen) on each book; note the big one.
-- [ ] Judge ghosting at the default clean_every (8) and after changing it in Settings, then opening a book (applies without a reboot); pick the final default.
-- [ ] Page turns: Next/Right forward, Prev/Left back, across a chapter boundary; Back returns to Library; Ok opens the menu.
-- [ ] Menu: chapter list jump (including an entry with an anchor fragment), add 2 bookmarks, bookmark list jump, long-press Ok deletes a bookmark; check the 600 ms hold feels right.
-- [ ] Change text size through all 4 sizes and toggle justify: the same sentence stays on the page; judge the final sizes (sizes 16/19/22/26 px, one list shared by the pager and the session) and the 40 px footer band.
-- [ ] Check /data/books/<id8>/state.json on the card after reading (progress, bookmarks, no .tmp left); pull power mid-read and confirm the book reopens at the last turned page.
-- [ ] Open a broken or DRM EPUB: the Cannot open book screen appears and Back returns to Library without a crash.
+- [ ] Power on while you hold Left and Right (the two inner bottom keys). The status line shows "Safe mode: ships and radios off". Display settings are stock (no invert, Fast off). Wi-Fi and BLE are off.
+- [ ] Releasing the keys right after the boot logo is enough.
+- [ ] Settings > Safe mode > Ok restarts into normal mode.
+- [ ] Back held at boot still boots the other firmware, also with Left and Right held.
 
-## Phase 4
+## Session 3: core OS, display, power, USB drive
 
-- [ ] Run bench.lua (task 4E) on the device and report iterations per pulse to tune LUA_INSTRUCTIONS_PER_CALLBACK; check Lua allocator speed with per-object psram_alloc on real PSRAM.
-- [ ] Run a ship that calls ship.refresh('clean') (task 4B): the next paint uses the Clean waveform (ghosting cleared) and later paints return to Fast.
-- [ ] Sleep (Power) while reading a book, then wake: the reader should return to the same book and page, and Back should go to Home.
-- [ ] Scan a very large /books tree (about 1000+ books): confirm the Scanning... frame appears and the task watchdog does not reset the device.
-- [ ] Settings, Transfer and USB Drive screens: eyeball the new display-list layout on the panel.
-- [ ] Home lists Blackjack and Snake after first boot (built-ins are written to /ships when absent; copy nothing by hand).
-- [ ] Play Snake: OK starts, arrows steer (side keys up/down, front keys left/right), eat an apple, die on a wall, OK restarts; OK pauses, Back leaves, re-enter and confirm it returns paused with the same snake, apple and score; sleep mid-game and confirm the same.
-- [ ] Play Blackjack: bet with up/down, OK deals, Hit/Stand, result screen, next hand; leave mid-hand with Back, re-enter and confirm the same cards and chips; the dealer hole card stays face down until the hand ends.
-- [ ] Copy drydock/skill/examples/bench.lua to /ships, open Bench, press OK, run 20 pulses at each size (up doubles the loop: 50,000 / 100,000 / 200,000 / 400,000 iterations); record 'Seconds' after 20 pulses, the 'Iterations per second' line, and serial 'iterations/pulse N' lines if attached. Report them to tune budget::LUA_INSTRUCTIONS_PER_CALLBACK (target worst callback under about 250 ms, about 2 VM instructions per loop iteration). Confirm no ship error screen at 400,000.
-- [ ] Put a ship containing error("x") in /ships: the Ship stopped screen shows message and line, and Back leaves.
+### 3.1 Display and UI
 
-## Phase 4.5
+- [ ] UI text (1-bit Medium) and reader text at 19 and 22 px look solid, not thin.
+- [ ] Chrome: the four hint labels sit under the front keys (Back, Ok, Left, Right). If not, reorder `KEY_SLOTS` and adjust `slot_center_x` in `firmware/src/ui/chrome.cpp`.
+- [ ] Status bar: JetBrains 16 and 20 px text is crisp. Wi-Fi bars, battery fill and bolt render at 480 px.
+- [ ] 14 px small text, hairline separators, the dimmed background behind a dialog and gray card suits are legible.
+- [ ] Tile grids up to 32x32 (14 px) are readable. Digit cells need 16 px or more.
+- [ ] QR codes scan from the panel. Ship art (.sbm) renders upright.
+- [ ] Keyboard: key size, dither background, 600 ms hold for alternates, hold Delete to clear all. The masked password can be shown and hidden.
+- [ ] Home: pin marker, chevrons, inverted selection row, 12-row view and item icons read well. Right pins, Left goes up.
+- [ ] Row hairlines in Library and Lua lists are not too heavy.
+- [ ] Settings > Invert colours: the whole UI and the sleep screen invert. The first refresh is a full Clean. Fast page turns show no ghosting.
+- [ ] Settings > Button layout (default, swap_sides, left_handed): in the reader and a menu, hint labels sit above the keys that trigger them.
+- [ ] Settings > Fast ink > Calibrate: record the four tier timings. No keeps `disp.fast` at 0. Yes gives Fast refresh after the next wake and a sharp sample.
+- [ ] Learned busy ms per controller and tier are stored in NVS `sw_disp`. The busy window [expected/3, expected*3] does not false-trigger.
+- [ ] Display deadline: a stuck refresh drives RST low, the device restarts, and `fault_latched()` is true next boot. Do not force a hang unless you want to.
+- [ ] Diagnostics: nothing overlaps the hint bar. Chrome looks right.
+- [ ] Settings > Reading: Font and Line spacing persist across a reboot. A fresh install defaults to Serif and Normal. An existing `settings.json` with mono and roomy keeps them.
+- [ ] JetBrains Mono renders at reader sizes, including bold.
+- [ ] Settings > Time zone: picker scrolls. Keyboard search works.
 
-- [ ] Chrome: the four bottom hint labels sit under the matching physical front keys (Back, Ok, Left, Right left to right); if not, reorder KEY_SLOTS and adjust slot_center_x in firmware/src/ui/chrome.cpp.
-- [ ] Status bar legibility: JetBrains 16/20 px text is crisp; Wi-Fi bars, battery fill and charging bolt render correctly at 480 px.
-- [ ] Check the lock/sleep screen ship art on the real e-ink panel at arm's length, once L6c composes the sleep screen (sails, rigging lines and dithered sea should stay legible).
-- [ ] Home list item icons (pixelarticons 24 px badges) look right on the panel, selected and unselected.
-- [ ] Ship chrome (Snake, Blackjack): top bar shows the @ship name, battery and clock; the hint bar labels sit under the matching keys (menu on Back, pause/deal/confirm on OK, hit/stand or less/more on Left/Right); the ui.status line above the hint bar is legible.
-- [ ] Snake restyle: dot grid, hollow-centre head and round apple read clearly at arm's length; body squares have a visible 1 px gap; 400 ms ticks still feel right.
-- [ ] Sleep screen (Power press, idle timeout, battery flat): ship art, quote with its dash rule, "just ship it!" and the time/battery line are all legible on the real panel after a Clean refresh; the idle variant says "Idle. Press Power to wake"; the flat variant shows only the art and the charge message.
-- [ ] Home launcher: pin marker, chevrons, inverted selection row and the 12-row view are readable on the panel; Right = pin / Left = up feel right with the physical key positions (slot order Back, Ok, Left, Right).
-- [ ] Settings: Reading > Font and Line spacing persist across a reboot (reader.font, reader.spacing; defaults mono / roomy).
-- [ ] USB Drive and Transfer screens: legible in the new chrome layout; Diagnostics page: nothing overlaps the hint bar.
-- [ ] Reader, mono and roomy: open a book and check it reads comfortably at arm's length at all four text sizes; the hint bar labels (shelf, page / total, prev, next) sit above the matching physical keys.
-- [ ] Library: 2-line rows, book icon and selection frame are legible; titles with accented characters render.
-- [ ] JetBrains Mono renders properly at the reader sizes, including the bold weight.
+### 3.2 Sleep and wake
 
-## Phase 5
+- [ ] Short Power press: sleep screen, panel sleep, SD unmount, deep sleep. Power wakes to Home with no phantom key.
+- [ ] Idle timeout sleeps at 2, 5, 10 and 30 min and never within 30 s of boot.
+- [ ] With a USB host and "Stay awake on USB" on, the device stays awake. With it off, it sleeps.
+- [ ] Resume: sleep from Settings or Diagnostics. The device returns to that screen on wake.
+- [ ] Sleep screen (Power, idle, flat battery): art, quote, "just ship it!", time and battery are legible after a Clean refresh. The idle variant says "Idle. Press Power to wake". The flat variant shows art and the charge message only.
+- [ ] Boot below 3% battery shows "Battery flat" and sleeps again after the self-test confirms.
+- [ ] Charging screen: press Power while charging. It shows a bolt, the percent and "Charging". At 100% it says "Charged". Without USB it is unchanged.
+- [ ] Battery low: at 15% or below, not charging, the "Battery low" dialog shows once. At 5% or below the status line reads "Battery very low: radios off" and Wi-Fi and BLE are off. USB lifts it.
 
-- [ ] With Wi-Fi joined, the status-bar bars follow real signal: walk away from the AP and confirm they drop.
-- [ ] HTTPS GET to a public site validates the certificate. A host with a bad or expired certificate must fail, and the device clock must be correct first.
-- [ ] Record internal and PSRAM free heap during a TLS fetch. Confirm the 60 KB internal floor refuses a start when low.
-- [ ] Confirm Wi-Fi turns off about 60 s after leaving the last screen that held it.
+### 3.3 Power and light sleep
 
-## Phase 5C: Wi-Fi transfer
+- [ ] Measure awake-idle current with a USB power meter (or Diagnostics > Power "Drop" over 1 h; hold Right on Diagnostics). Battery, no USB host, radios off, a book open. Record mA or %/h.
+- [ ] Every key registers at once in light sleep with no missed or doubled presses. Test the upper side key (GPIO0) and Power in particular.
+- [ ] Plug USB while idle. The port enumerates. `status` works. No disconnects.
+- [ ] Diagnostics > Power shows "Idle sleep: off: USB host" when plugged and "allowed" when unplugged. USB Drive and Wi-Fi transfer never light-sleep.
+- [ ] USB attach during idle sleep (S4): at 100% charge with the charger not charging, and again on battery. Leave idle 1 min. Plug USB. The port enumerates in a few seconds with no key press. `status` works.
+- [ ] Recovery step 3: from idle light sleep, Power gives deep sleep and the port disappears. Press Power again. The 5 s boot hold keeps the device awake. Run `status` in that time. Any other key wakes from light sleep with the same hold.
+- [ ] No task-watchdog resets over a 1 h idle soak.
+- [ ] Back-held rollback and manual download mode still work after the light-sleep build.
+- [ ] CPU clock: Diagnostics > Power shows 80 MHz idle. Large EPUB layout, Lua callbacks and HTTPS finish correctly (boost to 240 MHz). Wi-Fi and BLE stay stable at 80 MHz.
+- [ ] `/data/power.jsonl` gets one line per hour and one after deep-sleep wake. It stays under 64 KB. The Drop estimate settles in 20 to 30 min on battery and is blank while charging.
+- [ ] After a minute without a key, a ship with `ship.every(500)` updates about every 5 s. Any key restores the normal rate.
 
-- [ ] Join home Wi-Fi, then Transfer > Wi-Fi transfer: PIN in big digits, "shipwright.local", status line "DRIVE  waiting". Without a joined link the screen says "Not connected to Wi-Fi".
-- [ ] From a phone (including iOS Safari) open http://shipwright.local (if mDNS fails, use the IP shown under the URL). Enter the PIN; Books and Ships list.
-- [ ] Upload a book and a ship from the phone: the panel line becomes "N files sent"; the file appears only after the upload completes (no `.part` left); a ship shows up in Home after leaving the screen.
-- [ ] Download a book, delete a file (two taps). Five wrong PINs: page reports "Locked", the panel shows "LOCKED"; reopening the screen gives a new PIN.
-- [ ] Upload a large file (50 MB+): no watchdog reset, transfer completes. Back stops the server; radio turns off about 60 s later.
-- [ ] Note: the shell idle timeout is not yet suppressed while transferring (see request on shell.cpp), check it does not sleep mid-upload.
+### 3.4 USB drive
 
-## Phase 5 group 2 (5B Wi-Fi, 5D Browser, 5F Dock, 5G Time)
+- [ ] `usb_host_present()` is true with a PC and false on a bare power bank.
+- [ ] Home > Transfer opens the menu (needs a card). USB drive shows a confirm screen. The panel updates Waiting and Connected.
+- [ ] The card mounts on the PC.
+- [ ] Eject on the PC: the reader restarts and the serial port comes back.
+- [ ] Back, pulled cable (180 s suspend) and I/O error each restart the device and return the port to USB-Serial/JTAG.
+- [ ] A failed start (no card) shows the error. The card is usable afterwards.
+- [ ] After USB Drive, a reset lands on USB-Serial/JTAG (`setup()` clears the PHY-select bits first).
+- [ ] Task watchdog: a temporary test build with `for(;;){}` in the app loop restarts the device in about 30 s. The port returns as USB-Serial/JTAG. Calibrate and Diagnostics tier timing do not trip it.
 
-- [ ] Wi-Fi app: open it from Home, confirm the scan lists your home network with plausible signal bars, join it by typing the password with the front keys, and confirm the status bar shows the Wi-Fi bars.
-- [ ] Reboot, open the Wi-Fi app, and confirm the network shows "saved". Confirm Ok joins without asking for the password again.
-- [ ] Hold Ok on the saved network, confirm the forget prompt, and confirm it no longer shows "saved".
-- [ ] Keyboard screen on the e-paper: the "Password: <ssid>" prompt is readable and the rejection message under the text field is visible.
-- [ ] Save 6 networks and join a 7th. Confirm the oldest is dropped and nothing crashes.
-- [ ] Browser: with Wi-Fi joined, open Home > Browser, pick a bookmark (for example text.npr.org) and confirm the page loads over HTTPS. Repeat for 3 text sites, including a search through the address row (default DuckDuckGo lite).
-- [ ] Browser: turn Wi-Fi off, reopen each visited page from Recent pages and its bookmark: it opens with "cached" on the status line; a never-visited page shows "Not connected to Wi-Fi".
-- [ ] Browser: status bar shows the page title (long titles end in ...), hint bar labels sit above the matching keys, Ok opens the numbered link list, following a link and pressing Back returns to the same spot. Check the "cached" status line is legible and that it clipping the last text line's bottom edge is acceptable.
-- [ ] Browser: check pages with the Reader font and line-spacing settings (Mono / Roomy and Serif / Normal) and all four text sizes. Glyphs missing from the reader fonts show as blanks; confirm that is acceptable.
-- [ ] Browser: fetch a large page (a long Wikipedia article): Loading and Working frames appear, no watchdog reset, the 1 MiB input cap just truncates. Record internal and PSRAM free during the HTTPS fetch.
-- [ ] Browser: type an address with the on-screen keyboard ("." and "/" are on the ?123 layer) and a search phrase; both load. Hold Ok on a bookmark deletes it; "Bookmark this page" in the Links list adds it and it survives a reboot.
-- [ ] Dock: join Wi-Fi, set a real catalogue URL and confirm the catalogue loads over HTTPS (note: no Settings row for dock_url yet, set it in /data/settings.json).
-- [ ] Dock: install a ship and a book; the ship appears on Home and runs, the book appears in Library.
-- [ ] Dock: install over an existing ship; the row shows update before and installed after.
-- [ ] Dock: pull the card or Wi-Fi mid-download and confirm no .part file is left.
-- [ ] Dock: record internal and PSRAM free heap during a catalogue fetch and an install.
-- [ ] Dock: check the middle dot and the busy frame render correctly on the real panel.
-- [ ] Settings > Time > Set from internet: with Wi-Fi joined, the clock and RTC change to network time and the "Now" line updates.
-- [ ] Settings > Time > Clock format: the top-bar clock and the sleep screen time line switch between 12-hour and 24-hour.
-- [ ] After two NTP syncs at least 6 h apart, clock.drift_ppm in /data/settings.json is a plausible small number.
-- [ ] Slow server: fetch from a deliberately slow HTTPS host (stalls for 20+ s on connect, headers or body) in Browser, Dock and ship.fetch. The device must not reset on the task watchdog; it should show a network error after the timeout. (Device redirect limit is 3 hops so connect plus headers stay under 30 s.)
-- [ ] After a reboot, or 60+ s after the last page, follow a link in the Browser, refresh Dock, open Wi-Fi transfer and use Settings > Time > Set from internet with no manual join: each re-joins the remembered network by itself (a short pause) and only says "Not connected to Wi-Fi" when no remembered network is in range.
+### 3.5 Reliability
 
-## Phase 5.5a
+- [ ] Settings > Reset > "Reset settings": defaults return. Saved Wi-Fi and accounts stay. `/books`, `/ships` and `/data/books` are untouched.
+- [ ] Settings > Reset > "Erase everything": no Wi-Fi network is remembered. Books and ships stay. Cancel and Back change nothing.
+- [ ] Crash report: with an earlier core dump present, exactly one `/data/crash/<yyyymmdd-hhmmss>.txt` appears at the next boot. None on later boots. Settings > Crash reports lists it. Shipwright does not erase or write the dump partition.
+- [ ] Settings > Check card with a FAT32 card: size, free space, "FAT32" and "Passed" are right. An exFAT card says "exFAT". No card says "No SD card" and what to do. A nearly full card says "SD card full".
+- [ ] Memory: note internal free heap and largest block (Diagnostics) and PSRAM free at Home. Enter and leave Library, Dock, Wi-Fi, Settings, the reader, the browser and a ship about 20 times each. Both numbers return to within a few KiB.
+- [ ] After a long session with Wi-Fi and BLE, internal heap stays above the `budget.h` floors. The ELF has 119,884 B static DRAM (ceiling 140,000) and 83,499 B IRAM text (ceiling 100,000).
+- [ ] Relative-time text ("updated N min ago") shows after the clock is set. Without an RTC time it falls back to plain "cached" and "6 items".
+- [ ] Settings backup: "Back up settings to card" writes `/data/backup/settings-<date>.json` with no Wi-Fi password or token. Change a setting, restore the newest backup, confirm the dialog and restart, and check that the setting is back and Wi-Fi still connects.
+- [ ] A restore file with a bad key (for example `wifi.0`) is rejected at boot with a notice. It is renamed `restore-rejected-*` and nothing changes.
 
-- [ ] Check on the e-ink panel that UI text (Medium 1-bit, threshold 128) and reader text at 19/22 px with the Dithered frame format look solid and not too light or thin.
-- [ ] Confirm the reader opens with the subset TTFs embedded (Serif and Mono), including accents, curly quotes, dashes and f-ligatures.
-- [ ] Reader: open a book, press Ok for the menu, then Chapters and Bookmarks. Check the book title in the status bar, row spacing and the key-hint labels (book/select/up/down). Hold Ok on a bookmark to delete it.
-- [ ] Browser: open a page from cache (offline) and confirm the last text line sits fully above the 'cached' status line.
-- [ ] Check that ship screens (Snake, Blackjack, a Lua error screen) and the Wi-Fi password keyboard are readable in JetBrains Mono at 16/20 px.
-- [ ] Toggle Settings > Invert colours and check that the whole UI, including the sleep screen, is inverted and the first refresh after the toggle is a full Clean. Check that Fast page turns still work while inverted (no ghosting from a stale prev frame).
-- [ ] With each Settings > Button layout (default, swap_sides, left_handed), press every side and bottom button in the reader and a menu. Check that the hint-bar labels sit above the buttons that actually trigger them.
-- [ ] Settings > Time shows a "Last synced <age>" line after a sync; system screens redraw the battery percent when it changes (not more than every 30 s).
+## Session 4: reader, library, files
 
-## Phase 5.5b P3 (reliability)
+- [ ] Open 3 real EPUBs (one image-heavy, one over 5 MB) and a TXT. First open shows the cover while chapter 1 paginates, then page 1. A second open resumes on the saved page.
+- [ ] The three embedded reader fonts load ("Reader fonts missing" never shows). Accents, curly quotes, dashes and f-ligatures render.
+- [ ] Time first-open pagination and cached reopen for each book. Note the big one.
+- [ ] `/cache/books/<id8>/` is created. A layout change prunes old `s0000-*.fibp` files.
+- [ ] Judge footer legibility and the 40 px footer band. Choose the final 4 text sizes (placeholders 16, 19, 22 and 26 px).
+- [ ] Image dithering looks right on an image-heavy EPUB.
+- [ ] Ghosting is acceptable at the default `clean_every` (8) and after you change it. Pick the final default.
+- [ ] Page turns: Next and Right go forward, Prev and Left go back, across chapters. Back returns to Library. Ok opens the menu.
+- [ ] Menu: chapter jump (including an anchor entry), 2 bookmarks, bookmark jump. Hold Ok on a bookmark deletes it. The 600 ms hold feels right.
+- [ ] Change all 4 sizes and toggle justify. The same sentence stays on the page.
+- [ ] `/data/books/<id8>/state.json` has progress and bookmarks and no `.tmp`. Pull power mid-read. The book reopens at the last turned page.
+- [ ] A broken or DRM EPUB shows "Cannot open book". Back returns to Library with no crash.
+- [ ] Sleep while reading, then wake. The reader returns to the same page. Back goes to Home.
+- [ ] Library: scan a card with hundreds of books and time it. A card with 1000+ books shows "Scanning..." and the watchdog does not trip. Rows (2 lines, icon, frame) are legible. Accented titles render.
+- [ ] Library filter: hold Ok. The hold time feels right. Type "cafe" and "angstrom". They find accented titles. Back clears the filter first. A 2000-book card filters with no stall.
+- [ ] In-book search on a large EPUB (hundreds of chapters, over 1 MB): "Searching chapter N of M" shows, the watchdog never trips, the CPU boosts and drops back. Back stops the search and shows "Search stopped" without leaving the results. Results fit the 2-line row. Ok jumps to the match. Back returns to the keyboard with the query filled.
+- [ ] Dictionary: Look up a word. The cursor box sits over the drawn word. Ok shows the definition from a real StarDict dictionary in `/dict`. Left and Right page. Ok cycles dictionaries. The choice survives a reboot (`dict.name`). A large index (tens of MB) opens with no watchdog trip.
+- [ ] Select mode shows "back, select, prev, next" and then "cancel, done" once a range extends.
+- [ ] Highlights and notes: hold Ok on a word, move, short Ok, choose Highlight or Add note. Underlines show after reopen. Menu > Highlights & notes lists, jumps, edits and deletes. Export writes `/data/books/<id8>/notes.md`. Underlines do not show in Files or another book. No underlines in landscape.
+- [ ] Stats: read a few minutes, then open Home > Stats. Time, pages and title are plausible. Day boundaries are right in a non-UTC zone.
+- [ ] Now Reading: with a recent book, cover, progress and times show. Left opens Settings > Reading. Back opens the reader menu. Reading Stats panels are legible and aligned.
+- [ ] Landscape: menu > Landscape on. Text is upright, nothing clips at 800x480, the bars span the full width. Check "landscape-flip" (`reader.orientation` via Harbor). Right is next page, Left is previous. Decide if the key mapping in `apps/reader.cpp` needs a swap. Switching mid-chapter keeps the sentence. Hint labels sit in key order along the bottom. Other screens stay portrait. "Look up a word" shows "portrait" in landscape and does nothing.
+- [ ] Files: open on a real card. Folders and files list with counts. Free space matches the card.
+- [ ] Files: delete a folder with files and subfolders. If empty-directory removal fails, the error is "Card error".
+- [ ] Files: hold Ok (0.6 s) on a folder for its menu. Delete, rename, move, create folder work. A big delete shows "Working" and does not reset.
+- [ ] Files: `/data` shows a lock badge. Deleting a `/data` file asks twice. `/data` itself offers no Delete, Rename or Move. Use a throwaway file. Deleting `/cache` or `/books` shows the "Main folder" confirm. Moving a file out of `/data` into `/ships` shows "Move system item".
+- [ ] Files: a folder over 300 entries shows 300 and "N of M+". A name over 111 bytes is cut and offers no actions. Rename to a name with spaces and a dot. A PC reads it back.
+- [ ] Open the Wi-Fi password, Browser URL, Reminders, Focus and Settings keyboards in turn. The shared keyboard starts clean each time.
 
-- [ ] Factory reset keeps books: Settings > Reset > "Reset settings" (confirm). The device restarts; Settings are back to defaults, saved Wi-Fi networks and accounts are still there, and /books, /ships and /data/books are untouched.
-- [ ] Settings > Reset > "Erase everything" (confirm): after the restart no Wi-Fi network is remembered (Wi-Fi > saved list is empty) and the books and ships on the card are all still there. Cancel and Back on the confirm dialog change nothing.
-- [ ] Safe mode: power the device on while holding the two bottom keys Left and Right. Confirm "Safe mode: ships and radios off" on the status line, stock display settings (no invert, Fast off), Wi-Fi/BLE off, and that Settings > Safe mode > Ok restarts into normal mode. Confirm the combination does not interfere with Back held at boot (still boots the other firmware, also with Left+Right pressed as well).
-- [ ] Check the safe-mode key combo is reachable on the real keys (the Left/Right bits are the two inner-left and inner-right bottom buttons) and that releasing them right after the boot logo is enough.
-- [ ] Crash report path (no deliberate crash needed): with a core dump already in the coredump partition (any earlier panic), confirm exactly one /data/crash/<yyyymmdd-hhmmss>.txt appears after the next boot with the card in, none on later boots, and Settings > Crash reports lists it. Confirm the dump partition was not erased or written by Shipwright (read-only API only).
-- [ ] Battery: with the gauge at 15 % or below and not charging, the "Battery low" dialog appears once (OK closes it). At 5 % or below the status line reads "Battery very low: radios off", Wi-Fi and BLE are off; plugging in USB lifts it. The flat-battery sleep at 3 % is unchanged.
-- [ ] Charging screen: press Power while charging. The sleep screen shows a bolt, the percent and "Charging"; at 100 % it says "Charged". Without USB the sleep screen is unchanged.
-- [ ] Settings > Check card with a real FAT32 card: size, free space, "FAT32" and "Passed" are right (the file system type is read from the boot sector through the raw block device: confirm exFAT cards say "exFAT"). With the card removed: "No SD card" and what to do. Fill the card nearly full: "SD card full".
+## Session 5: ships and the Lua runtime
 
-## Phase 5.5b (P1 power, P2 network, P4 memory)
+- [ ] Run `drydock/skill/examples/bench.lua`: copy it to `/ships`, open Bench, press OK, run 20 pulses at each size (Up doubles: 50,000 / 100,000 / 200,000 / 400,000). Record Seconds, "Iterations per second" and serial `iterations/pulse N`. Use them to tune `budget::LUA_INSTRUCTIONS_PER_CALLBACK` (worst callback under about 250 ms). No error screen at 400,000.
+- [ ] Per-object `psram_alloc` is fast enough on real PSRAM.
+- [ ] A ship that calls `ship.refresh('clean')` gets a Clean paint. Later paints return to Fast.
+- [ ] A ship with `error("x")` shows "Ship stopped" with message and line. Back leaves.
+- [ ] Ship chrome: top bar shows the @ship name, battery and clock. Hints sit under the right keys. The `ui.status` line is legible.
+- [ ] Snake: OK starts, side keys steer up and down, front keys steer left and right. Eat an apple. Die on a wall. OK restarts. OK pauses and Back leaves. Re-enter and find it paused with the same state. Sleep mid-game: same. Dot grid, hollow head, round apple and 1 px body gaps read at arm's length. 400 ms ticks feel right.
+- [ ] Blackjack: bet, deal, hit and stand, result, next hand. Leave mid-hand and re-enter: same cards and chips. The dealer hole card stays down until the hand ends.
+- [ ] Blockfall: left and right move, Up turns, Down drops one row, OK hard-drops, hold OK pauses, game over then OK restarts. Back and re-enter gives the same board, paused.
+- [ ] Coin: toss on the panel. Fast spin frames leave no ghosting. The Clean landing is crisp. With radios off, tosses look random. The art files exist in `/ships/art` (or install Coin from Dock). The 300x300 art is legible and fits between the bars. It loads at normal speed and frees its buffer on exit.
+- [ ] Stocks: it shows the 7 defaults (^NSEI, ^BSESN, RELIANCE.NS, TCS.NS, HDFCBANK.NS, INFY.NS, ICICIBANK.NS) and asks for a data source. Set a source (Harbor, or `SOURCE` in `/ships/stocks.lua`). OK fetches. The chart and "updated N min ago" show. With a working proxy the ^ symbols fetch.
+- [ ] Ship pulses and `ship.fetch`: a 2 to 3 hop https redirect works with no watchdog reset.
 
-- [ ] P1 Power: measure awake-idle current with a USB power meter (or the Diagnostics > Power page 'Drop' reading over 1 h, hold Right on the Diagnostics screen) on battery, no USB host, Wi-Fi/BLE off, a book open and the screen static. Record mA (or %/h) with light sleep (default).
-- [ ] P1 Keys in light sleep: every key (Back, Ok, Left, Right, upper and lower side keys, Power) registers instantly with no missed or doubled presses while idle on battery. Test the upper side key (GPIO0, armed as a light-sleep wake source) and Power in particular.
-- [ ] P1 USB: plug USB while idle; the serial port enumerates, esptool/shipwright_flash status works, no disconnects. Diagnostics > Power shows 'Idle sleep: off: USB host' while plugged in and 'allowed' when unplugged; USB Drive mode and a Wi-Fi transfer never light-sleep.
-- [ ] P1 Recovery: Back-held-at-boot rollback and manual download-mode recovery still work after the light-sleep build; no task-watchdog resets over a 1 h idle soak (light sleep chunks are at most 5 s).
-- [ ] P1 CPU clock: Diagnostics > Power shows 80 MHz idle; chapter layout of a large EPUB, Lua ship callbacks and HTTPS fetches complete correctly and not much slower than before (boosted to 240 MHz); Wi-Fi and BLE stay stable at 80 MHz when idle.
-- [ ] P1 /data/power.jsonl gets one line per hour of awake/sleep time (and one after waking from deep sleep), stays under 64 KB; the Power page 'Drop' estimate settles after 20-30 minutes on battery and is blank while charging.
-- [ ] P1 Ship pulses: after a minute without a key press a ship using ship.every(500) (e.g. a clock ship) updates only about every 5 s; any key press restores the normal rate at once.
-- [ ] P2 With a real https URL that redirects 2-3 hops (e.g. a shortlink), ship.fetch and the Dock follow it and the 30 s watchdog does not fire.
-- [ ] P2 Wi-Fi modem sleep and 11 dBm TX power keep the transfer page, mDNS (shipwright.local) and fetches reliable; if not, raise TX power or use WIFI_PS_NONE while the transfer server is active.
-- [ ] P2 Leave Wi-Fi transfer idle for 10 min: it shows 'stopped after 10 min idle', the radio goes off and the device can sleep. A plain page load or file listing (no upload) counts as activity.
-- [ ] P4 Memory: note internal free heap and largest block (Diagnostics) and PSRAM free at Home. Enter and leave Library, Dock, Wi-Fi, Settings, the reader, the browser and a ship about 20 times each; both numbers return to within a few KiB of the start.
-- [ ] P4 Static RAM ceiling: after a long session with Wi-Fi and BLE used, internal heap free stays well above the budget.h floors (ELF has 119,884 B internal DRAM static, ceiling 140,000; 83,499 B IRAM text, ceiling 100,000).
-- [ ] P4 'updated N min ago' text after setting the clock: Browser cached page, Dock catalogue line and the Wi-Fi 'Scanned ...' line. With the RTC unset they fall back to plain 'cached' and '6 items'.
-- [ ] P4 Library row hairlines and Lua list row hairlines and scrollbar are now solid 1-bit lines: check they are not too heavy on the e-ink panel.
-- [ ] P5 USB attach during idle sleep (S4): run it at 100% charge (charger not charging, which does not mask the case) and again on battery: leave the device idle 1 min (it light-sleeps), plug in USB, and confirm the serial port enumerates within a few seconds without a key press and that `shipwright_flash.py status` works. Then recovery step 3: from idle light sleep, Power puts the device into deep sleep (the port disappears); press Power again to boot it (the boot hold keeps it awake 5 s) and run `shipwright_flash.py status` within that time. Any other key wakes it from light sleep with the same 5 s hold. Policy (sys/sleep_gate.h): after 3 s of sleep the device stays awake 1 s for USB detection, 2 s after a host/charger/radio was seen, 5 s after any key, key wake or boot.
+## Session 6: Wi-Fi, browser, Dock, transfer, time
 
-## Phase 6
+### 6.1 Wi-Fi
 
-- [ ] Harbor BLE sync (6B): pair from Android Chrome and from desktop Chrome/Edge (passkey shown on the device). Send a 2 MB EPUB and record the throughput; disconnect mid-transfer and confirm the transfer resumes from where it stopped.
-- [ ] Harbor BLE sync (6B): while the Harbor screen holds BLE, confirm light sleep stays off (Diagnostics > Power shows a radio reason); leaving the screen releases it.
-- [ ] Coexistence: run a Harbor transfer while the browser app is fetching over Wi-Fi.
-- [ ] Harbor PWA (6C): install Harbor to the home screen on Android Chrome and confirm the app icon, standalone display and offline launch (only the manifest is checked on the host).
+- [ ] Wi-Fi app: scan lists your network with plausible bars. Type the password with the front keys. The prompt "Password: <ssid>" and the rejection message are readable. Status bar bars follow real signal (walk away to see them drop).
+- [ ] Reboot. The network shows "saved". Ok joins with no password. Hold Ok to forget it.
+- [ ] Save 6 networks and join a 7th. The oldest drops. Nothing crashes.
+- [ ] HTTPS validates certificates. A bad or expired certificate fails. The clock must be right first.
+- [ ] Record internal and PSRAM free heap during a TLS fetch. The 60 KB internal floor refuses a start when low.
+- [ ] Wi-Fi turns off about 60 s after the last screen that held it.
+- [ ] After a reboot, or 60 s after the last page, follow a Browser link, refresh Dock, open Wi-Fi transfer and use "Set from internet". Each re-joins the remembered network by itself. "Not connected to Wi-Fi" shows only when none is in range.
+- [ ] Slow server (stalls 20 s or more on connect, headers or body) in Browser, Dock and `ship.fetch`: no watchdog reset. A network error shows after the timeout.
+- [ ] Modem sleep and 11 dBm TX power keep the transfer page, mDNS and fetches reliable. If not, raise TX power or use `WIFI_PS_NONE` while the transfer server runs.
 
-### 6B Harbor screen and BLE HAL (hardware steps)
+### 6.2 Browser
 
-- [ ] 6B Build sanity: `pio run -d firmware -e x4c` links with NimBLE reduced to peripheral-only (central and observer roles undefined in `hal/esp32/nimble_psram.h`, `CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`). If the link fails or the NimBLE sources complain about the role macros, the force-included header is the place to look. Note the internal-RAM and flash cost of BLE with `Diagnostics`.
-- [ ] 6B Open Home > Harbor (anchor icon). The screen shows `Shipwright-XXXX` (last two bytes of the Bluetooth MAC) and a random 6-digit passkey in big digits. The name matches what the phone's Bluetooth scan or Harbor's chooser lists.
-- [ ] 6B Pairing: from Android Chrome and from desktop Chrome or Edge, connect and type the passkey. A wrong passkey must fail without exposing the files. After pairing, the screen changes to "LINKED". Reconnecting later does not ask for the passkey again (bond kept); remove the bond on the phone and confirm the passkey is asked again. Only one phone can connect at a time.
-- [ ] 6B Unauthenticated access: with a generic BLE app (nRF Connect) connect without pairing, try to write to the RX characteristic and subscribe to TX: both must be refused (encryption and authentication required). Confirm the device drops an unauthenticated link.
-- [ ] 6B Advertising power: with a USB power meter or the `Diagnostics > Power` drop estimate, confirm the advertising draw is small (advertising interval 1 to 1.2 s). Record mA while waiting on the Harbor screen with no link.
-- [ ] 6B BLE lifetime: leave the Harbor screen with Back and confirm the device disappears from the phone's scan within a few seconds and `Diagnostics > Power` shows no radio reason; light sleep works again. Leave Harbor waiting for 10 minutes: "Harbor stopped" appears and BLE is off.
-- [ ] 6B Keep-link: on the Harbor screen press Ok (hint shows `keep: on`). Press Back: the device stays discoverable and a Harbor connection still works from Home; light sleep stays off; idle sleep (deep) drops BLE and the link. Turn it off again with Ok and confirm Back then releases BLE. Record the battery drop per hour with keep-link on.
-- [ ] 6B BLE never starts in safe mode or at 5 % battery or less (not charging): Harbor shows "Bluetooth is off" and the reason. At 6 % it works. Unplug the charger mid-session at 5 % and confirm the link drops cleanly.
-- [ ] 6B Coexistence: join Wi-Fi, open Harbor, and confirm Wi-Fi stays connected while BLE is up (and the Wi-Fi idle timer still turns it off 60 s after its last holder). Open Wi-Fi transfer in the browser while a BLE transfer runs.
-- [ ] 6B Throughput and screen: send a 2 MB EPUB; the percentage and size update about every 3 s (not on every packet) and the transfer is not slower than the same transfer with the screen showing "LINKED". Record KB/s at 247 and 512 MTU if the phone allows it.
-- [ ] 6B Disconnect mid-transfer (turn off phone Bluetooth, or walk away), reconnect and PUT the same file again: it resumes from the received offset ("from" greater than 0), the file completes and opens in Library.
-- [ ] 6B Sleep during a transfer: the idle timer does not put the device to sleep while a Harbor client is linked (shell hook), and the Power key still sleeps it and drops the link.
+- [ ] Home > Browser: open 3 text sites (for example text.npr.org) over HTTPS. Search from the address row (DuckDuckGo lite). Type an address with the keyboard ("." and "/" are on the ?123 layer).
+- [ ] Wi-Fi off: reopen visited pages from Recent pages and bookmarks. They show "cached". A new page shows "Not connected to Wi-Fi". The last text line sits above the "cached" line.
+- [ ] Status bar shows the title (long titles end in "..."). Ok opens the numbered link list. After a link, Back returns to the same spot.
+- [ ] Check Mono and Roomy, and Serif and Normal, at all 4 sizes. Missing glyphs show as blanks. Decide if that is fine.
+- [ ] A long Wikipedia article: "Loading" and "Working" show, no watchdog reset, input truncates at 1 MiB. Record heap.
+- [ ] Hold Ok on a bookmark deletes it. "Bookmark this page" adds one that survives a reboot.
 
-### Settings backup and restore (6G)
+### 6.3 Dock
 
-- [ ] 6G Settings > Backup & restore > Back up settings to card: `/data/backup/settings-<date>.json` appears on the card and contains no Wi-Fi password or account token.
-- [ ] 6G Change a setting, then Restore from card (newest backup): check the confirm dialog, the restart, that the setting is back and saved Wi-Fi networks still connect.
-- [ ] 6G Harbor (Android Chrome / desktop Chrome, connected): press Back up and confirm the browser downloads the newest `settings-*.json`.
-- [ ] 6G Harbor: Restore from file with a backup JSON, restart the device, confirm it shows "Settings restored" once and `/data/backup/restore.json` was renamed to `restore-applied-*.json`.
-- [ ] 6G Harbor: enter a Dock catalogue URL and Send, restart, confirm the Dock uses it; Send an empty value and confirm the built-in catalogue returns.
-- [ ] 6G Upload a deliberately bad restore file (for example one with a `wifi.0` key): the device rejects it at boot, shows the rejected notice, renames it to `restore-rejected-*`, and changes nothing.
+- [ ] Dock loads its default catalogue over HTTPS. The catalogue lists the 7 ships. Set another URL in `/data/settings.json` and in Harbor to test the override. Send an empty value. The built-in catalogue returns.
+- [ ] Install a ship and a book. The ship runs from Home. The book is in Library.
+- [ ] Install over an existing ship: the row shows "update" before and "installed" after.
+- [ ] Pull the card or Wi-Fi mid-download. No `.part` file stays.
+- [ ] Record heap during a catalogue fetch and an install. The middle dot and the busy frame render.
 
-### Phase 6 (6D Web Bluetooth)
+### 6.4 Wi-Fi transfer
 
-- [ ] 6D Web Bluetooth: pair from Android Chrome and desktop Chrome/Edge; confirm the client adopts the HELLO mtu (WebBluetoothTransport reports 23 because Web Bluetooth does not expose the MTU) and that writeValueWithoutResponse of mtu-3 byte frames is not truncated.
-- [ ] 6D Send a 2 MB EPUB over Web Bluetooth and record throughput; disconnect mid-transfer and confirm resume starts from the `.part` offset.
+- [ ] Join Wi-Fi. Transfer > Wi-Fi transfer shows a PIN in big digits, "shipwright.local" and "DRIVE  waiting". Without Wi-Fi it says "Not connected to Wi-Fi".
+- [ ] From a phone (iOS Safari too) open `http://shipwright.local`. If mDNS fails, use the shown IP. Enter the PIN. Books and Ships list.
+- [ ] Upload a book and a ship. The panel says "N files sent". The file shows only after the upload completes (no `.part`). The ship shows in Home.
+- [ ] Download a book. Delete a file (two taps).
+- [ ] Five wrong PINs: the page says "Locked" and the panel shows "LOCKED". Reopening gives a new PIN.
+- [ ] Upload 50 MB or more. No watchdog reset. Back stops the server. The radio turns off about 60 s later.
+- [ ] The device does not sleep during an upload.
+- [ ] Leave it idle 10 min. It shows "stopped after 10 min idle". The radio goes off. A plain page load counts as activity.
 
-### Phase 6 (6E Harbor feature panels)
+### 6.5 Time
 
-- [ ] 6E From Android Chrome and desktop Chrome/Edge, press Connect in the Device panel, pick Shipwright-XXXX and enter the passkey; confirm the panel shows firmware, battery and free space.
-- [ ] 6E Confirm the device clock and timezone were set automatically on connect (check the Clock app), including across a DST boundary if one is near.
-- [ ] 6E Add a 2 MB EPUB from the Books panel; confirm the progress bar moves, the book appears on the device Library, and the throughput is acceptable.
-- [ ] 6E Disconnect mid-upload, connect again and send the same file; confirm it resumes rather than restarting.
-- [ ] 6E Read a book part-way on the device, then refresh Books in Harbor; confirm it shows the right percent and bookmark count.
-- [ ] 6E Delete a book and a ship from Harbor; confirm they disappear from the device.
-- [ ] 6E Set a real Dock catalogue URL (CORS-enabled static host), Load, and install a ship; confirm it runs on the device. Reload with the network off and confirm the saved catalogue still shows.
-- [ ] 6E Upload a .lua over 128 KB and confirm Harbor refuses it with the size message.
-- [ ] 6E On iOS Safari confirm the 'cannot use Bluetooth' panel appears with the Wi-Fi transfer and USB Drive alternatives and no feature panels.
+- [ ] Settings > Time > Set from internet changes the clock and RTC. "Now" updates. "Last synced <age>" shows.
+- [ ] Clock format switches the top-bar clock and sleep screen between 12 h and 24 h.
+- [ ] After two NTP syncs 6 h or more apart, `clock.drift_ppm` in `/data/settings.json` is a small number.
+- [ ] Time zone: a DST city (for example London) changes offset by itself across a real DST change (or set the RTC just before one). Harbor TIME sync keeps the clock right. A manual offset clears the city. "Week starts on" and "Weather units" persist across a reboot.
+- [ ] The manual offset shows in the status-line clock.
 
-## Phase 7
+## Session 7: Harbor (BLE and PWA)
 
-### 7A Clock
-- [ ] Run the clock for 2 hours: check the look of the minute refresh and the drift.
-- [ ] Leave it on overnight in clock mode and read the battery drop (decides the ponytail note in plan 2.6).
-- [ ] Light sleep key wake on the minute-idle path: press Left or Right while it idles; the face switches without a long delay.
-- [ ] With USB attached the clock still updates every minute and keys respond.
-- [ ] The analog face and the 12-hour digital face read well on the panel and the digits fit.
-- [ ] The Left and Right hint labels match the physical key layout.
+- [ ] Build sanity: `pio run -d firmware -e x4c` links with peripheral-only NimBLE (`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`). Note the BLE RAM and flash cost in Diagnostics.
+- [ ] Home > Harbor shows `Shipwright-XXXX` and a random 6-digit passkey in big digits. The name matches the phone's scan.
+- [ ] Pair from Android Chrome and from desktop Chrome or Edge. A wrong passkey fails and exposes no files. After pairing the screen shows "LINKED". Reconnect asks for no passkey. Removing the bond on the phone asks again. Only one phone connects at a time.
+- [ ] With nRF Connect, connect without pairing. Writing RX and subscribing to TX are refused. The device drops the link. An unpaired central is dropped after 30 s.
+- [ ] Advertising draw is small (interval 1 to 1.2 s). Record mA on the Harbor screen with no link.
+- [ ] Leave Harbor with Back. The device leaves the phone's scan in a few seconds. Diagnostics > Power shows no radio reason. Light sleep works again. Waiting 10 min shows "Harbor stopped".
+- [ ] Keep-link: press Ok (hint "keep: on"). Back keeps the device discoverable and Harbor still connects from Home. Light sleep stays off. Deep idle sleep drops the link. Ok again, then Back releases BLE. Record battery drop per hour with keep-link on.
+- [ ] No BLE in safe mode or at 5% or lower when not charging ("Bluetooth is off" and the reason). At 6% it works. Unplugging at 5% drops the link cleanly.
+- [ ] While Harbor holds BLE, light sleep stays off. The shell does not idle-sleep with a client linked. Power still sleeps and drops the link.
+- [ ] Coexistence: join Wi-Fi, open Harbor. Wi-Fi stays connected, and its idle timer still turns it off 60 s after its last holder. Run a Harbor transfer while the Browser fetches. Open Wi-Fi transfer during a BLE transfer.
+- [ ] Send a 2 MB EPUB. Percent and size update about every 3 s. Record KB/s (also at MTU 247 and 512). Disconnect mid-transfer and send it again. It resumes ("from" greater than 0). It completes and opens in Library.
+- [ ] Web Bluetooth: the client adopts the HELLO mtu (reports 23). `writeValueWithoutResponse` frames of mtu-3 bytes are not truncated. Resume starts from the `.part` offset.
+- [ ] Harbor install: add Harbor to the home screen on Android Chrome. Check icon, standalone display and offline launch.
+- [ ] Harbor at `https://sksenapati007.github.io/shipwright/` (after you push the repo and run `pages.yml` once): it loads, installs as a PWA and works offline. Its default Dock catalogue lists the 7 ships. The device Dock fetches the same one.
+- [ ] Device panel: Connect, pick Shipwright-XXXX, enter the passkey. Firmware, battery and free space show. The clock and time zone set by themselves (also across a DST boundary).
+- [ ] Books panel: add a 2 MB EPUB. The bar moves. The book appears in Library. Disconnect mid-upload and send again. It resumes. Read part of a book, refresh Books, and check percent and bookmark count. Delete a book and a ship. They vanish on the device.
+- [ ] Books: open a sub-folder. Upload an EPUB into it and into a new sub-folder. The reader finds both.
+- [ ] Dock panel: set a CORS-enabled catalogue URL and Load. Install a ship. It runs. Reload with the network off. The saved catalogue shows. A `.lua` over 128 KB is refused with the size message.
+- [ ] Settings in Harbor: "Back up" downloads the newest `settings-*.json`. "Restore from file", then a restart, shows "Settings restored" once. `restore.json` becomes `restore-applied-*.json`.
+- [ ] iOS Safari shows the "cannot use Bluetooth" panel with Wi-Fi transfer and USB Drive alternatives and no feature panels.
 
-### 7B Calendar
-- [ ] With a Harbor-synced /data/calendar.jsonl, open Calendar: month dots, day list and event detail look right on the panel.
-- [ ] An all-day event from Harbor lands on the right day in the device timezone.
-- [ ] Hold behaviour (600 ms): Left/Right month jump, Ok back to today.
+## Session 8: clock, calendar, weather, focus
 
-### 7C Weather
-- [ ] Weather refresh over real Wi-Fi: city search, then forecast. The "Updating forecast" frame shows first, the CPU boost works during the parse, the temperature reads correctly.
-- [ ] The degree sign and middle dot render in the real fonts; the 48 px weather icons are legible on the panel.
-- [ ] Push weather.json from Harbor over BLE with Wi-Fi off, open Weather and confirm it shows; the stale banner appears after 12 h.
+- [ ] Clock: run 2 hours. Judge the minute refresh and the drift. Overnight in clock mode, read the battery drop (decides the ponytail note in plan 2.6). Left or Right in the minute-idle path switches the face without a long delay. With USB the clock still updates each minute and keys respond. Analog and 12 h faces read well and fit. Hint labels match the keys.
+- [ ] Calendar: with a Harbor-synced `/data/calendar.jsonl`, month dots, day list and event detail look right. An all-day event lands on the right day in the device zone. Hold (600 ms) Left or Right jumps a month. Hold Ok returns to today.
+- [ ] Harbor Calendar: create a Google OAuth Web client ID with `docs/guides/GOOGLE-CLIENT-ID.md` (origin `https://sksenapati007.github.io`, Calendar, Gmail and Drive APIs on). Paste it in Harbor. "Sign in and sync" on the hosted PWA works. Events reach the device. The `.ics` import works.
+- [ ] Weather: city search and forecast over Wi-Fi. "Updating forecast" shows first. The CPU boost works. The temperature is right. The degree sign, middle dot and 48 px icons render. Pushing `weather.json` from Harbor over BLE with Wi-Fi off shows data. The stale banner appears after 12 h. Harbor "Sync weather" works.
+- [ ] Timer: start 2 minutes, press Power. At about 2:00 the screen changes to "Time's up". Ok clears it. An unanswered dialog stays through the idle timeout. Power wakes to Home with the dialog back.
+- [ ] Measure timer-wake drift with a 60 minute timer against the BM8563. The code wakes delta/64 (max 90 s) early. Widen the margin if the RC oscillator is worse.
+- [ ] S5 on a timer wake: the log shows the self-test passed and `boot_try` is 0. With a reminder pending, boot with Back held. It lands in CrossPoint.
+- [ ] Reminders: due while awake on Home shows the dialog at the due minute. Snooze 10 min returns 10 min later and names the first time. A reminder or timer due with the card out still shows the dialog. Title keyboard and date picker feel right (held Left or Right steps day 7, hour 6, minute 15). The X4 Classic has no buzzer or vibration. The dialog is the only alert.
+- [ ] Timer countdown at 1 Hz: judge Fast ghosting and battery cost. If too high, refresh every 5 s while over 5 min remain.
+- [ ] Focus: start 25/5 on a task, close the app, let the device deep-sleep. It wakes at the end with "Focus done: <task> - 25 min. Take a 5 min break?". Confirm starts the break. The session shows under Today and This week. After the break, "Break over. Start the next 25 min focus?" shows. Confirm starts focus. Cancel ends the cycle. The dialog lands within a few seconds of the due time over a full 25 min.
+- [ ] Power-cycle with tasks and sessions. `/data/focus_todo.jsonl` and `/data/focus.jsonl` read back. Focus screens are readable (list, minute countdown with one Fast refresh a minute, summary).
 
-### 7D Harbor calendar and weather
-- [ ] Create a Google Cloud OAuth Web client ID (authorized JavaScript origin = Harbor's hosted origin, Calendar API enabled), paste it into Harbor's Calendar panel, run "Sign in and sync" from the real hosted PWA over HTTPS and confirm events reach the device.
-- [ ] Run Weather "Sync weather" and Calendar ".ics import" against the real device over BLE; the device apps show the data from /data/weather.json, /data/place.json and /data/calendar.jsonl.
+## Session 9: connections, pages, messages, news, lock screen
 
-### 7E Blockfall and Stocks
-- [ ] Play Blockfall: left/right move, Up turns, Down drops one row, OK hard-drops, hold OK pauses, game over then OK restarts, Back and re-enter returns paused with the same board.
-- [ ] Stocks: set a source (edit SOURCE in /ships/stocks.lua, or stash key src), press OK to fetch, check the chart and the "updated N min ago" line.
+### 9.1 Connections and accounts
 
-### 7F Timer and Reminders
-- [ ] Timer wake end to end: start a 2-minute timer, press Power to sleep. At about 2:00 the screen changes by itself to "Time's up". Ok clears it; an unanswered dialog is still on screen after the idle timeout; Power wakes to Home with the dialog back.
-- [ ] Measure timer-wake drift with a 60-minute timer or reminder against the BM8563 time. The code wakes delta/64 (max 90 s) early; widen the margin or calibrate if the RC oscillator is worse.
-- [ ] S5 on a timer wake: Serial log or Diagnostics shows the self-test passed and boot_try back at 0. With a reminder pending, boot with Back held and confirm it still lands in CrossPoint.
-- [ ] A reminder due while awake on Home shows the dialog at the due minute. Snooze 10 min returns 10 minutes later and names the original time.
-- [ ] A reminder or timer due while the SD card is out: the dialog still shows and OK/Snooze work.
-- [ ] Timer countdown refresh at 1 Hz: judge Fast ghosting and battery cost; if too much, refresh every 5 s while more than 5 min remain.
-- [ ] Reminders title keyboard and date picker feel: held Left/Right steps (day +-7, hour +-6, minute +-15), 12 h and 24 h display.
-- [ ] Confirm the X4 Classic has no audible or vibration alert, so the dialog is the only notification.
+- [ ] Without a client ID build, Connections says "Add a token in Harbor".
+- [ ] Optional: with `-DSHIPWRIGHT_GITHUB_CLIENT_ID`, "Sign in with GitHub" shows a QR and user code. The QR of `https://github.com/login/device` scans from the panel. Approving on a phone stores `acct.github`.
+- [ ] Send a GitHub token from Harbor. It is listed without the token. Copy `github.lua` from Dock to `/ships` and run it. A `ship.link` request opens Connections. Removing an account removes it from Harbor `SECRET_LIST`.
+- [ ] Harbor sends Wi-Fi credentials. The device joins. Harbor adds a news feed. News shows it after refresh.
+- [ ] Gmail and Drive: create the OAuth client (see Session 8). In Harbor sign in, press Send Gmail and Send Drive. Gmail and Drive on the device show rows (subject or name, sender or type, size, age), detail screens and "N messages · updated N min ago". The device makes no Google connection (works with Wi-Fi off). No token appears in any `/data` file.
+- [ ] The Home rows Messages, Companion, Gmail and Drive open with no SD card. Icons look right. Connect folder: pin an item to Home. Back returns to Connect. Each Connect hint bar says "back".
 
-### 7G Focus
-- [ ] Start a 25/5 Focus session on a task, close the app, let the device deep-sleep, and confirm it wakes at the end of the focus phase with the dialog 'Focus done: <task> - 25 min. Take a 5 min break?'. Confirm should start the break, and the session should show under Today and This week.
-- [ ] After the break wakes the device, check that the 'Break over. Start the next 25 min focus?' dialog appears; Confirm starts a new focus phase, Cancel ends the cycle.
-- [ ] Measure the real timer-wake drift over a full 25 min session (7F wakes up to 90 s early and re-arms; confirm the dialog lands within a few seconds of the due time).
-- [ ] Power-cycle with a task list and a few logged sessions on the card, and check that /data/focus_todo.jsonl and /data/focus.jsonl read back in the Focus list and the summary.
-- [ ] Check the Focus screens on the real panel for readability and refresh behaviour: the list, the minute-granularity countdown (one Fast refresh a minute) and the summary.
+### 9.2 Pages (ntfy) and Messages
 
-### 7H Time zone and settings
-- [ ] Settings > Time > Time zone: the picker scrolls and on-screen keyboard search works with the real keys.
-- [ ] Pick a DST city (for example London) and confirm the offset changes by itself across a real DST change (or set the RTC just before a transition).
-- [ ] After choosing a city run Harbor TIME sync and confirm the clock is still correct.
-- [ ] Set the manual offset fallback and confirm it clears the city.
-- [ ] "Week starts on" and "Weather units" rows persist across a reboot.
+- [ ] Harbor > Pages > "Set up Pages" over BLE succeeds. It shows the 43-character key once. After reconnect, `SECRET_LIST` shows Pages with no key.
+- [ ] `shipwright-page` (or curl to `{base}/{topic}`) sends a page. Pages > Check now shows it marked new.
+- [ ] Answer a choice page. The agent gets `{"v":1,"re":...,"choice":...}` on `{topic}-r`. With Wi-Fi off, answer, then turn Wi-Fi on. Check now delivers it. The status shows "N answers waiting to send" until then.
+- [ ] `shipwright-page ask "Test?" --choices yes,no --wait 900`: answer on the device. The CLI prints the answer.
+- [ ] Encryption: export the snippet (with `SHIPWRIGHT_PAGE_KEY`) and run `shipwright-page ask "Deploy?" --choices yes,no` against public ntfy.sh. The topic body is only an envelope (`{"v":2,...}`) with no readable title or text. The device shows the decrypted page. The CLI prints the answer. The `<topic>-r` reply is an envelope too.
+- [ ] Forged plaintext: `curl -d '{"v":1,"title":"Forged"}' https://ntfy.sh/<topic>`. The device does not show it. A plaintext reply on `<topic>-r` is ignored by a waiting `ask`. Without a key, plaintext pages still work.
+- [ ] Auto-check on, device awake 15 min, send a page. The unread count rises. Page turns do not stall while reading. The check runs after you leave the reader.
+- [ ] Messages: `shipwright-page ask "Deploy?" --choices yes,no --thread t1`. Messages shows a received bubble. Answer "yes" from quick reply. The CLI prints "yes". With Wi-Fi off, a typed reply says "Saved. Will send when online". Wi-Fi on, press refresh (Left). The agent gets it and "updated just now" shows. Bubbles, side-key scrolling and outlined versus filled boxes look right in portrait.
+- [ ] Companion: with a reminder within 24 h, an event today and a cached rain forecast, each shows one row with the right icon. Ok opens the matching app.
 
-### 7Z BLE
-- [ ] An unpaired central is dropped after 30 s (BLE auth timeout).
+### 9.3 News
 
-## Phase 7.5
-### R1 Search and library filter
-- [ ] Search a large real EPUB (hundreds of chapters, over 1 MB) from the reader menu: the 'Searching chapter N of M' frames appear, the 30 s task watchdog never trips, the CPU boosts and drops back to base, and the first search on an uncached book finishes in acceptable time.
-- [ ] Library: hold Ok and confirm the hold time feels right and the on-screen keyboard is readable. Type 'cafe' and 'angstrom' and confirm they find books with accented titles or authors. Back clears the filter before leaving; a 2000-book card filters without a visible stall.
-- [ ] Results list: the snippet fits the two-line row, Ok jumps to the page with the match, Back returns to the keyboard with the query prefilled.
-- [ ] A running search cannot be cancelled (blocking loop): note whether long searches need an abort key.
-- [ ] Panel ghosting after the search Working frame and after the jump to the result page.
+- [ ] With no `/data/feeds.json`, News shows the 9 preset feeds (3 Indian, 3 world, 3 tech). Headlines fetch over Wi-Fi. Delete all feeds and reboot. The list stays empty.
+- [ ] Add a real feed with the keyboard. Refresh. Headlines show source and age. With Wi-Fi off the saved list still shows.
+- [ ] Ok opens the article in the Browser. Back returns to the same row.
+- [ ] A large HTTPS feed (a few hundred KB) does not trip the watchdog. Internal memory stays above 60 KB. The CPU returns to base.
+- [ ] Push `/data/feeds.json` with one bad entry (Harbor or SD). Only valid feeds show.
+- [ ] Non-ASCII headlines render in the subset fonts. Note any missing glyphs (including Devanagari).
 
-### R2 Dictionary and word select
-- [ ] Reader menu > Look up a word: the cursor box sits exactly over the drawn word on the real panel; Ok on a word shows its definition from a real StarDict dictionary on the card (/dict).
-- [ ] Dictionary screen: paging with Left/Right is readable, Ok cycles dictionaries when two are installed, and the choice survives a reboot (key dict.name).
-- [ ] A large StarDict index (tens of MB) opens without a watchdog trip and the first lookup finishes in acceptable time.
+### 9.4 Lock screen and quiet wake
 
-### R4 Reading stats
-- [ ] Read for a few minutes, leave the book, open Home > Stats and check the session time, pages and book title are plausible. Check the day boundaries with a non-UTC time zone.
+- [ ] Settings > Lock screen: choose News headlines (add a feed first) and a saved Wi-Fi network. Press Power. The lock page shows the footer "updated ... · NN%".
+- [ ] Wait one interval (use 10 min). The screen changes by itself with no launcher flash. `/data/power.jsonl` gains a line with `"wake":"lock"`.
+- [ ] Each timed wake uses a Clean refresh with no ghosting. (Fast is not allowed after a deep-sleep reboot.)
+- [ ] After several quiet wakes, press Power. Home opens. `sw.boot_try` is 0. Hold Back during a quiet wake. The other firmware boots.
+- [ ] Press Power during a quiet wake. Normal Home shows. The device does not sleep again at once.
+- [ ] Sleep with the reader open, let one quiet wake pass, press Power. The book reopens at the saved page.
+- [ ] Pages: GitHub issues appear after a wake (footer says "offline" with Wi-Fi off). Weather shows the current temperature and four days. Current book shows cover, title and progress. `/cache` holds only one `lock_cover_*.sbm`.
+- [ ] Battery under 20%: quiet wakes skip the fetch. The footer says "offline". No timer wake is armed overnight. Plugging in resumes wakes.
+- [ ] Quiet hours: default On, 23:00 to 07:00, in Settings > Lock screen > Quiet hours. No wake inside the window. Change From and To in 15 min steps. Values persist after restart. The next wake lands at the new end time in the power log. Ship art mode is unchanged.
+- [ ] A skipped wake (for example Wi-Fi off) shows the cached page with the offline footer after one refresh.
+- [ ] Measure battery over a day with a 30 min live page against Ship art. Compare with Diagnostics > Power.
+- [ ] Harbor lock screen panel: pick mode, interval and quiet hours, send, restart. The device applies them. A backup taken afterwards restores in Harbor with no `unknown_key`.
 
-### R5 Landscape reading
-- [ ] Reader menu > Landscape on: the text is upright, nothing is clipped at the 800x480 edges, and the top and hint bars span the full width. Check the 'landscape-flip' variant (set reader.orientation via Harbor settings) is upright with the device held the other way up and suits left-handed holding.
-- [ ] In landscape, Right moves to the next page and Left to the previous one; decide which button edge feels natural and swap the key mapping in apps/reader.cpp if not.
-- [ ] Switch orientation mid-chapter and check the same sentence stays on screen, and again when switching back.
-- [ ] Check the hint-bar legend in landscape (labels sit in key order along the bottom, not above the physical buttons) and decide if acceptable.
-- [ ] Every other screen (home, library, settings, etc.) stays portrait after leaving the reader in landscape.
-- [ ] Look up a word is portrait only: confirm the menu row shows 'portrait' in landscape and does nothing.
+## Session 10: Devanagari and release
 
-### R6 Files
-- [ ] Files: open from Home on a real card. Folders and files list, item counts show, and the free space in the status line matches the card.
-- [ ] Delete a folder with files and subfolders on the real card. Confirm hal::fs::remove removes empty directories on the device (SdMan.remove); if not, folder delete fails with 'Card error'.
-- [ ] Hold Ok (about 0.6 s) on a folder opens its menu. Delete, rename and move a file, create a folder. The Working frame appears for a big folder delete and the device does not reset.
-- [ ] Browse /data and confirm the lock badge. Deleting a /data file asks twice; /data itself offers no Delete, Rename or Move. Use a throwaway file, not real settings.
-- [ ] A folder with more than 300 entries shows the first 300 and the status line shows 'N of M+'. A long file name (over 111 bytes) is shown cut and offers no actions.
-- [ ] Rename with the on-screen keyboard to a name with spaces and a dot; the card reads back on a PC.
+- [ ] Devanagari text renders in the reader and in News (conjuncts and vowel signs are in the right place). Record any wrong glyph.
+- [ ] Run `scripts/release.sh`. Check `dist/` holds the image, its sha256, the `sdcard/` zip, the `tools/` zip, the Harbor build and the Dock catalogue with the firmware entry.
+- [ ] Install the released image with `install`. Compare its sha256 with the `.sha256` file first.
 
+## Session 11: final revert from backup
 
-### R3 Highlights and notes
-- [ ] Highlights: in a book, menu > Look up a word, hold Ok on a word, move, short Ok; choose Highlight or Add note. Page shows underlines after reopen.
-- [ ] Menu > Highlights & notes: list shows count, jump-to lands on the right page, edit and delete work, export writes /data/books/<id8>/notes.md (check it over USB or Dock).
-- [ ] Underline overlay does not appear in the file browser or another book after leaving the reader.
-- [ ] Landscape: selection is portrait only; confirm no underlines show in landscape.
+Do this last. It puts CrossPoint back.
 
-## Phase 8
-- [ ] On a book with many chapters, press Back during an in-book search and confirm the results show 'Search stopped' and that Back does not also leave the results.
-- [ ] In Files, deleting /cache or /books should show the extra 'Main folder' confirm. Moving a file out of /data into /ships should show the 'Move system item' confirm.
-- [ ] Select mode (menu, Look up a word) should show the 'back, select, prev, next' hints, and 'cancel, done' once a range is extending.
-- [ ] Open the Wi-Fi password, Browser URL, Reminders, Focus and Settings keyboards in turn and confirm the shared keyboard starts clean each time.
-- [ ] 8A: With a GitHub OAuth app client ID built in (-DSHIPWRIGHT_GITHUB_CLIENT_ID): Settings > Connections > Sign in with GitHub shows the QR and user code; approving on a phone stores acct.github and the row appears (optional path; Harbor token push is the primary path).
-- [ ] 8A: Confirm the QR code of https://github.com/login/device scans from the e-ink screen at normal viewing distance.
-- [ ] 8A: Remove an account from Connections and confirm SECRET_LIST in Harbor no longer lists it.
-- [ ] 8A: Without a client ID build, the Connections screen reads 'Add a token in Harbor'.
-- [ ] 8C: Send a page from a terminal with shipwright-page (or curl to {base}/{topic}), then open Pages > Check now. The page should appear, marked new.
-- [ ] 8C: Answer a choice page on the device and confirm the agent receives {"v":1,"re":...,"choice":...} on {topic}-r.
-- [ ] 8C: Switch Wi-Fi off, answer a page, then turn Wi-Fi on. Check now should deliver the queued answer (status shows 'N answers waiting to send' until then).
-- [ ] 8C: Turn Auto-check on, leave the device awake for 15 minutes, send a page, and confirm the unread count goes up (shell background_tick hook).
-- [ ] 8E: Export the topic from Harbor, then run `shipwright-page ask "Test?" --choices yes,no --wait 900` from a terminal, answer on the device, and confirm the CLI prints the answer.
-- [ ] 8R: News: add a real feed from Manage feeds with the keyboard (Home > News or Settings > News feeds), then Refresh over Wi-Fi. Confirm headlines appear with source and age, and that Wi-Fi off still shows the saved list.
-- [ ] 8R: Open a headline with Ok and confirm the Browser loads the article, and that Back returns to the News list with the same row selected.
-- [ ] 8R: Try an HTTPS feed with a large body (a few hundred KB) and confirm the refresh does not trip the watchdog, internal memory stays above the 60 KB floor, and the CPU returns to base clock after.
-- [ ] 8R: Push /data/feeds.json from Harbor (or by SD card) including one bad entry, and confirm only the valid feeds appear in Manage feeds.
-- [ ] 8R: Check that non-ASCII headlines (accents, curly quotes) render legibly in the subset reader fonts, and note any missing glyphs.
-- [ ] 8B/8D: Send a GitHub token from Harbor, confirm it is listed without the token, and run the GitHub ship (copy github.lua from the Dock catalog to /ships first). Confirm a ship.link request opens Connections.
-- [ ] 8D: Run Set up Pages in Harbor, copy the snippet, run `shipwright-page ask` from a terminal, answer on the device.
-- [ ] 8D: Send Wi-Fi credentials from Harbor and join that network on the device.
-- [ ] 8D: Add a news feed in Harbor, open News on the device and refresh.
-- [ ] 8D: Change the lock screen preferences in Harbor, restart the device and see them applied (the panel sends lock.mode, lock.every and lock.quiet, the keys apps/lockscreen.cpp and sys/quietwake.cpp read).
-- [ ] 8X: Send a page with `shipwright-page ask "Deploy?" --choices yes,no --thread t1`, open Messages, confirm it shows as a received bubble, answer 'yes' from the quick-reply list, and confirm the CLI prints 'yes'.
-- [ ] 8X: Messages with Wi-Fi off: type a reply, confirm 'Saved. Will send when online'. Turn Wi-Fi on, press refresh (Left), confirm the reply reaches the agent and 'updated just now' shows.
-- [ ] 8X: Companion: with a reminder due within 24 hours, an event today and a cached forecast with rain, confirm each shows one row with the right icon and that Ok opens the matching app.
-- [ ] 8X: Check that Messages bubbles, side-key scrolling, and the outlined versus filled boxes look right on the real panel, in portrait.
-- [ ] 8G: In Harbor, create a Google OAuth web client ID with the Gmail API and Drive API enabled and Harbor's page address as an authorized JavaScript origin. Open the "Gmail and Drive" panel, sign in, press Send Gmail and Send Drive, then open Gmail and Drive on the device. Check the rows (subject or name, then sender or type, size and age), the detail screens and the status line "N messages · updated N min ago".
-- [ ] 8G: Confirm the device made no connection to Google (Gmail and Drive work with Wi-Fi off) and that no token appears in any /data file.
-- [ ] Integrator: confirm the new Home rows (Messages, Companion, Gmail, Drive) open without an SD card and their icons look right.
-- [ ] 8L: Settings > Lock screen: pick News headlines (add a feed first) and a saved Wi-Fi network, press Power to sleep, and confirm the lock page appears with the footer 'updated ... · NN%'.
-- [ ] 8L: Wait one interval (use 10 min) and confirm the screen changes by itself with no launcher flash. Check that /data/power.jsonl gained a line with "wake":"lock".
-- [ ] 8L: Quiet-wake refresh type: confirm the refresh on each timed wake is a clean (full-flash) refresh with no ghosting. Fast cannot be used after a deep-sleep reboot until the display HAL keeps its baseline.
-- [ ] 8L: S5 on device: after several quiet wakes, press Power and confirm Home opens normally and the boot count (sw.boot_try) is 0. Hold Back while a quiet wake happens and confirm the other firmware boots.
-- [ ] 8L: Press Power during a quiet wake (while the screen is refreshing or fetching) and confirm the normal Home appears and the device does not go straight back to sleep.
-- [ ] 8L: Sleep with the reader open, let one quiet wake pass, then press Power. Confirm the book reopens at the saved page (resume slot intact).
-- [ ] 8L: GitHub page: link GitHub (Connections or a token pushed from Harbor), pick GitHub issues, and confirm the issues appear after a wake. Confirm the footer says 'offline' with Wi-Fi switched off.
-- [ ] 8L: Weather page: set a place in the Weather app and confirm the page shows the current temperature and four days after a wake (hourly by default).
-- [ ] 8L: Current book page: read a book that has a cover, sleep, and confirm the cover, title and progress bar show. Check that /cache holds only one lock_cover_*.sbm.
-- [ ] 8L: Battery under 20 %: confirm quiet wakes skip the fetch and the footer says 'offline'. Enable Quiet hours, check there is no wake-up fetch between 22:00 and 07:00, and that Ship art mode behaves exactly as before.
-- [ ] 8L: Measure battery life with a 30 min live page against Ship art over a day, and compare with Diagnostics > Power.
-- [ ] 8L: Harbor lock screen panel: choose a mode, interval and quiet hours, send, restart, and confirm the device applies them (a backup taken afterwards must also restore in Harbor without unknown_key).
+```
+python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 backup --verify-existing /Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin
+python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 revert
+python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
+```
 
-## Phase 8.5
+- [ ] The backup verifies.
+- [ ] `revert` selects the CrossPoint bank. CrossPoint boots.
+- [ ] `status` shows app0 selected. Your books and settings on the card are intact.
 
-- [ ] N2 Coin: toss on the real panel. The Fast-refresh spin frames must not leave ghosting, and the Clean refresh on landing must leave the result face crisp.
-- [ ] N2 Coin: esp_random is only a true RNG while Wi-Fi or BT runs. Check that consecutive tosses look random with radios off (the microsecond timer is mixed in).
-- [ ] N2 Coin: the built-in Coin ship's art is written to /ships/art by Home on first scan. Confirm the art files exist, or install Coin from Dock.
-- [ ] N2 Coin: check the 300x300 coin art is legible and fits the content area between the chrome bars.
-- [ ] N2 Coin: confirm the picture loader reads /ships/art/<name>.sbm from the SD card at normal speed and frees its buffer when leaving the ship.
-- [ ] N4 Pages: Harbor > Pages > Set up Pages over BLE on the real device. It must succeed and show the 43-character key once. Reconnect and confirm SECRET_LIST shows Pages without any key.
-- [ ] N4 Pages: export the snippet (with SHIPWRIGHT_PAGE_KEY) and run `shipwright-page ask "Deploy?" --choices yes,no` against public ntfy.sh. Open the topic in a browser or the ntfy app and confirm the body is only an envelope ({"v":2,...}) with no readable title or text. The device shows the decrypted page and the CLI prints the answer. Open the `<topic>-r` topic and confirm the reply is an envelope too.
-- [ ] N4 Pages: run `curl -d '{"v":1,"title":"Forged"}' https://ntfy.sh/<topic>` from a second terminal. The device must not show it (plaintext refused when a key is set). Post a plaintext reply to `<topic>-r` while an `ask` waits; the CLI must ignore it.
-- [ ] N4 Pages: set up Pages without a key (older Harbor or a hand-made secret) and confirm plaintext pages still work.
-- [ ] N4/N6 Quiet hours: the default shows On, 23:00 to 07:00 in Settings > Lock screen > Quiet hours, and no wake happens inside the window. Edit the times, sleep, and check on the power log that the next wake lands at the edited end time.
-- [ ] N4 Low battery: with the battery below 20 % (unplugged) and a live lock screen mode, after sleeping confirm no timer wake is armed (no wake overnight). Plug in, sleep again, confirm wakes resume.
-- [ ] N4 Skipped wake (for example Wi-Fi off) with a live lock screen mode: the panel shows the cached page with the offline footer after a single refresh.
-- [ ] N4 Pages auto-check on: keep reading while the 15 minutes pass. Page turns must not stall, and the check runs after you leave the reader.
-- [ ] N5 Fresh install without /data/settings.json: the reader opens in Serif with Normal line spacing and Settings shows Font Serif and Line spacing Normal; an existing settings.json with mono/roomy keeps them.
-- [ ] N5 Card with no /data/feeds.json: News shows the 9 preset feeds (3 Indian, 3 world, 3 tech) and a headline fetch over Wi-Fi works; delete all feeds, reboot, and the list stays empty.
-- [ ] N5 Stocks shows the 7 default symbols (^NSEI, ^BSESN, RELIANCE.NS, TCS.NS, HDFCBANK.NS, INFY.NS, ICICIBANK.NS) and says to set a data source until one is stored; with a working proxy URL the ^ symbols fetch correctly.
-- [ ] N5 After pushing the repo and running pages.yml once: Harbor loads at https://sksenapati007.github.io/shipwright/, installs as a PWA, works offline, and its default Dock catalogue lists the 6 ships; the device Dock default URL fetches the same catalogue.
-- [ ] N5 Harbor Books against a real device: open a sub-folder, upload an EPUB into it and into a new sub-folder, and confirm the reader finds those books.
-- [ ] N5 Create the Google OAuth client ID with docs/guides/GOOGLE-CLIENT-ID.md using the GitHub Pages origin and confirm Calendar, Gmail and Drive sign-in work.
-- [ ] N6 Wi-Fi password entry: the masked password can be revealed and hidden again, and the keyboard feels right on the panel.
-- [ ] N6 Quiet hours picker: open Settings > Lock screen > Quiet hours, change From and To in 15 minute steps, and confirm the values persist after a restart.
-- [ ] N6 Connect folder: pin an item from Connect to Home, confirm Back returns to Connect, and that each Connect screen's hint bar says 'back'.
-- [ ] N6 Diagnostics: confirm the hint bar and chrome look right on the real panel.
-- [ ] N6 Quiet hours default: a fresh install shows Quiet hours On.
-- [ ] N1 Now Reading: with a book open recently, check the cover, progress and times on the panel; Left opens Settings on the Reading group; Back opens the reader menu.
-- [ ] N1 Reading Stats: boxed All Books, Time of Day and Day of Week panels are legible and aligned on the real panel.
+## Phase 9 (added by the Phase 9 group 1 integration)
+
+### P9.1 Update screen and SD update
+- [ ] With a valid /update/shipwright.bin and .sha256 on the card, run Settings > Update > Update from the card; hold Ok on the fallback warning; it should write, verify, show "Update installed", and Ok should restart into the new bank.
+- [ ] Time hal::ota::begin(): esp_ota_begin with an unknown size erases the whole 6.4 MB bank in one blocking call, possibly tens of seconds, which could trip the task watchdog; if it does, ota_esp32.cpp needs a chunked or erase-as-you-go begin (HAL change request).
+- [ ] Confirm esp_ota_end() accepts our image, the new bank boots with state NEW and the self-test confirms it; check the otadata sector alternation with shipwright_flash.py status.
+- [ ] Corrupt one byte of the update file: the update must fail at the checksum step and change nothing.
+- [ ] Pull power during the Writing stage: the device must still boot the old bank, and shipwright_flash.py revert must restore CrossPoint.
+- [ ] Boot other firmware with CrossPoint in the other bank (should switch and restart) and with an erased bank (should refuse).
+- [ ] Update from the Dock over real Wi-Fi once a catalogue carries a firmware entry (fw/shipwright-x4c.bin, version 0.0.1).
+- [ ] Confirm the device does not idle-sleep mid-update.
+
+### P9.2 Release artefacts
+- [ ] Before the first real install, run `python tools/shipwright_flash.py ... install dist/shipwright-x4c.bin` only after the verified backup, and compare dist/shipwright-x4c.bin.sha256 with SHA256SUMS.
+- [ ] Copy dist/sdcard.zip contents to a FAT32 card and confirm the built-in ships and the coin art appear on the device.
+- [ ] Deploy dist/harbor to GitHub Pages and dist/dock to the Dock base URL (https://sksenapati007.github.io/shipwright/dock/ by default, or set SHIPWRIGHT_BASE); confirm the Update screen reads the catalogue firmware entry.
+- [ ] Pre-flash host dry run: `SHIPWRIGHT_REAL_BACKUP=<backup file> pytest tools/tests/test_real_backup.py` (passed on 14 Nov).
+
+### P9.3 Hindi reader
+- [ ] Open /books/hindi.epub (copy firmware/test/test_deva/hindi.epub to the card). Chapter 1 must show conjuncts and matras like goldens deva_c1_s1 and deva_c1_s3 (ज्ञान, पुत्र, सूक्ष्म, श्री, ि left of its consonant, reph in र्ण, ँ and ं). At 19 px check ज्ञ and thin matras.
+- [ ] Check the shirorekha is unbroken across syllable boundaries; record any one-pixel gap.
+- [ ] Time the first page of hindi.epub chapter 3 at text size 1 (HarfBuzz once per distinct syllable, cached).
+- [ ] After 30 Hindi pages, Home > Diagnostics: expect about 41 KB more PSRAM used while a Hindi book is open and no internal heap change beyond a few hundred bytes.
+- [ ] App task stack: check the high-water mark after paging Hindi chapter 3 at the largest text size; real margin required.
+- [ ] Select a Hindi word (notes and highlight): underline under the word; Notes export contains real Hindi text.
+- [ ] Search the Hindi book for a Latin word (for example Tulsidas): the hit page opens at the right place.
+- [ ] Switch to the Mono face and back, change size and justification, close and reopen: identical pages, no PSRAM leak.

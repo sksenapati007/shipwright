@@ -1,5 +1,6 @@
 #include <climits>
 #include "reader/search.h"
+#include "text/deva.h"
 
 #include <string.h>
 
@@ -145,7 +146,13 @@ void page_text(const freeink::book::Page& pg, std::string* out) {
         *out += ' ';
       }
     }
-    out->append(r.text, r.len);
+    char buf[256];
+    for (size_t off = 0; off < r.len;) {  // atoms (Devanagari syllables) back to Unicode, in bounded pieces
+      size_t n = r.len - off > 64 ? 64 : r.len - off;
+      while (off + n < r.len && ((unsigned char)r.text[off + n] & 0xC0) == 0x80) n++;  // never split a codepoint
+      out->append(buf, deva::unfold_utf8(r.text + off, n, buf, sizeof buf));
+      off += n;
+    }
     last_y = r.baselineY;
   }
 }

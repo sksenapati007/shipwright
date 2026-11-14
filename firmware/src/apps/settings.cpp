@@ -24,6 +24,7 @@
 #include "sys/cardcheck.h"
 #include "sys/crash.h"
 #include "sys/quietwake.h"
+#include "apps/update.h"
 #include "sys/radio.h"
 #include "sys/reset.h"
 #include "sys/safemode.h"
@@ -1007,7 +1008,7 @@ const ui::Screen lock_page_screen = {lock_enter, lock_key, nullptr, lock_draw, n
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kUpdate, kRows };
 
 char g_vals[1][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
@@ -1033,7 +1034,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen", "Update"};
   out->label = labels[i];
   char* v = g_vals[0];
   v[0] = 0;
@@ -1063,6 +1064,7 @@ void row(void*, int i, ui::ListView::Row* out) {
     case kConnections: snprintf(v, sizeof g_vals[0], "Accounts and sign-in"); break;
     case kNewsFeeds: snprintf(v, sizeof g_vals[0], "Add or remove feeds"); break;
     case kLock: snprintf(v, sizeof g_vals[0], "%s", sys::quietwake::mode_label(sys::quietwake::mode())); break;
+    case kUpdate: snprintf(v, sizeof g_vals[0], "From the card or the Dock"); break;
     case kAbout: snprintf(v, sizeof g_vals[0], "%s", version::VERSION); break;
     default: break;
   }
@@ -1110,6 +1112,7 @@ void activate(int i) {
     case kConnections: push(&connections_screen); return;
     case kNewsFeeds: apps::news::open_feeds(); return;
     case kLock: push(&lock_page_screen); return;
+    case kUpdate: push(&apps::shell::update_screen); return;
     default: return;
   }
   sys::settings::save();
@@ -1144,7 +1147,7 @@ void leave() { g_active = false; }
 void draw() {
   if (!g_active) return;
   using ui::chrome::Painter;
-  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor", "folder", "github", "message", "moon"};
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor", "folder", "github", "message", "moon", "download"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Settings");
@@ -1177,7 +1180,7 @@ void draw() {
     sr.sub = r.value;
     sr.two_line = true;
     sr.selected = i == sel;
-    sr.chevron = i == kTime || i == kFast || i == kDiag || i == kCard || i == kCrash || i == kBackup || i == kReset || i == kConnections || i == kNewsFeeds || i == kLock;
+    sr.chevron = i == kTime || i == kFast || i == kDiag || i == kCard || i == kCrash || i == kBackup || i == kReset || i == kConnections || i == kNewsFeeds || i == kLock || i == kUpdate;
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);
   }

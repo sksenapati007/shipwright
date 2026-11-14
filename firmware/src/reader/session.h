@@ -17,6 +17,8 @@
 #include <layout/ChapterLayout.h>
 
 #include "budget.h"
+#include "text/deva_chain.h"
+#include "text/deva_font.h"
 #include "reader/book_io.h"
 #include "reader/pager.h"
 
@@ -48,6 +50,10 @@ bool builtin_fonts(FontSet* out);
 // The "Mono" reader face: embedded JetBrains Mono Regular/Bold (platformio.ini embed_files; host: <fonts>/JetBrainsMono/).
 // There is no mono italic: the italic slot reuses Regular. ponytail: no mono italic, upgrade path: vendor the Italic TTF.
 bool builtin_fonts_mono(FontSet* out);
+// Noto Serif Devanagari Regular/Bold (subset U+0900-097F), for Hindi book text (text/deva.h). There is no italic: the
+// italic slot is unused. Device: embedded like the others (platformio.ini embed_files; false until linked in, and then
+// Hindi text shows no glyphs but everything else is unchanged). Host: <fonts>/subset/NotoSerifDevanagari-*.ttf.
+bool builtin_fonts_deva(FontSet* out);
 
 // Arena sizes; default is budget.h (tests shrink them to force exhaustion).
 struct Sizes {
@@ -175,11 +181,13 @@ class Session {
   FsCacheStorage cache_;
   freeink::book::Book book_;
   freeink::font::Arena book_arena_, scratch_, index_;
-  freeink::font::Arena glyph_[3];
-  void* blocks_[4] = {};  // PSRAM blocks: book, scratch, glyph cache (split over the 3 faces), page index
+  freeink::font::Arena glyph_[5];  // Latin regular/italic/bold, Devanagari regular/bold
+  void* blocks_[4] = {};  // PSRAM blocks: book, scratch, glyph cache (split over the 5 faces), page index
   size_t alloc_total_ = 0;
   freeink::font::TtfFont ttf_[3];
-  freeink::book::FontChain chain_;
+  deva::Face deva_[2];
+  deva::Chain chain_;
+  FontSet deva_set_;
 
   uint16_t spine_n_ = 0;
   uint32_t* spine_size_ = nullptr;  // uncompressed bytes per spine item (book arena)

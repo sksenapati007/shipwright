@@ -144,6 +144,11 @@ default I used so work could continue. Change any default and I will apply it.
 36. **Old commit identity.** **Answer (14 Nov):** Rewrite the author of all existing commits to catchshubu and the
     GitHub noreply address after Phase 9, before the first push.
 
+37. **AQI scale.** The weather screens will show sunrise, sunset and the air quality index. Which AQI scale is the
+    default? *Default:* US AQI. Options in Settings: Indian AQI (CPCB, calculated from pollutant values, an estimate)
+    or European AQI.
+    **Answer (14 Nov):** US AQI is the default (recommended option). Indian (CPCB estimate) and European stay in Settings.
+
 ## Decisions taken without you (autonomous run)
 
 - 2026-11-14: Phase 5.5 split into 5.5a (fonts, size, alignment, status bar, relative time, invert, remap) and
@@ -194,4 +199,5 @@ default I used so work could continue. Change any default and I will apply it.
 | 7.5 | Reader+: library and in-book search, StarDict dictionary, highlights and notes (export), reading stats, landscape reading, file manager, grouped Home. Image 3.17 MB | (this commit) |
 | 8 | Connections, GitHub ship, Pages over ntfy, Messages, Companion, 7 lock screen options with quiet wake, RSS/News, Gmail/Drive snapshots, Analytics; DRAM freed (127.2 KB). Image 3.24 MB | (this commit) |
 | 8.5 | Now Reading + Reading Stats redesign, Coin ship (built in), Pages AES-256-GCM end-to-end, hosting on sksenapati007.github.io, Serif default, NSE/BSE symbols, verified preset feeds, guides, Home Connect folder, masked password, quiet hours page, DRAM gate 130 KB (122.6 KB used). Image 3.31 MB | (this commit) |
-| 9 | Devanagari, on-device update, docs, release, IRAM trace, backup dry run; then the Opus safety audit | running |
+| 9 | On-device update with CrossPoint warning, docs (INSTALL/RECOVERY/README/checklist), release.sh, Hindi (HarfBuzz tiny), IRAM trace (core BLE, nothing to move), real-backup dry run passed. Image 3.83 MB, DRAM 125.4/130 KB | (this commit) |
+| 9.1 | Safety audit (Opus), fixes, sunrise/sunset + AQI, OTA erase watchdog fix | running |

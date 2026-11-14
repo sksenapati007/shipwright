@@ -5,3 +5,4 @@ jsonschema==4.26.0
 pillow==13.0.0
 fonttools==4.68.0
 tzdata==2026.6
+uharfbuzz==0.57.0

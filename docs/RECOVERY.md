@@ -23,7 +23,7 @@ and retry step 2.
 4. **Manual download mode. Verified by the owner on this unit (14 Nov 2026).** Hold the upper side key (GPIO0) while the
 chip takes a hardware reset, then run step 2. The owner used this method to recover the device from a SnailOS image that did
 not boot and reflash CrossPoint. FreeInk documents GPIO0 as a strap pin but does not document this procedure, and documents
-no reset pinhole. A harmless re-check is still in the first on-device session (enter the mode, run `check`, reset).
+no reset pinhole. A harmless re-check is in the first on-device session (enter the mode, run `check`, reset).
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 check
@@ -41,6 +41,11 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 `revert` refuses (and says why) when the backed-up bank is damaged. Re-run `backup --verify-existing` against the backup file
 to see which region differs. As long as the bootloader and partition table are intact (the installer never touches them),
 the device stays recoverable over USB.
+
+## If an update from the SD card or Dock fails
+
+The Update app checks the sha256 and the image before it writes. A failed or interrupted update leaves the running bank selected.
+If the new bank does not boot, hold Back while waking (step 1). If that fails, use step 2.
 
 ## Facts worth knowing
 

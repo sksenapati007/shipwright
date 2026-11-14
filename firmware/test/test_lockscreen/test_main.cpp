@@ -792,8 +792,9 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   sh::push(&sh::settings_screen);
   sh::loop_once();
   // Settings list: the Lock screen row is the last one
-  sh::stack().key(Key::Prev, false);  // the list wraps: Prev from the first row is the last row
-  sh::stack().key(Key::Ok, false);  // the first row after wrapping to the end is the last row: Lock screen
+  sh::stack().key(Key::Prev, false);  // the list wraps: Prev from the first row is the last row (Update, Phase 9)
+  sh::stack().key(Key::Prev, false);  // the row before it: Lock screen
+  sh::stack().key(Key::Ok, false);
   sh::loop_once();
   check_golden("lock_settings");
   sh::stack().key(Key::Ok, false);  // Ship art -> Todo list

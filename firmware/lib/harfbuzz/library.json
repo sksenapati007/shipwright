@@ -1,0 +1,27 @@
+{
+  "name": "harfbuzz",
+  "version": "11.2.1",
+  "description": "HarfBuzz 11.2.1 text shaping engine, pruned to the OpenType layout core (no draw/paint/CFF/subset or platform back ends), built HB_TINY in one translation unit. License: MIT (old MIT), see COPYING.",
+  "homepage": "https://github.com/harfbuzz/harfbuzz",
+  "license": "MIT",
+  "x-source-url": "https://github.com/harfbuzz/harfbuzz/releases/download/11.2.1/harfbuzz-11.2.1.tar.xz",
+  "x-source-sha256": "093714c8548a285094685f0bdc999e202d666b59eeb3df2ff921ab68b8336a49",
+  "platforms": "*",
+  "frameworks": "*",
+  "build": {
+    "srcDir": "src",
+    "srcFilter": [
+      "-<*>",
+      "+<hb_tu.cc>"
+    ],
+    "flags": [
+      "-DHB_TINY",
+      "-DHB_CUSTOM_MALLOC",
+      "-fno-rtti",
+      "-fno-exceptions",
+      "-fno-threadsafe-statics",
+      "-Wno-unused-parameter",
+      "-Wno-missing-field-initializers"
+    ]
+  }
+}

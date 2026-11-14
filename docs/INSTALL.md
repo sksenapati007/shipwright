@@ -1,21 +1,30 @@
 # Installing Shipwright OS (Xteink X4 Classic)
 
-Status: v0, written for the Phase 1 bring-up image. Read `RECOVERY.md` first and keep it open.
+Read `RECOVERY.md` first. Keep it open while you install.
 
-What the installer does, in one paragraph: it reads the device (read-only preflight), makes a verified full backup, then writes
-the Shipwright image into the spare OTA bank only. CrossPoint stays in its own bank. Selecting the new bank is a single
-otadata write, so the old firmware is always one `revert` away. The bootloader and partition table are never written.
-There is no flag that skips the backup or the preflight.
+## What the installer does
+
+1. It reads the device. This step only reads.
+2. It makes a verified full backup.
+3. It writes the Shipwright image into the spare OTA bank only.
+4. It selects the new bank with one otadata write.
+
+CrossPoint stays in its own bank. The old firmware is always one `revert` away.
+The installer never writes the bootloader or the partition table. It never touches eFuses.
+No flag skips the backup or the preflight.
 
 ## Requirements
 
-- macOS, the repo at `/Users/admin/Documents/snailos-rea/shipwright`, Python 3.12 venv at `.venv`.
-- USB cable to the X4. The device shows up as `/dev/cu.usbmodem1101` (check with `ls /dev/cu.usbmodem*`, device awake).
-- An image built for this board: `dist/shipwright-x4c-bringup.bin`.
+- A Mac with Python 3.12. The repo is at `/Users/admin/Documents/snailos-rea/shipwright`.
+- A USB cable to the X4. The device appears as `/dev/cu.usbmodem1101`. Check with `ls /dev/cu.usbmodem*` while the device is awake.
+- An image built for this board:
+  - `dist/shipwright-x4c-bringup.bin` is the small bring-up image. Use it first.
+  - `dist/shipwright-x4c.bin` is the full image. `scripts/release.sh` builds it.
+- A microSD card (FAT32) for books, ships and `/data`.
 
-## Steps
+## Prepare
 
-All commands run from the repo root with the venv active.
+Run all commands from the repo root. Keep the venv active.
 
 ```
 cd /Users/admin/Documents/snailos-rea/shipwright
@@ -23,58 +32,101 @@ source .venv/bin/activate
 python -m pip install -r tools/requirements.txt
 ```
 
-1. Read-only preflight. Checks chip, flash size, PSRAM, eFuses, partition table and board tag. Exit code 1 means refused; nothing was written.
+Close any serial monitor before you run the installer.
+
+## Steps
+
+### 1. Read-only preflight
+
+The preflight checks the chip, flash size, PSRAM, eFuses, partition table and board tag.
+Exit code 1 means it refused. Nothing was written.
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 check
 ```
 
-If the live firmware carries no board tag the preflight refuses until you add `--i-confirm-board x4c` (only if you are sure the
-device is an X4 Classic).
+If the live firmware has no board tag, the preflight refuses. Add `--i-confirm-board x4c` only when you are sure the device is an X4 Classic.
 
-2. Verified backup. Reads the whole 16 MB twice and compares chunk hashes, or verifies an existing backup file against a fresh read
-(every region except nvs must match).
+### 2. Verified backup
+
+Make a fresh backup. The installer reads the whole 16 MB twice and compares chunk hashes.
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 backup
+```
+
+You can also verify an existing backup file against one fresh read. Every region except `nvs` must match.
+
+```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 backup --verify-existing /Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin
 ```
 
-3. Install. Writes only the spare bank, in 1 MB pieces, each read back and hash-compared, then writes otadata last.
+Keep the backup file. It is the only copy of the original firmware for this unit.
+
+### 3. Install
+
+The installer writes only the spare bank. It writes in 1 MB pieces. It reads each piece back and compares the hash. It writes otadata last.
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwright-x4c-bringup.bin
 ```
 
-If the table has no spare bank (both banks hold a bootable image) the installer refuses unless you pass `--replace-fallback`.
+Use the full image the same way:
 
-4. Look at the result at any time.
+```
+python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwright-x4c.bin
+```
+
+If both banks hold a bootable image, the installer refuses. Pass `--replace-fallback` only when you accept that it replaces the fallback image.
+
+### 4. Look at the result
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 ```
 
-5. Go back to the original firmware, or pick a bank by hand (otadata only, after that bank validates).
+### 5. Go back, or pick a bank
+
+`revert` selects the backed-up firmware again. It writes otadata only.
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 revert
+```
+
+`select` picks a bank by hand. It writes otadata only, and only after that bank validates.
+
+```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 select app0
 ```
 
-## What a successful install looks like
+## What a good install looks like
 
-- The installer reports the target bank, each 1 MB piece verified, and a new otadata entry with state NEW; then the device resets.
-- Shipwright boots straight into Diagnostics. It confirms the boot only after its self-test passes.
-- If the self-test fails, three unconfirmed boots happen, or Back is held while waking, the other bank is selected again.
+- The installer reports the target bank, each verified 1 MB piece, and a new otadata entry with state NEW. Then the device resets.
+- The bring-up image boots into Diagnostics. The full image boots to Home.
+- Shipwright confirms the boot only after its self-test passes.
+- If the self-test fails, or three boots stay unconfirmed, or you hold Back while waking, the other bank is selected again.
 
 ## What the installer refuses (zero writes)
 
-Wrong chip, flash not 16 MB, no 8 MB PSRAM, any eFuse security field non-zero, a board tag naming another board, a partition
-table that is not the recognised dual-OTA layout, an image without exactly one board marker, wrong chip id, bad checksum,
-too large for the bank, or a non-Shipwright image in either bank that differs from the verified backup.
+- Wrong chip.
+- Flash is not 16 MB.
+- No 8 MB PSRAM.
+- Any eFuse security field is not 0.
+- A board tag that names another board.
+- A partition table that is not the recognised dual-OTA layout.
+- An image without exactly one board marker, with the wrong chip id, with a bad checksum, or too large for the bank.
+- A non-Shipwright image in either bank that differs from the verified backup.
 
-Hardware steps and the results to send back are listed in `ON-DEVICE-CHECKLIST.md`.
+## Later updates
 
-## See also
+After the first install you do not need a cable.
 
-Publishing Harbor and the Dock catalogue is in [PUBLISH.md](PUBLISH.md); step-by-step guides are in [guides/](guides/).
+- Copy `dist/shipwright-x4c.bin` to the card as `/update/shipwright.bin`, and copy `dist/shipwright-x4c.bin.sha256` to `/update/shipwright.bin.sha256`. The device reads only the first 64 hex characters of the .sha256 file, so the filename inside it does not matter. Without the .sha256 file the update is refused ("Checksum file missing"). Open the Update app.
+- Or open the Update app and choose the Dock `firmware` entry.
+
+Both ways check the sha256 and the image before they write. A failed update leaves the running bank selected.
+
+## Next
+
+The hardware checks and the results to send back are in `ON-DEVICE-CHECKLIST.md`.
+Publishing Harbor and the Dock catalogue is in [PUBLISH.md](PUBLISH.md). Step-by-step guides are in [guides/](guides/).

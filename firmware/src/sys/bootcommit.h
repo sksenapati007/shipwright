@@ -33,4 +33,18 @@ void confirm();
 // Restart = caller shows the reason (if the panel works) and restarts; Continue = no valid other bank.
 Action on_selftest_fail(const char* reason);
 
+// ---- on-device update and "Boot other firmware" (Phase 9, apps/update) ----
+enum class Switch { Ok, NoOtherBank, Refused, WriteFailed };
+const char* switch_name(Switch r);
+
+// "Boot other firmware": selects the bank that is not running with state VALID. Refuses (Refused, zero writes)
+// unless that bank passes imagecheck (marker not required: it may hold CrossPoint).
+Switch boot_other();
+
+// Last step of an on-device update. `bank_index` is the index in hal::ota::banks() of the freshly written bank. It must
+// not be the running bank and must pass imagecheck WITH the Shipwright board marker (re-checked here, so no caller can
+// switch to an unchecked image). Selects it with state NEW (the next boot self-tests and confirms) and clears
+// sw.boot_try. Refused / NoOtherBank = zero otadata writes.
+Switch commit_update(int bank_index);
+
 }  // namespace sys::bootcommit

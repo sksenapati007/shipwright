@@ -5,6 +5,7 @@
 #include <new>
 
 #include "apps/browser.h"
+#include "apps/update.h"
 #include "apps/companion.h"
 #include "apps/connections.h"
 #include "apps/drive.h"
@@ -628,7 +629,7 @@ Flow loop_once() {
     } else g_stack.key(e.key, e.held);
   }
   // S5: an unconfirmed boot must not sleep (each wake counts as a boot try); sleep once the self-test has finished.
-  if (usb_drive_active() || wifi_transfer_active()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
+  if (usb_drive_active() || wifi_transfer_active() || update_busy()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
   if (g_sleep_req && dg().self_test() != SelfTest::Pending) sleep_now();
   g_stack.tick();
   harbor_background_tick();
@@ -642,7 +643,7 @@ Flow loop_once() {
   in.usb_host = hal::power::usb_host();
   in.stay_awake_usb = sys::settings::get_int("sleep.usb_awake", 1) != 0;
   if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active() && !apps::clock::keeps_awake() &&
-      !wifi_transfer_active() && !harbor_busy()) {
+      !wifi_transfer_active() && !harbor_busy() && !update_busy()) {
     g_sleep_kind = SleepKind::Idle;
     sleep_now();
   }

@@ -1,0 +1,12 @@
+Noto Serif Devanagari v2.006 (SIL OFL 1.1, see OFL.txt), Copyright 2022 The Noto Project Authors
+(https://github.com/notofonts/devanagari).
+URL: https://github.com/notofonts/devanagari/releases/download/NotoSerifDevanagari-v2.006/NotoSerifDevanagari-v2.006.zip
+sha256 of the zip: b823456dfaf6ef8b438eeb906da42effe01927add1e3416ecc86c99c5f1cf098
+Files taken from NotoSerifDevanagari/full/ttf/ (unmodified):
+  NotoSerifDevanagari-Regular.ttf  sha256 e3aafe3baf7d8601b2c895fd10ee74ad6b108dad0f7617c3211f6fc7d7d2aada
+  NotoSerifDevanagari-Bold.ttf     sha256 4e0bcf1dced06476ca166344e6e6b56288ff47e89b7d03326578d559e7437387
+What the reader embeds are the subsets in ../subset/ (scripts/subset_fonts.py, fontTools pyftsubset): U+0900-097F, U+1CD0-1CFF,
+U+200C, U+200D, U+25CC, every layout feature kept (the HarfBuzz shaper needs GSUB and GPOS), hinting dropped:
+  subset/NotoSerifDevanagari-Regular.ttf  160,872 bytes  sha256 279dddb10b7b84c996913089fe5b96a7e2543b72ede4734bc47f982092d05c6d
+  subset/NotoSerifDevanagari-Bold.ttf     149,208 bytes  sha256 a7cd4fe2eee171e3bd1044f3932db65dd3a98f228e846b38b1371ac75779bb9e
+Italic is not provided: Devanagari has no italic, the italic slot falls back to Regular.
