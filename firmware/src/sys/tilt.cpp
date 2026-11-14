@@ -131,6 +131,7 @@ void live(const char* fmt, ...) {
   sys::log_sink()(b);
 }
 uint32_t g_live_ms = 0;
+Stats g_stats;
 
 void apply_mode() {
   Config c = g_det.config();
@@ -152,21 +153,27 @@ bool hold(Holder h) {
   static uint32_t s_fail_ms = 0;  // the reader retries every loop pass: one failure line per 5 s
   const bool say = hal::clock::millis() - s_fail_ms >= 5000;
   if (!hal::imu::present()) {
+    g_stats.state = -1;
     if (say) {
       s_fail_ms = hal::clock::millis();
       live("tilt: hold %d: no IMU (begin failed or WHO_AM_I mismatch)", (int)h);
+      SW_LOG("tilt: hold %d: no IMU", (int)h);
     }
     return false;
   }
   if (!g_running) {
     if (!hal::imu::start(25)) {
+      g_stats.state = -2;
       if (say) {
         s_fail_ms = hal::clock::millis();
         live("tilt: hold %d: IMU wake failed", (int)h);
+        SW_LOG("tilt: hold %d: IMU wake failed", (int)h);
       }
       return false;
     }
     live("tilt: hold %d: IMU awake", (int)h);
+    SW_LOG("tilt: hold %d: IMU awake", (int)h);
+    g_stats.state = 1;
     g_running = true;
     g_det.reset();
     g_pending = Gesture::None;
@@ -210,15 +217,22 @@ void tick() {
     static float s_peak = 0.f;
     const float mag = sqrtf(ax * ax + ay * ay + az * az);
     const float lat = mag > 0 ? asinf(fmaxf(-1.f, fminf(1.f, ax / mag))) * 57.2958f : 0.f;
+    g_stats.lateral = lat;
+    g_stats.from_rest = g_det.lateral_deg();
     if (fabsf(lat) > 8.f) {
       if (fabsf(lat) > fabsf(s_peak)) s_peak = lat;
     } else if (s_peak != 0.f) {
       live("tilt: excursion peak %.0f deg", s_peak);
+      SW_LOG("tilt: excursion peak %.0f deg", s_peak);
+      g_stats.last_peak = s_peak;
       s_peak = 0.f;
     }
   }
   if (g != Gesture::None) {
     live("tilt: gesture %s", g == Gesture::Next ? "next" : "prev");
+    SW_LOG("tilt: gesture %s", g == Gesture::Next ? "next" : "prev");
+    if (g == Gesture::Next) g_stats.next++;
+    else g_stats.prev++;
     g_pending = g;
     g_activity++;
   }
@@ -231,6 +245,7 @@ void tick() {
   }
 }
 uint32_t activity_seq() { return g_activity; }
+Stats stats() { return g_stats; }
 
 Gesture take_gesture() {
   const Gesture g = g_pending;

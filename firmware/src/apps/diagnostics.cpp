@@ -24,6 +24,7 @@
 #include "sys/powerlog.h"
 #include "sys/radio.h"
 #include "sys/settings.h"
+#include "sys/tilt.h"
 #include "sys/watchdog.h"
 #include "version.h"
 
@@ -237,13 +238,15 @@ bool Diagnostics::track(uint8_t raw) {
   return true;
 }
 
+int Diagnostics::page() { return g_page; }
+
 bool Diagnostics::on_event(const input::Event& e) {
   if (e.key == input::Key::None) return false;
   last_event_ = e;
   have_event_ = true;
   fail_screen_ = false;
-  if (e.held && e.key == input::Key::Right && g_page == 0) g_page = 1;
-  else if (e.held && e.key == input::Key::Left && g_page == 1) g_page = 0;
+  if (e.held && e.key == input::Key::Right && g_page < 2) g_page++;   // 0 Diagnostics, 1 Power, 2 Tilt test
+  else if (e.held && e.key == input::Key::Left && g_page > 0) g_page--;
   logf("key: %s%s", key_name(e.key), e.held ? " held" : "");
   if (e.key == input::Key::Ok && e.held) run_tiers();
   return true;
@@ -281,6 +284,46 @@ Flow Diagnostics::loop_once() {
 
 // Power page: same direct-draw rationale as draw() below (Diagnostics must not depend on the display-list arena).
 namespace {
+// Diagnostics > Tilt test (session 1): the numbers to tune tilt-to-turn, readable on the device without a cable.
+void draw_tilt() {
+  using gfx::Font;
+  namespace L = ui::layout;
+  namespace S = sys::tilt::service;
+  const int M = L::MARGIN;
+  gfx::Target t(hal::display::fb());
+  t.clear();
+  ui::chrome::Painter chrome(hal::display::fb());
+  sysui::top_bar(chrome, "Tilt test");
+  sysui::hint_bar(chrome, "back", "", "power", "");
+  const S::Stats st = S::stats();
+  const sys::tilt::Config c = S::detector().config();
+  char buf[96];
+  int y = L::TOP_H + L::DIAG_TOP;
+  const int step = L::DIAG_STEP + 10, vx = L::DIAG_VALUE_X + 40;  // Body labels are wider than the Small ones
+  auto row = [&](const char* label, const char* value) {
+    t.text(M, y, label, Font::Body);
+    t.text(vx, y, value, Font::Body);
+    y += step;
+  };
+  row("Sensor", st.state == 1 ? "QMI8658 on" : st.state == -1 ? "not found" : st.state == -2 ? "wake failed" : "starting");
+  snprintf(buf, sizeof buf, "%+.0f deg", st.lateral);
+  row("Sideways", buf);
+  snprintf(buf, sizeof buf, "%+.0f deg", st.from_rest);
+  row("From rest", buf);
+  snprintf(buf, sizeof buf, "%+.0f deg", st.last_peak);
+  row("Last peak", buf);
+  snprintf(buf, sizeof buf, "next %lu   back %lu", (unsigned long)st.next, (unsigned long)st.prev);
+  row("Gestures", buf);
+  snprintf(buf, sizeof buf, "%.0f deg in %lu ms", c.threshold_deg, (unsigned long)c.max_gesture_ms);
+  row("Needs", buf);
+  y += 12;
+  t.text(M, y, "Hold the device as for reading.", Font::Small);
+  y += 28;
+  t.text(M, y, "Tilt the right edge down, then the left.", Font::Small);
+  y += 28;
+  t.text(M, y, "Tell us the peaks and the gesture counts.", Font::Small);
+}
+
 void draw_power() {
   using gfx::Font;
   namespace L = ui::layout;
@@ -291,7 +334,7 @@ void draw_power() {
   char buf[96], a[16], b[16], c[16];
   ui::chrome::Painter chrome(hal::display::fb());
   sysui::top_bar(chrome, "Power");
-  sysui::hint_bar(chrome, "back", "", "diag", "");
+  sysui::hint_bar(chrome, "back", "", "diag", "hold: tilt");
 
   int y = L::TOP_H + L::DIAG_TOP;
   const int step = L::DIAG_STEP, vx = L::DIAG_VALUE_X;
@@ -359,6 +402,10 @@ void Diagnostics::draw() {
 
   if (g_page == 1) {
     draw_power();
+    return;
+  }
+  if (g_page == 2) {
+    draw_tilt();
     return;
   }
 

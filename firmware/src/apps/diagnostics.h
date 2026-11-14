@@ -49,6 +49,7 @@ class Diagnostics {
   // One debounced key event. Returns true when the page needs a redraw. Hold Ok times the refresh tiers.
   bool on_event(const input::Event& e);
   bool failed_screen() const { return fail_screen_; }
+  static int page();  // 0 Diagnostics, 1 Power, 2 Tilt test
 
   // Boot flow steps 2-6. Step 1 (power rails, USB PHY restore, Serial) is device-only and lives in main.cpp.
   Flow boot();

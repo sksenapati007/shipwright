@@ -53,7 +53,18 @@ class Detector {
 };
 
 namespace service {
-enum class Holder : uint8_t { Reader, Ship, kCount };
+enum class Holder : uint8_t { Reader, Ship, Diag, kCount };  // Diag: Diagnostics > Tilt test page
+// Tuning numbers for the Diagnostics > Tilt test page (session 1: the USB cable is a pogo connector, so the test
+// must be readable on the device). Raw sideways angle from level, the peak of the last excursion past 8 deg, the
+// gesture counts since boot, and the last hold result.
+struct Stats {
+  float lateral = 0.f;      // raw sideways angle, degrees (from level, not from rest)
+  float from_rest = 0.f;    // detector's smoothed angle from its rest pose
+  float last_peak = 0.f;    // peak of the last finished excursion
+  uint32_t next = 0, prev = 0;
+  int state = 0;            // 0 never held, 1 awake, -1 no IMU, -2 wake failed
+};
+Stats stats();
 bool available();                // IMU present on this board
 bool hold(Holder h);             // wake the IMU for this holder; false (and inert) when absent. Idempotent.
 void release(Holder h);          // last release puts the IMU back to sleep

@@ -682,6 +682,30 @@ void test_diagnostics_is_not_restored_after_sleep_and_back_leaves() {
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
 }
 
+// Diagnostics > Tilt test (session 1): hold Right twice from Diagnostics; the page holds the IMU and shows the numbers;
+// leaving with Back releases it.
+void test_diagnostics_tilt_page_holds_and_releases_the_imu() {
+  H::imu_set_present(true);
+  H::imu_set_accel(0.0f, 0.0f, 1.0f);
+  sh::boot();
+  step(3);
+  next_to("Diagnostics");
+  tap(hal::input::Ok);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
+  for (int i = 0; i < 2; i++) {  // hold Right: Power page, then Tilt test
+    H::input_push(hal::input::Right, 80);
+    H::input_push(0, 5);
+    step(90);
+  }
+  step(120);  // a few samples and one redraw
+  TEST_ASSERT_TRUE_MESSAGE(H::imu_is_awake(), "the Tilt test page holds the IMU");
+  check_golden("diag_tilt");
+  tap(hal::input::Back);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+  step(3);
+  TEST_ASSERT_FALSE_MESSAGE(H::imu_is_awake(), "leaving Diagnostics releases the IMU");
+}
+
 void test_battery_flat_sleeps_again_after_the_self_test_confirms() {
   H::power_set_battery({true, 2, 3300, false});
   TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
@@ -840,6 +864,7 @@ int main(int, char**) {
   RUN_TEST(test_power_press_that_woke_the_device_does_not_sleep_again);
   RUN_TEST(test_resume_state_returns_to_the_screen_before_sleep);
   RUN_TEST(test_diagnostics_is_not_restored_after_sleep_and_back_leaves);
+  RUN_TEST(test_diagnostics_tilt_page_holds_and_releases_the_imu);
   RUN_TEST(test_battery_flat_sleeps_again_after_the_self_test_confirms);
   RUN_TEST(test_battery_flat_with_usb_host_does_not_sleep_after_the_self_test);
   RUN_TEST(test_battery_flat_at_boot_then_usb_host_appears_runs_the_normal_ui);

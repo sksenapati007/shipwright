@@ -427,6 +427,22 @@ void diag_key(input::Key k, bool held) {
   if (dg().on_event({k, held})) mark_dirty();
 }
 void diag_draw() { dg().draw(); }
+// The Tilt test page holds the IMU while it shows and redraws once a second; any other page releases it.
+void diag_tick() {
+  namespace S = sys::tilt::service;
+  if (Diagnostics::page() != 2) {
+    if (S::held(S::Holder::Diag)) S::release(S::Holder::Diag);
+    return;
+  }
+  if (!S::held(S::Holder::Diag)) S::hold(S::Holder::Diag);
+  static uint32_t s_ms = 0;
+  const uint32_t now = hal::clock::millis();
+  if (now - s_ms >= 1000) {
+    s_ms = now;
+    mark_dirty();
+  }
+}
+void diag_leave() { sys::tilt::service::release(sys::tilt::service::Holder::Diag); }
 
 void cal_enter() { g_stack.mark_dirty(); }
 void cal_key(input::Key k, bool held) {
@@ -441,7 +457,7 @@ void cal_draw() {
 
 }  // namespace
 
-const ui::Screen diagnostics_screen = {diag_enter, diag_key, nullptr, diag_draw, nullptr};
+const ui::Screen diagnostics_screen = {diag_enter, diag_key, diag_tick, diag_draw, diag_leave};
 const ui::Screen calibration_screen = {cal_enter, cal_key, nullptr, cal_draw, nullptr};
 
 uint32_t screen_id(const ui::Screen* s) {
