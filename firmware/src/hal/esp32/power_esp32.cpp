@@ -102,7 +102,10 @@ void idle(uint32_t ms) {
       return;
     }
   }
-  delay(ms);
+  // No light sleep (a key is down, the key window after a wake, USB host, charger, radio): wait at most one key
+  // sample period. A longer delay starved the key logic: the Clock asks for 1 s slices, so with delay(1000) a key
+  // was sampled once a second and a tap (3 samples needed) was lost: the Clock "hung" (on-device session 1).
+  delay(ms > board::KEY_SAMPLE_MS ? board::KEY_SAMPLE_MS : ms);
   sys::powerlog::poll();
 }
 

@@ -178,6 +178,9 @@ Port: `/dev/cu.usbmodem101` (another USB socket than the docs' `1101`). Nothing 
 | 9 | First boot of the full image | **Rolled back.** Home showed, then the chip reset into CrossPoint (seq 8 ABORTED). Core dump (read-only read of the coredump partition): task watchdog, `loopTask` blocked in `HWCDC::write` from `Diagnostics::logf` ("selftest probe heap"). The USB host was attached but did not read the port, so each log write waited up to 20 x 100 ms. Fix: `Serial.setTxTimeoutMs(0)` in `setup()`, and a `check.sh firmware` step that requires it. |
 | 10 | `install` full image (commit f250730, sha256 b5d5814f...) | **Written to app1** (seq 8 NEW over the ABORTED entry), app0 not touched. |
 | 11 | First boot of the full image | **Passed.** Home shows and stays: the self-test confirmed the image. Shipwright runs from app1, CrossPoint stays in app0 as the fallback. The keys are faster than the bring-up (owner: "can be more faster"). |
+| 12 | Reader, page turn into chapter 24 of an EPUB | **Device restart.** Core dump: `Session::next` -> `enter_chapter(23)` failed, then every later chapter was tried, each with a "Working..." frame, until the task watchdog. Fixed: the walk stops at the failed chapter and the reader shows the error. The failing book is not known yet. |
+| 13 | Clock app | **Keys did not respond** (owner). When light sleep was not possible (key down, key window after a wake, USB host), `idle(1000)` from the Clock was a `delay(1000)`, so keys were sampled once a second. Fixed: the fallback delay is at most 10 ms. |
+| 14 | Refresh | **Too many refreshes, slow keys** (owner). Found: after the 3 s panel sleep the UC8279 driver forgot its OLD plane, so the next Fast refresh was a full flash. Fixed with `cleanupGrayscaleBuffers(prev)` after wake (controller RAM only). Panel sleep 10 s, Clean every 16, battery redraw at most every 5 min, "Working..." only for chapters >= 32 KB, keys pressed during a shell refresh are kept, draw at 240 MHz, timing log `ui: keys N, key->shown ...`. |
 
 Lessons:
 - Do not open the serial port while a new image is in its 5 s self-test. On macOS the port open resets the chip, and the bootloader rolls back.
@@ -186,6 +189,14 @@ Lessons:
 - The owner's earlier recovery from SnailOS most likely used the automatic USB method, not the GPIO0 key.
 
 ## Decisions taken without you (autonomous run)
+
+- 2026-11-14: Opus review of the refresh/keys/reader change: no HIGH finding. Fixed: samples only around the shell's
+  own redraw (not during "Working..."/search/quiet frames), samples dropped on a quiet-wake cancel, live key time
+  clamped to the last sample, exact 10 ms sample steps, wait for a running sample callback on stop. Accepted risk:
+  after a panel busy timeout the frame on the glass can differ from the one the driver keeps until the next Clean
+  refresh (at most 16 refreshes).
+- 2026-11-14: The flaky native test was test_pages_crypto (a bare "m8" can occur in base64 ciphertext by chance,
+  about 1 run in 40). The test now checks for the quoted id.
 
 - 2026-11-14 (session 1, owner asked "fix keys, then install full"): the arrow keys (Left, Right, Prev, Next) give
   their short press on key-down. Back, Ok and Power still act on release, because they have a long-press action. A

@@ -136,9 +136,10 @@ class Session {
   // Position <-> page. locate() paginates the position's chapter.
   Err locate(Position p, PagePos* out);
   Err position_of(PagePos at, Position* out);
-  // Next/previous page across chapter boundaries. False at the end/start of the book (or on error).
-  bool next(PagePos* at);
-  bool prev(PagePos* at);
+  // Next/previous page across chapter boundaries. False at the end/start of the book, or on error: then `err` (when
+  // given) is set and the walk stops at the chapter that failed. Empty chapters are skipped.
+  bool next(PagePos* at, Err* err = nullptr);
+  bool prev(PagePos* at, Err* err = nullptr);
   // Whole-book progress 0..100 from uncompressed chapter sizes and the page's character offset.
   float percent(PagePos at);
 
@@ -191,6 +192,8 @@ class Session {
 
   uint16_t spine_n_ = 0;
   uint32_t* spine_size_ = nullptr;  // uncompressed bytes per spine item (book arena)
+  // Chapters smaller than this (uncompressed) are laid out without the "Working..." frame.
+  static constexpr uint32_t kWorkingFrameMinBytes = 32 * 1024;
   uint64_t total_size_ = 0;
   uint16_t toc_n_ = 0;
   uint16_t* toc_spine_ = nullptr;   // spine index per TOC entry, 0xFFFF = not a spine item

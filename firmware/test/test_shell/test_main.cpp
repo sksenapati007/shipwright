@@ -288,6 +288,35 @@ static void open_settings() {
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
 
+// Keys pressed while the panel refreshed (hal/input_queue.h): the samples are fed to the key logic in order, so two
+// Next presses made during one refresh move the selection twice, with one redraw. The timing log names both keys.
+static std::vector<std::string> g_ui_log;
+static void ui_log(const char* l) { g_ui_log.push_back(l); }
+
+void test_keys_pressed_during_a_refresh_are_kept() {
+  sh::boot();
+  step(3);
+  sh::set_log(ui_log);
+  g_ui_log.clear();
+  TEST_ASSERT_EQUAL(0, sh::home_selected());
+  const uint32_t t0 = hal::clock::millis();
+  hal::power::idle(400);  // the time the "refresh" took
+  uint32_t t = t0;
+  for (int k = 0; k < 2; k++) {  // two Next presses, 60 ms down, 60 ms up
+    for (int i = 0; i < 6; i++) H::input_sample_push(hal::input::Next, t += 10);
+    for (int i = 0; i < 6; i++) H::input_sample_push(0, t += 10);
+  }
+  const size_t shows0 = H::display_calls().size();
+  step(1);
+  TEST_ASSERT_EQUAL(2, sh::home_selected());
+  TEST_ASSERT_EQUAL(1, (int)(H::display_calls().size() - shows0));  // one redraw for both presses
+  bool logged = false;
+  for (const auto& l : g_ui_log)
+    if (l.find("ui: keys 2, key->shown") != std::string::npos) logged = true;
+  TEST_ASSERT_TRUE_MESSAGE(logged, "timing log line for the redraw");
+  sh::set_log(nullptr);
+}
+
 void test_navigation_to_settings_and_back() {
   sh::boot();
   step(3);
@@ -747,6 +776,7 @@ int main(int, char**) {
   RUN_TEST(test_boot_installs_builtin_ships_and_home_lists_them);
   RUN_TEST(test_sleep_while_a_ship_runs_docks_it_so_it_can_save);
   RUN_TEST(test_missing_card_gives_home_nocard);
+  RUN_TEST(test_keys_pressed_during_a_refresh_are_kept);
   RUN_TEST(test_navigation_to_settings_and_back);
   RUN_TEST(test_library_without_card_does_nothing);
   RUN_TEST(test_home_lists_builtins_then_ships_and_right_pins);

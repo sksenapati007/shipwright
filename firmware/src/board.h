@@ -68,7 +68,7 @@ constexpr uint32_t DISPLAY_DEADLINE_DEEP_MS = 15000;
 constexpr uint32_t DISPLAY_DEADLINE_MS = 8000;
 
 // Controller deep sleep after this much idle time (0 disables). Needs on-device confirmation.
-constexpr uint32_t PANEL_IDLE_SLEEP_MS = 3000;
+constexpr uint32_t PANEL_IDLE_SLEEP_MS = 10000;  // 10 s: a key press after a short pause does not wait for a panel re-init
 
 // ---- UI mounting knob ----
 enum class UiOrientation : uint8_t { Portrait, PortraitInverted };

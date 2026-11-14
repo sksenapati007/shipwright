@@ -298,7 +298,7 @@ void test_replies_are_encrypted_when_a_key_is_set() {
   TEST_ASSERT_EQUAL(1, (int)g_bodies.size());
   const std::string& body = g_bodies[0];
   TEST_ASSERT_TRUE(body.find("\"v\":2") != std::string::npos);
-  TEST_ASSERT_TRUE_MESSAGE(body.find("\"choice\"") == std::string::npos && body.find("m8") == std::string::npos, "nothing readable on the wire");
+  TEST_ASSERT_TRUE_MESSAGE(body.find("\"choice\"") == std::string::npos && body.find("\"m8\"") == std::string::npos, "nothing readable on the wire");  // quoted: base64 ciphertext never has a quote, a bare "m8" can occur in it by chance (flaky)
   std::string plain;
   TEST_ASSERT_TRUE(nt::open_envelope(g_key, nt::kAadReply, body.data(), body.size(), plain));
   TEST_ASSERT_TRUE(plain.find("\"re\":\"m8\"") != std::string::npos);

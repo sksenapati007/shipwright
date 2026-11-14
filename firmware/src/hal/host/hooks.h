@@ -41,6 +41,9 @@ bool display_is_asleep();
 // ---- input: scripted queue of pressed masks; each entry is returned for `polls` calls of raw() ----
 void input_push(uint8_t mask, int polls = 1);
 void input_clear();
+// Samples the device would have taken during a refresh (hal/input_queue.h), returned by take_sample() in order.
+void input_sample_push(uint8_t mask, uint32_t ms);
+int input_sample_starts();  // sample_start() calls so far (input_reset clears)
 
 // ---- power ----
 void power_set_battery(const power::Batt& b);

@@ -203,6 +203,8 @@ void setUp() {
   copy_file("test/fixtures/epub3_nav.epub", g_sd + "/books/epub3_nav.epub");
   copy_file("test/fixtures/broken.epub", g_sd + "/books/broken.epub");
   copy_file("test/fixtures/plain.txt", g_sd + "/books/plain.txt");
+  copy_file("test/fixtures/big_chapter.epub", g_sd + "/books/big_chapter.epub");
+  copy_file("test/fixtures/missing_chapter.epub", g_sd + "/books/missing_chapter.epub");
   H::ota_set_dir(g_tmp.c_str());
   sh::reset();
   br::reset();
@@ -583,7 +585,25 @@ void test_working_frame_before_uncached_chapter_and_size_change() {
   }
   TEST_ASSERT_TRUE_MESSAGE(guard < 60, "never left chapter 0");
   TEST_ASSERT_EQUAL_MESSAGE(1, normal_shows, "a cached page turn is one refresh");
-  TEST_ASSERT_TRUE_MESSAGE(crossing_shows >= 2, "Working... frame shown before the uncached chapter's page");
+  // The chapters of this book are small (under kWorkingFrameMinBytes): they lay out without the Working frame.
+  TEST_ASSERT_EQUAL_MESSAGE(1, crossing_shows, "a small uncached chapter: no Working... frame");
+}
+
+// A big chapter (over 32 KB uncompressed) gets the Working frame before its layout, on open and on a size change.
+void test_working_frame_for_a_big_chapter() {
+  boot_shell();
+  H::display_clear_calls();
+  open_book("big_chapter.epub");
+  TEST_ASSERT_TRUE_MESSAGE(br::session().chapters_built() > 0, "the chapter was laid out");
+  // c0.xhtml is small, c1.xhtml is 312 KB: the turn into c1 shows Working... first, then the page.
+  int guard = 0, crossing = 0;
+  while (br::page_at().spine == 0 && guard++ < 60) {
+    H::display_clear_calls();
+    tap(NEXT);
+    if (br::page_at().spine == 1) crossing = refreshes();
+  }
+  TEST_ASSERT_TRUE_MESSAGE(guard < 60, "never reached the big chapter");
+  TEST_ASSERT_TRUE_MESSAGE(crossing >= 2, "Working... frame shown before the big chapter's page");
   // A text size change rebuilds the chapter under the new layout: Working... first, then the menu frame.
   tap(OK);
   for (int i = 0; i < 5; i++) tap(NEXT);  // Text size
@@ -591,6 +611,17 @@ void test_working_frame_before_uncached_chapter_and_size_change() {
   tap(OK);
   TEST_ASSERT_EQUAL(2, br::session().size_index());
   TEST_ASSERT_TRUE_MESSAGE(refreshes() >= 2, "Working... frame shown before the relayout");
+}
+
+// A chapter that fails: the page turn shows the error (Back leaves) and does not walk the rest of the book.
+void test_a_failed_chapter_shows_an_error() {
+  boot_shell();
+  open_book("missing_chapter.epub");
+  int guard = 0;
+  while (br::mode() == br::Mode::Page && guard++ < 40) tap(NEXT);
+  TEST_ASSERT_TRUE_MESSAGE(guard < 40, "the turn into the missing chapter ended in the error screen");
+  TEST_ASSERT_TRUE(br::mode() == br::Mode::Error);
+  TEST_ASSERT_EQUAL_UINT16(0, br::page_at().spine);
 }
 
 void test_progress_written_on_every_page_turn() {
@@ -639,9 +670,9 @@ void test_clean_every_clean_every_pages() {
       pattern += 'w';
     }
   }
-  // A turn into an uncached chapter adds one "Working..." refresh; every refresh counts toward the policy.
-  const int working = (int)(br::session().chapters_built() - built0);
-  TEST_ASSERT_EQUAL_MESSAGE(turns + working, shows, pattern.c_str());
+  // The chapters here are small, so a turn into an uncached chapter adds no "Working..." refresh.
+  (void)built0;
+  TEST_ASSERT_EQUAL_MESSAGE(turns, shows, pattern.c_str());
   TEST_ASSERT_EQUAL_MESSAGE(shows / 4, cleans, pattern.c_str());  // every 3 fast refreshes, the 4th is Clean
   for (size_t i = 3; i < pattern.size(); i += 4) TEST_ASSERT_EQUAL_MESSAGE('C', pattern[i], pattern.c_str());
 }
@@ -735,6 +766,8 @@ int main(int, char**) {
   RUN_TEST(test_sleep_in_reader_wakes_back_into_the_book_at_the_saved_page);
   RUN_TEST(test_resume_with_a_missing_book_stays_on_home);
   RUN_TEST(test_working_frame_before_uncached_chapter_and_size_change);
+  RUN_TEST(test_working_frame_for_a_big_chapter);
+  RUN_TEST(test_a_failed_chapter_shows_an_error);
   RUN_TEST(test_progress_written_on_every_page_turn);
   RUN_TEST(test_clean_every_clean_every_pages);
   RUN_TEST(test_back_returns_to_library_and_frees_the_arenas);

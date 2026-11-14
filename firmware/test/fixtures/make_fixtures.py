@@ -9,6 +9,7 @@ checked by looking for one word on a re-laid-out page:
   epub2_ncx.epub     EPUB 2, NCX only (no nav document), 2 chapters
   images.epub        inline PNG + baseline JPEG (no PIL: zlib + a tiny DC-only JPEG encoder)
   big_chapter.epub   a short chapter plus one ~300 KB chapter
+  missing_chapter.epub  4 spine items; c1.xhtml is in the manifest but not in the zip (a chapter that fails)
   broken.epub        a valid EPUB cut off before its central directory (not a usable ZIP)
   encrypted.epub     valid EPUB carrying META-INF/encryption.xml (DRM, refused)
   plain.txt          UTF-8 text with a BOM, paragraphs split on blank lines
@@ -347,6 +348,16 @@ def build_phase3(d):
              ("OEBPS/c1.xhtml", xhtml("The Long Voyage", prose(100, 50000)))]
     write_zip(os.path.join(d, "big_chapter.epub"), files)
 
+    # a chapter that fails to lay out: c1 is listed in the manifest and the spine but missing from the zip
+    items = ['<item id="c%d" href="c%d.xhtml" media-type="application/xhtml+xml"/>' % (i, i) for i in range(4)]
+    files = [("META-INF/container.xml", cont),
+             ("OEBPS/content.opf", opf("3.0", "Missing Chapter", items, ["c0", "c1", "c2", "c3"], nav=True)),
+             ("OEBPS/nav.xhtml", nav_doc([("c0.xhtml", "One"), ("c2.xhtml", "Three")])),
+             ("OEBPS/c0.xhtml", xhtml("One", prose(60000, 300))),
+             ("OEBPS/c2.xhtml", xhtml("Three", prose(60300, 300))),
+             ("OEBPS/c3.xhtml", xhtml("Four", prose(60600, 300)))]
+    write_zip(os.path.join(d, "missing_chapter.epub"), files)
+
     # broken: cut before the central directory
     with open(os.path.join(d, "epub3_nav.epub"), "rb") as f:
         raw = f.read()
@@ -371,5 +382,5 @@ if __name__ == "__main__":
     print("wrote", out, os.path.getsize(out), "bytes")
     build_phase3(HERE)
     for n in ("epub3_nav.epub", "epub2_ncx.epub", "images.epub", "big_chapter.epub", "broken.epub",
-              "encrypted.epub", "plain.txt"):
+              "encrypted.epub", "plain.txt", "missing_chapter.epub"):
         print("wrote", n, os.path.getsize(os.path.join(HERE, n)), "bytes")

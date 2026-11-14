@@ -49,7 +49,7 @@ void setUp() {
   g_tmp = d;
   mkdir((g_tmp + "/books").c_str(), 0755);
   static const char* names[] = {"epub3_nav.epub", "epub2_ncx.epub", "images.epub",    "big_chapter.epub",
-                                "broken.epub",    "encrypted.epub", "plain.txt",      "two_chapter.epub"};
+                                "broken.epub",    "encrypted.epub", "plain.txt",      "two_chapter.epub", "missing_chapter.epub"};
   for (const char* n : names) copy_into_card(n);
   hal::host::fs_set_root(g_tmp.c_str());
   // These suites' goldens and counts were made with the old default face; the new-install default (Serif + Normal) has
@@ -455,6 +455,35 @@ void test_arena_exhaustion_is_a_clean_error() {
   TEST_ASSERT_EQUAL_UINT32(free0, hal::power::psram_free());
 }
 
+// A chapter that cannot be laid out stops next()/prev() with its error. Before, next() tried every later chapter
+// (each with a Working frame) until the task watchdog reset the device (on-device session 1).
+void test_next_stops_at_a_chapter_that_fails() {
+  open_ok("missing_chapter.epub");  // spine 1 (c1.xhtml) is in the manifest but not in the zip
+  PagePos at{0, 0};
+  const uint32_t n0 = s.chapter_pages(0);
+  TEST_ASSERT_TRUE(n0 > 0);
+  at.page = n0 - 1;
+  const uint32_t built0 = s.chapters_built();
+  Err e = Err::Ok;
+  TEST_ASSERT_FALSE(s.next(&at, &e));
+  TEST_ASSERT_TRUE(e != Err::Ok);
+  TEST_ASSERT_EQUAL_UINT16(0, at.spine);  // the position did not move
+  TEST_ASSERT_EQUAL_UINT32(built0, s.chapters_built());  // chapters 2 and 3 were not laid out
+  // prev() from chapter 2 stops at the same chapter.
+  at = PagePos{2, 0};
+  e = Err::Ok;
+  TEST_ASSERT_FALSE(s.prev(&at, &e));
+  TEST_ASSERT_TRUE(e != Err::Ok);
+  TEST_ASSERT_EQUAL_UINT16(2, at.spine);
+  // The end of a normal book is not an error.
+  s.close();
+  open_ok("epub3_nav.epub");
+  at = PagePos{0, 0};
+  while (s.next(&at, &e)) {
+  }
+  TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)e);
+}
+
 void test_arenas_allocated_on_open_and_freed_on_close() {
   const uint32_t free0 = hal::power::psram_free();
   open_ok("epub3_nav.epub");
@@ -699,6 +728,7 @@ int main(int, char**) {
   RUN_TEST(test_layout_change_prunes_old_generation);
   RUN_TEST(test_position_survives_sizes_and_justify_epub);
   RUN_TEST(test_position_survives_sizes_and_justify_big_chapter);
+  RUN_TEST(test_next_stops_at_a_chapter_that_fails);
   RUN_TEST(test_txt_layout_plain_text);
   RUN_TEST(test_navigation_across_chapters_and_percent);
   RUN_TEST(test_images_png_and_jpeg_in_pages);

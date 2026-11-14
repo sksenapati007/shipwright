@@ -524,8 +524,11 @@ Err Session::enter_chapter(uint16_t spine) {
   strcpy(cache_name_, name);
   BookStatus st = reader_.open(cache_, cache_name_, gen, index_);
   if (st != BookStatus::Ok || reader_.isPartial()) {
-    // Missing, stale (wrong generation) or damaged: rebuild (the app paints "Working..." first).
-    if (build_hook_) build_hook_(build_hook_ctx_);
+    // Missing, stale (wrong generation) or damaged: rebuild. The app paints "Working..." first, but only for a
+    // chapter big enough that its layout takes a noticeable time: a small chapter lays out faster than the extra
+    // panel refresh (about 0.5 s) would take, so the frame would only add a refresh.
+    const bool big = txt_ || !spine_size_ || spine_size_[spine] >= kWorkingFrameMinBytes;
+    if (build_hook_ && big) build_hook_(build_hook_ctx_);
     Err e = build_chapter(spine, cache_name_, gen);
     if (e != Err::Ok) {
       cache_name_[0] = 0;
@@ -577,29 +580,51 @@ Err Session::position_of(PagePos at, Position* out) {
   return Err::Ok;
 }
 
-bool Session::next(PagePos* at) {
-  uint32_t n = chapter_pages(at->spine);
-  if (n == 0 && cur_spine_ != (int)at->spine) return false;
+// A chapter that fails to lay out stops the walk with its error. Before this rule, a failure in one chapter made
+// next() try every later chapter, each with a "Working..." frame, until the task watchdog reset the device (on-device
+// session 1, core dump: Session::next -> enter_chapter(23) -> working_frame).
+bool Session::next(PagePos* at, Err* err) {
+  if (err) *err = Err::Ok;
+  Err e = Err::Ok;
+  uint32_t n = chapter_pages(at->spine, &e);
+  if (e != Err::Ok) {
+    if (err) *err = e;
+    return false;
+  }
   if (at->page + 1 < n) {
     at->page++;
     return true;
   }
-  for (uint16_t s = (uint16_t)(at->spine + 1); s < spine_n_; s++)
-    if (chapter_pages(s) > 0) {
+  for (uint16_t s = (uint16_t)(at->spine + 1); s < spine_n_; s++) {
+    sys::watchdog::feed();
+    const uint32_t m = chapter_pages(s, &e);
+    if (e != Err::Ok) {
+      if (err) *err = e;
+      return false;
+    }
+    if (m > 0) {
       at->spine = s;
       at->page = 0;
       return true;
     }
+  }
   return false;
 }
 
-bool Session::prev(PagePos* at) {
+bool Session::prev(PagePos* at, Err* err) {
+  if (err) *err = Err::Ok;
   if (at->page > 0) {
     at->page--;
     return true;
   }
   for (int s = (int)at->spine - 1; s >= 0; s--) {
-    uint32_t n = chapter_pages((uint16_t)s);
+    sys::watchdog::feed();
+    Err e = Err::Ok;
+    const uint32_t n = chapter_pages((uint16_t)s, &e);
+    if (e != Err::Ok) {
+      if (err) *err = e;
+      return false;
+    }
     if (n > 0) {
       at->spine = (uint16_t)s;
       at->page = n - 1;

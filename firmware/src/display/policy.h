@@ -38,6 +38,7 @@ class Policy {
   // Refresh. `requested` is what the screen asks for; the effective tier is in last_mode().
   Result show(hal::display::Mode requested, uint32_t* busy_ms = nullptr);
   hal::display::Mode last_mode() const { return last_mode_; }
+  bool asleep() const { return asleep_; }  // the controller sleeps: the next show() re-inits it first
   bool last_was_window() const { return last_window_; }
 
   // A key press: clears "panel unresponsive" so the next show() tries again.

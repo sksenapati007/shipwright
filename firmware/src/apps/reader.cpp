@@ -324,7 +324,13 @@ void goto_position(Position p) {
 
 void turn(bool forward) {
   PagePos np = g_pp;
-  if (!(forward ? g_s.next(&np) : g_s.prev(&np))) return;
+  Err e = Err::Ok;
+  if (!(forward ? g_s.next(&np, &e) : g_s.prev(&np, &e))) {
+    // A chapter that cannot be laid out: say so (Back leaves) instead of a "Working..." frame that stays.
+    if (e != Err::Ok) set_error(::reader::err_text(e));
+    else shell::mark_dirty();  // the Working frame (if one was shown) is replaced by the page again
+    return;
+  }
   g_pp = np;
   sync_cur();
   save_state();  // progress is written on every page turn

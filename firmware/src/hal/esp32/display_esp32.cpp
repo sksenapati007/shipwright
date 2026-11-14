@@ -106,6 +106,10 @@ bool wake() {
   if (!g_asleep) return true;
   if (!sdk_begin(true)) return false;
   reseed_sdk_buffers();
+  // UC8279: begin() marks the controller's OLD plane invalid, so the next Fast refresh became a full flash (about
+  // 1.3 s) after every panel sleep (on-device session 1). Load the frame that is on the glass into the OLD plane, so
+  // the next Fast refresh is a normal partial diff. This writes controller image RAM only (no LUT, no voltage).
+  if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279) g_sdk.cleanupGrayscaleBuffers(g_prev);
   if (g_lut_set) g_sdk.setCustomLUT(true, g_lut);  // a controller re-init drops the tuned LUT
   g_asleep = false;
   return true;

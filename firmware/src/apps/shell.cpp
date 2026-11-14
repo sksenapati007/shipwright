@@ -36,6 +36,7 @@
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/input.h"
+#include "hal/input_queue.h"
 #include "hal/power.h"
 #include "hal/wake.h"
 #include "lua/ship_screen.h"
@@ -49,6 +50,7 @@
 #include "sys/reset.h"
 #include "sys/safemode.h"
 #include "sys/settings.h"
+#include "sys/perf.h"
 #include "sys/sleep.h"
 #include "sys/timeutil.h"
 #include "ui/chrome.h"
@@ -59,7 +61,16 @@ namespace apps {
 namespace shell {
 namespace {
 
-constexpr uint32_t kBatteryRedrawMs = 30000;  // rate limit for the battery-percent redraw (see the comment at its use)
+constexpr int kMaxKeyEvents = 16;
+const char* mode_label(hal::display::Mode m) {
+  switch (m) {
+    case hal::display::Mode::Deep: return "Deep";
+    case hal::display::Mode::Clean: return "Clean";
+    case hal::display::Mode::FastSafe: return "FastSafe";
+    default: return "Fast";
+  }
+}  // key events handled in one loop pass (samples from a refresh + the live one)
+constexpr uint32_t kBatteryRedrawMs = 300000;  // 5 min: while charging the percent changes often, and each redraw is a panel refresh  // rate limit for the battery-percent redraw (see the comment at its use)
 
 ui::ScreenStack g_stack;
 display::Policy g_policy;
@@ -248,6 +259,10 @@ bool external_power() {
 // Power during a quiet wake: the normal UI starts (Home), and the press that did it does not also count as "sleep".
 void quiet_cancel() {
   g_quiet = false;
+  uint8_t sr;
+  uint32_t sms;
+  while (hal::input::take_sample(&sr, &sms)) {  // nothing from before the cancel is replayed as a key
+  }
   g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);
   g_last_top = nullptr;  // the frame on the panel is the lock screen: the next draw is a screen change
   g_clean_hint = true;   // and a Clean one, so the lock picture leaves no ghost under Home
@@ -604,7 +619,34 @@ Flow loop_once() {
     Flow qf;
     if (quiet_step(raw, now, &qf)) return qf;
   }
-  const input::Event e = g_keys.poll(raw, now);
+  // Keys first from the samples taken during the last refresh (in order, with their own times), then the live mask.
+  // A press made while the panel refreshed is no longer lost; several presses are handled before one redraw.
+  input::Event evs[kMaxKeyEvents];
+  int ne = 0;
+  uint32_t first_key_ms = 0, last_sample_ms = 0;
+  {
+    uint8_t sr = 0;
+    uint32_t sms = 0;
+    while (hal::input::take_sample(&sr, &sms)) {
+      last_sample_ms = sms;
+      const input::Event q = g_keys.poll(sr, sms);
+      if (sr) {
+        g_policy.on_key();
+        g_last_activity = now;
+      }
+      if (q.key != input::Key::None && ne < kMaxKeyEvents) {
+        if (!ne) first_key_ms = sms;
+        evs[ne++] = q;
+      }
+    }
+  }
+  // The live mask is read before the samples were drained; its time must not be older than the last sample.
+  const uint32_t live_ms = (ne || last_sample_ms) && (int32_t)(last_sample_ms - now) > 0 ? last_sample_ms : now;
+  const input::Event e = g_keys.poll(raw, live_ms);
+  if (e.key != input::Key::None && ne < kMaxKeyEvents) {
+    if (!ne) first_key_ms = live_ms;
+    evs[ne++] = e;
+  }
   if (raw) {
     g_policy.on_key();
     g_last_activity = now;
@@ -637,17 +679,18 @@ Flow loop_once() {
   if (apps::alarmui::tick(hal::clock::now())) mark_dirty();
   if (sys::safemode::radios_blocked() && (sys::radio::wifi_up() || sys::radio::ble_up())) sys::radio::force_all_off();
 
-  if (e.key != input::Key::None) {
+  for (int i = 0; i < ne && !g_sleep_req; i++) {
+    const input::Event& ev = evs[i];
     g_last_activity = now;
-    if (e.key == input::Key::Power) g_sleep_req = true;  // 2.6: short press (and hold) sleeps; never reaches a screen
+    if (ev.key == input::Key::Power) g_sleep_req = true;  // 2.6: short press (and hold) sleeps; never reaches a screen
     else if (apps::alarmui::active()) {
-      if (apps::alarmui::key(e.key, e.held)) mark_dirty();
+      if (apps::alarmui::key(ev.key, ev.held)) mark_dirty();
     } else if (g_batt_dlg_open) {  // the "Battery low" dialog is modal: any dialog answer closes it
-      if (!e.held && g_batt_dlg.key(e.key).kind != ui::Dialog::Kind::None) {
+      if (!ev.held && g_batt_dlg.key(ev.key).kind != ui::Dialog::Kind::None) {
         g_batt_dlg_open = false;
         mark_dirty();
       }
-    } else g_stack.key(e.key, e.held);
+    } else g_stack.key(ev.key, ev.held);
   }
   // S5: an unconfirmed boot must not sleep (each wake counts as a boot try); sleep once the self-test has finished.
   if (usb_drive_active() || wifi_transfer_active() || update_busy()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
@@ -679,10 +722,14 @@ Flow loop_once() {
     mark_dirty();
   }
   if (g_stack.dirty()) {
+    sys::perf::Boost boost;  // draw at the boost clock: the frame reaches the panel sooner
+    const uint32_t t_draw = hal::clock::millis();
+    const bool woke = g_policy.asleep();
     const bool changed = g_stack.top() != g_last_top;
     g_last_top = g_stack.top();
     g_stack.draw();
     draw_overlays();
+    const uint32_t t_drawn = hal::clock::millis();
     // A new screen gets a Fast (whole-panel partial, about 0.5 s) refresh, not a Clean one (about 1.3 s): the policy
     // still inserts a Clean refresh every disp.clean_every fast ones to clear ghosting. The reader and ships keep a
     // Clean refresh on open, because a page or a ship picture shows ghosting the most.
@@ -694,7 +741,20 @@ Flow loop_once() {
       mode = hal::display::Mode::Clean;
     if (g_clean_hint) mode = hal::display::Mode::Clean;
     g_clean_hint = false;
-    g_policy.show(mode);
+    uint32_t busy = 0;
+    hal::input::sample_start();  // keys pressed during this refresh are kept (hal/input_queue.h)
+    g_policy.show(mode, &busy);
+    hal::input::sample_stop();
+    // Timing log (on-device tuning): only for redraws that a key started. The serial log never blocks (main.cpp).
+    if (g_log && ne) {
+      const uint32_t t_end = hal::clock::millis();
+      char line[112];
+      snprintf(line, sizeof line, "ui: keys %d, key->shown %lu ms (draw %lu, show %lu, panel %lu, %s%s)", ne,
+               (unsigned long)(t_end - first_key_ms), (unsigned long)(t_drawn - t_draw),
+               (unsigned long)(t_end - t_drawn), (unsigned long)busy, mode_label(g_policy.last_mode()),
+               woke ? ", woke" : "");
+      g_log(line);
+    }
   }
   g_policy.tick(board::PANEL_IDLE_SLEEP_MS);
   return Flow::Run;

@@ -164,7 +164,7 @@ void test_id8() {
 void test_settings_defaults_no_card() {
   TEST_ASSERT_FALSE(settings::load());
   TEST_ASSERT_EQUAL(0, settings::get_int("disp.fast"));
-  TEST_ASSERT_EQUAL(8, settings::get_int("disp.clean_every"));
+  TEST_ASSERT_EQUAL(16, settings::get_int("disp.clean_every"));
   TEST_ASSERT_EQUAL(7, settings::get_int("no.such", 7));
   char b[64] = "junk";
   TEST_ASSERT_FALSE(settings::get_str("dock_url", b, sizeof b));
@@ -231,7 +231,7 @@ void test_settings_set_raw_and_corrupt() {
   TEST_ASSERT_TRUE(fsutil::write_atomic("/data/settings.json", "{\"a\": ", 6));
   settings::reset();
   TEST_ASSERT_FALSE(settings::load());
-  TEST_ASSERT_EQUAL(8, settings::get_int("disp.clean_every"));
+  TEST_ASSERT_EQUAL(16, settings::get_int("disp.clean_every"));
 }
 
 void test_settings_falls_back_to_tmp() {
