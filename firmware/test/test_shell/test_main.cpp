@@ -429,6 +429,22 @@ void test_settings_reader_keys_default_and_cycle() {
   TEST_ASSERT_EQUAL_STRING("normal", v);
 }
 
+void test_settings_text_size_row_cycles_wraps_and_persists() {
+  sh::boot();
+  step(3);
+  TEST_ASSERT_EQUAL(1, sys::settings::get_int("text.size"));  // default Medium
+  open_settings();
+  for (int i = 0; i < 9; i++) tap(hal::input::Next);  // Font, Line spacing, Text size
+  const int want[5] = {2, 3, 0, 1, 2};
+  for (int n = 0; n < 5; n++) {
+    tap(hal::input::Ok);
+    TEST_ASSERT_EQUAL(want[n], sys::settings::get_int("text.size"));  // Large, Extra large, wraps to Small, Medium
+  }
+  sys::settings::reset();
+  TEST_ASSERT_TRUE(sys::settings::load());
+  TEST_ASSERT_EQUAL(2, sys::settings::get_int("text.size"));  // saved
+}
+
 void test_settings_invert_and_layout_rows() {
   sh::boot();
   step(3);
@@ -809,6 +825,7 @@ int main(int, char**) {
   RUN_TEST(test_home_lists_builtins_then_ships_and_right_pins);
   RUN_TEST(test_pins_are_capped_at_eight);
   RUN_TEST(test_settings_reader_keys_default_and_cycle);
+  RUN_TEST(test_settings_text_size_row_cycles_wraps_and_persists);
   RUN_TEST(test_settings_invert_and_layout_rows);
   RUN_TEST(test_transfer_usb_drive_is_reachable_from_home);
   RUN_TEST(test_transfer_needs_a_card);

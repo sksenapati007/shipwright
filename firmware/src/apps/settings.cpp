@@ -952,7 +952,7 @@ void lock_row(int i, ui::ListView::Row* out) {
   switch (i) {
     case kLockMode: snprintf(v, sizeof g_lvals[0], "%s", Q::mode_label(m)); break;
     case kLockEvery:
-      if (!Q::is_live(m)) snprintf(v, sizeof g_lvals[0], "Not needed for this page");
+      if (!Q::is_timed(m)) snprintf(v, sizeof g_lvals[0], "Not needed for this page");
       else Q::every_text(m, Q::every_setting(), v, sizeof g_lvals[0]);
       break;
     case kLockQuiet:
@@ -978,8 +978,8 @@ void lock_key(input::Key k, bool held) {
   switch (g_llist.selected()) {
     case kLockMode: Q::set_mode(Q::next_mode(Q::mode())); break;
     case kLockEvery:
-      if (!Q::is_live(Q::mode())) return;
-      Q::set_every(Q::next_every(Q::every_setting()));
+      if (!Q::is_timed(Q::mode())) return;
+      Q::set_every(Q::next_every(Q::mode(), Q::every_setting()));
       break;
     case kLockQuiet: push(&quiet_screen); return;
     default: return;
@@ -1017,7 +1017,7 @@ const ui::Screen lock_page_screen = {lock_enter, lock_key, nullptr, lock_draw, n
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kUpdate, kWifiOn, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kTextSize, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kUpdate, kWifiOn, kRows };
 
 char g_vals[1][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
@@ -1035,6 +1035,12 @@ bool roomy() {
   return strcmp(v, "normal") != 0;  // default roomy
 }
 
+const char* const kTextSizeNames[4] = {"Small", "Medium", "Large", "Extra large"};  // as the reader menu names them
+int text_size() {
+  const int v = (int)sys::settings::get_int("text.size");
+  return v < 0 || v > 3 ? 1 : v;
+}
+
 int next_step(const int* steps, int n, int cur) {
   for (int i = 0; i < n; i++)
     if (steps[i] == cur) return steps[(i + 1) % n];
@@ -1043,7 +1049,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen", "Update", "Wi-Fi stays on"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Text size", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen", "Update", "Wi-Fi stays on"};
   out->label = labels[i];
   char* v = g_vals[0];
   v[0] = 0;
@@ -1065,6 +1071,7 @@ void row(void*, int i, ui::ListView::Row* out) {
     case kLayout: snprintf(v, sizeof g_vals[0], "%s", input::layout_name(input::layout())); break;
     case kFont: snprintf(v, sizeof g_vals[0], "%s", serif() ? "Serif" : "Mono"); break;
     case kSpacing: snprintf(v, sizeof g_vals[0], "%s", roomy() ? "Roomy" : "Normal"); break;
+    case kTextSize: snprintf(v, sizeof g_vals[0], "%s", kTextSizeNames[text_size()]); break;
     case kDiag: snprintf(v, sizeof g_vals[0], "Hardware and storage checks"); break;
     case kCard: snprintf(v, sizeof g_vals[0], "Size, space, file system, test"); break;
     case kCrash: snprintf(v, sizeof g_vals[0], "%s", g_cn ? (g_cn == 1 ? "1 report" : "Reports from earlier crashes") : "None"); break;
@@ -1116,6 +1123,9 @@ void activate(int i) {
     }
     case kFont: sys::settings::set_str("reader.font", serif() ? "mono" : "serif"); break;
     case kSpacing: sys::settings::set_str("reader.spacing", roomy() ? "normal" : "roomy"); break;
+    case kTextSize:  // the same key and range as the reader's own "Text size" menu row
+      sys::settings::set_int("text.size", (text_size() + 1) % 4);
+      break;
     case kDiag: push(&diagnostics_screen); return;
     case kCard: push(&card_screen); return;
     case kCrash: push(&crash_screen); return;
@@ -1165,7 +1175,7 @@ void leave() { g_active = false; }
 void draw() {
   if (!g_active) return;
   using ui::chrome::Painter;
-  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor", "folder", "github", "message", "moon", "download"};
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "book", "gear", "folder", "info", "flag", "settings", "anchor", "folder", "github", "message", "moon", "download"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Settings");

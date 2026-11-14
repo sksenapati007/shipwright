@@ -24,23 +24,28 @@
 
 namespace sys::quietwake {
 
-enum class Mode : uint8_t { Ship, Todo, Reminders, GitHub, Weather, News, Book };
-constexpr int kModes = 7;
-const char* mode_key(Mode m);    // settings value: "ship", "todo", "reminders", "github", "weather", "news", "book"
-const char* mode_label(Mode m);  // "Ship art", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
+enum class Mode : uint8_t { Ship, Clock, Todo, Reminders, GitHub, Weather, News, Book };
+constexpr int kModes = 8;
+const char* mode_key(Mode m);    // settings value: "ship", "clock", "todo", "reminders", "github", "weather", "news", "book"
+const char* mode_label(Mode m);  // "Ship art", "Clock", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
 Mode mode();                     // lock.mode; absent or unknown = Ship
 void set_mode(Mode m);           // memory only; the caller saves
 Mode next_mode(Mode m);          // the Settings row cycles through the list
-bool is_live(Mode m);            // GitHub, Weather, News
+bool is_live(Mode m);            // GitHub, Weather, News (fetch over Wi-Fi in a quiet wake)
+bool is_timed(Mode m);           // is_live() or Clock: the page has a timed quiet wake and an "Update every" row
 
 // ---- refresh interval ----
 constexpr int kEveryDefault = -1;  // setting absent
-int every_setting();               // -1 (default), 0 (on wake), 10, 30, 60
+constexpr int kClockDefaultMin = 15;  // Clock default: every wake is a Clean refresh (see "Hourly Clean" below), so not every minute
+int every_setting();               // -1 (default), 0 (on wake), 1, 5, 10, 15, 30, 60 (which ones a mode honours: interval_min)
 void set_every(int v);             // memory only
-int next_every(int cur);           // default -> 10 -> 30 -> 60 -> on wake -> default
+int next_every(int cur);           // live pages: default -> 10 -> 30 -> 60 -> on wake -> default
+int next_every(Mode m, int cur);   // Clock: default (15 min) -> 1 -> 5 -> on wake -> default; other modes as above
 const char* every_label(int v);    // "Default (30 min)" needs the mode, see every_text
 void every_text(Mode m, int setting, char* out, size_t cap);  // "Default, 30 min", "10 min", "On wake"
-// Minutes between quiet wakes for `m`: 0 when the mode is not live or the setting is "on wake" (no timed wake).
+// Minutes between quiet wakes for `m`: 0 when the mode is not timed or the setting is "on wake" (no timed wake). Clock: 15
+// (default), 1 or 5; any other stored value reads as the default. Live pages: 10, 30, 60 or the mode default (1, 5 and 15
+// belong to the Clock page and read as the default).
 int interval_min(Mode m);
 int interval_min(Mode m, int setting);
 bool quiet_hours_enabled();  // lock.quiet; ON when the setting was never written
@@ -53,6 +58,41 @@ int quiet_to_min();    // lock.qto, default 07:00
 bool in_quiet_window(int minute_of_day, int from_min, int to_min);
 bool in_quiet_window(int minute_of_day);  // with the stored window
 bool in_quiet_hours(int local_hour);      // in_quiet_window(local_hour * 60), kept for callers that only know the hour
+
+// ---- the Clock page (task L1, user-approved extra) ----
+// Settings > Lock screen > Clock shows HH:MM, the weekday and date, and the battery. While the device sleeps a timer wake
+// redraws it at the next minute / 5 minute / 15 minute boundary (UTC boundaries are local boundaries: every zone offset is a
+// multiple of 15 minutes). The wake is a QUIET WAKE like the live pages' but never starts Wi-Fi or any radio (refresh() returns
+// before the radio step for a mode that is not live) and is skipped by none of the network skip rules.
+//  - Quiet hours: inside the window the clock only updates on 15 minute boundaries (an interval of 1 or 5 min drops to 15
+//    min); the footer says so (clock_quiet_fallback()). With an interval of 15 min or more nothing changes.
+//  - Panel refresh: a panel refresh after deep sleep has no differential baseline (display.h: begin(false)) and
+//    Diagnostics::boot() always draws the first frame of a wake Clean, so EVERY clock wake is a Clean refresh (a black and
+//    white flash). That is why the default is 15 min, not 1. clock_clean_due() / clock_mark_clean() are NOT called by the
+//    shell yet. ponytail: Clean on every wake; upgrade path: the shell uses them to draw Fast between hourly Cleans (needs a
+//    seamless/baseline-keeping first frame in Diagnostics::boot, or a HAL change request), then the default may drop to 1 min.
+// Battery cost per day (ESTIMATE, there is no measured current in this repo; on-device item in docs/ON-DEVICE-CHECKLIST.md):
+//  (the 1 min figures are for the explicit 1 min choice; the default is 15 min)
+//  awake per wake = boot + the S5 self-test's 5 s key window (selftest.h KEY_STUCK_MS) + one panel refresh (measured on the
+//  X4: Clean 1.34 s, partial 0.49 s, DEVLOG) = about 6.5 s at an assumed 40 mA average = 0.072 mAh; deep sleep ~0.02 mA
+//  (assumed). 1 min default, quiet hours 23:00-07:00 at 15 min: 960 + 32 = ~990 wakes = ~71 mAh/day plus ~0.5 mAh sleep
+//  = ~4.8 % of a 1500 mAh cell per day (about 20 days). 5 min: ~198 wakes = ~14 mAh = ~1 %/day. 15 min: ~96 wakes = ~7 mAh.
+//  The 5 s self-test window is the dominant term; a 0.49 s partial refresh is only ~0.005 mAh of the 0.072.
+constexpr int kClockMinDelayS = 10;   // a boundary closer than this (the wake just finished) waits for the next one
+constexpr int kClockEarlyMaxS = 20;   // the timer is armed at most this early (RC drift); the page shows the boundary time
+// The wake interval in minutes for the Clock page at the boundary `at` (UTC unix): the setting, or 15 inside quiet hours when
+// the setting is shorter. 0 = on wake only.
+int clock_interval_at(int64_t at);
+// UTC time of the next Clock wake after `now`: the first boundary of clock_interval_at() that is at least kClockMinDelayS away.
+int64_t clock_next_due(int64_t now);
+// True when `now` is inside quiet hours (enabled) and the configured interval is 1..14 min: the page updates every 15 min.
+bool clock_quiet_fallback(int64_t now);
+// The time the Clock page should show for a draw at `now`: lk_next when this boot is a timer wake that came up to
+// kClockEarlyMaxS before it (the oscillator ran fast), otherwise `now`.
+int64_t clock_shown_time(int64_t now);
+// True when the frame drawn at `now` should be a Clean refresh: the local hour differs from the one of the last Clean.
+bool clock_clean_due(int64_t now);
+void clock_mark_clean(int64_t now);  // record that a Clean refresh of the clock page was made at `now`
 
 // ---- skip rules ----
 enum class Skip : uint8_t { None, LowBattery, SafeMode, QuietHours, NoWifi, NoClock };

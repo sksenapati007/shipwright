@@ -445,10 +445,10 @@ static void check_golden(const char* name) {
 static const ui::Screen* top() { return sh::stack().top(); }
 static void press(Key k) { top()->key(k, false); }
 static void draw_top() { top()->draw(); }
-// Settings > Backup & restore. The row is the last of the Settings list (index 15; appended so other screens' row numbers stay put).
+// Settings > Backup & restore. The row is the last of the Settings list (index 16; appended so other screens' row numbers stay put).
 static void open_backup_menu() {
   sh::push(&sh::settings_screen);
-  for (int i = 0; i < 15; i++) press(Key::Next);
+  for (int i = 0; i < 16; i++) press(Key::Next);
   press(Key::Ok);
   TEST_ASSERT_TRUE(top() != &sh::settings_screen);
 }

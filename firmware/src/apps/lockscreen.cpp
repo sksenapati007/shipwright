@@ -10,6 +10,7 @@
 #include "apps/settings.h"
 #include "apps/suninfo.h"
 #include "budget.h"
+#include "gfx/digits.h"
 #include "gfx/icons.h"
 #include "gfx/sbm.h"
 #include "gfx/target.h"
@@ -350,6 +351,55 @@ int64_t page_book(Painter& p, int64_t now) {
   return now;
 }
 
+// ---------------------------------------------------------------- clock
+// Big HH:MM from gfx::digits (the Clock app's digital face, same scale rule), the weekday and date, the battery. Needs only
+// the RTC: no cache, no network. `now` is the draw time; the quiet wake may show the boundary it was armed for (clock_shown_time).
+const char* const kDayNames[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+const char* const kMonthNames[12] = {"January", "February", "March",     "April",   "May",      "June",
+                                     "July",    "August",   "September", "October", "November", "December"};
+constexpr int kClockScale = 17;  // about 120 px tall, as the Clock app
+
+int64_t page_clock(Painter& p, int64_t now) {
+  if (now <= 0) {
+    const int y = header(p, "Clock");
+    empty_page(p, y, "Clock not set", "Set it in Settings > Time, or sync over Wi-Fi.");
+    return 0;
+  }
+  const timeutil::Civil cv = timeutil::civil_from_unix(timeutil::local_time(shell::load_tz(), Q::clock_shown_time(now)));
+  const bool h24 = sys::settings::get_bool("clock.24h");
+  const bool pm = cv.hour >= 12;
+  int h = cv.hour;
+  if (!h24) h = h % 12 == 0 ? 12 : h % 12;
+  char tm[8];
+  if (h24) snprintf(tm, sizeof tm, "%02d:%02d", h, cv.minute);
+  else snprintf(tm, sizeof tm, "%d:%02d", h, cv.minute);
+  int scale = kClockScale;
+  while (scale > 1 && gfx::digits::width(tm, scale) > L::CONTENT_W) scale--;
+  const int dw = gfx::digits::width(tm, scale);
+  const int y0 = 190;
+  gfx::digits::draw(p.target(), L::center_x(dw), y0, scale, tm);
+  int y = y0 + gfx::digits::height(scale) + 14;
+  if (!h24) {
+    p.text_right(L::center_x(dw) + dw, y, pm ? "PM" : "AM", Font::LargeBold);
+    y += p.line_h(Font::LargeBold) + 4;
+  }
+  y += 26;
+  p.target().hline(L::MARGIN, y, L::CONTENT_W, 1);
+  y += 22;
+  p.text_centered(L::SCREEN_W / 2, y, kDayNames[cv.weekday % 7], Font::LargeBold);
+  y += p.line_h(Font::LargeBold) + 6;
+  char d[48];
+  snprintf(d, sizeof d, "%d %s %d", cv.day, kMonthNames[(cv.month - 1 + 12) % 12], cv.year);
+  p.text_centered(L::SCREEN_W / 2, y, d, Font::Body);
+  y += p.line_h(Font::Body) + 22;
+  const hal::power::Batt b = hal::power::battery();
+  if (b.ok) {
+    snprintf(d, sizeof d, "Battery %u%%", b.pct);
+    p.text_centered(L::SCREEN_W / 2, y, d, Font::BodyBold);
+  }
+  return now;
+}
+
 }  // namespace
 
 bool custom() { return Q::mode() != Q::Mode::Ship; }
@@ -380,6 +430,7 @@ void draw(const View& v, int64_t now) {
   p.target().clear();
   int64_t updated = now;
   switch (Q::mode()) {
+    case Q::Mode::Clock: updated = page_clock(p, now); break;
     case Q::Mode::Todo: updated = page_todo(p, now); break;
     case Q::Mode::Reminders: updated = page_reminders(p, now); break;
     case Q::Mode::GitHub: updated = page_github(p, now); break;
@@ -390,6 +441,10 @@ void draw(const View& v, int64_t now) {
   }
   char f[96];
   footer_text(now, updated, v.offline, f, sizeof f);
+  if (Q::mode() == Q::Mode::Clock && now > 0 && Q::clock_quiet_fallback(now)) {
+    // Quiet hours: the clock only updates every 15 minutes; say so where the other pages say how fresh they are.
+    snprintf(f, sizeof f, "quiet hours%severy 15 min", kDot);
+  }
   const int fy = footer_y(p);
   p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
   char fit[96];

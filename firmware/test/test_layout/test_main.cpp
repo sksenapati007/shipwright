@@ -386,11 +386,11 @@ void test_settings_and_time_pages() {
   check_list_screen();
   int sections = count_kind(rec::Kind::Section);
   TEST_ASSERT_TRUE_MESSAGE(sections >= 2, "General and Reading headings visible at the top");
-  for (int i = 0; i < 14; i++) sh::settings_screen.key(Key::Next, false);  // down to About (the last of 15 rows): the list scrolls
+  for (int i = 0; i < 15; i++) sh::settings_screen.key(Key::Next, false);  // down to About (the last of 16 rows): the list scrolls
   draw(sh::settings_screen);
   check_list_screen();
   TEST_ASSERT_NOT_NULL(find_text("About"));
-  for (int i = 0; i < 14; i++) sh::settings_screen.key(Key::Prev, false);
+  for (int i = 0; i < 15; i++) sh::settings_screen.key(Key::Prev, false);
   draw(sh::settings_screen);
   check_list_screen();
   TEST_ASSERT_NOT_NULL(find_text("Time"));

@@ -242,6 +242,7 @@ static bool run_until_sleep(int steps) {
   H::power_set_deep_sleep_hook(nullptr);
   return g_slept;
 }
+static void arm_wake_now() { hal::kv::set("sw", "lk_next", std::to_string((long long)(T0 - 5)).c_str()); }
 static int shows() {
   int n = 0;
   for (const auto& c : H::display_calls())
@@ -293,7 +294,7 @@ void tearDown() {
 void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL((int)Q::Mode::Ship, (int)Q::mode());  // default: the ship art
   Q::Mode m = Q::Mode::Ship;
-  const char* want[Q::kModes] = {"ship", "todo", "reminders", "github", "weather", "news", "book"};
+  const char* want[Q::kModes] = {"ship", "clock", "todo", "reminders", "github", "weather", "news", "book"};
   for (int i = 0; i < Q::kModes; i++) {
     TEST_ASSERT_EQUAL_STRING(want[i], Q::mode_key(m));
     Q::set_mode(m);
@@ -306,6 +307,11 @@ void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_TRUE(Q::is_live(Q::Mode::GitHub) && Q::is_live(Q::Mode::Weather) && Q::is_live(Q::Mode::News));
   TEST_ASSERT_FALSE(Q::is_live(Q::Mode::Ship) || Q::is_live(Q::Mode::Todo) || Q::is_live(Q::Mode::Reminders) ||
                     Q::is_live(Q::Mode::Book));
+  TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::Clock), "the clock never fetches");
+  TEST_ASSERT_TRUE(Q::is_timed(Q::Mode::Clock) && Q::is_timed(Q::Mode::News) && !Q::is_timed(Q::Mode::Ship));
+  TEST_ASSERT_EQUAL_STRING("Clock", Q::mode_label(Q::Mode::Clock));
+  TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Clock, (int)Q::next_mode(Q::Mode::Ship), "Clock comes right after Ship art");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::Clock));
 }
 
 void test_intervals_defaults_and_settings() {
@@ -798,7 +804,7 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   sh::stack().key(Key::Ok, false);
   sh::loop_once();
   check_golden("lock_settings");
-  sh::stack().key(Key::Ok, false);  // Ship art -> Todo list
+  for (int i = 0; i < 2; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Todo list
   TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::mode());
   sh::stack().key(Key::Next, false);
   sh::stack().key(Key::Ok, false);  // not a live page: the interval row ignores Ok
@@ -819,6 +825,251 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   TEST_ASSERT_TRUE(j.find("\"lock.mode\"") != std::string::npos);
   TEST_ASSERT_TRUE(j.find("\"github\"") != std::string::npos);
   TEST_ASSERT_TRUE(j.find("\"lock.every\"") != std::string::npos);
+}
+
+
+// ================================================================ the Clock page (task L1)
+static int clk_hook(int64_t utc) { return (int)(((utc % 86400) + 86400) % 86400 / 3600); }  // local = UTC
+static void clock_mode(int every = Q::kEveryDefault) {
+  use_mode(Q::Mode::Clock);
+  Q::set_every(every);
+  sys::settings::save();
+  Q::set_hooks({nullptr, clk_hook, nullptr});
+}
+
+void test_clock_interval_choices() {
+  TEST_ASSERT_EQUAL(15, Q::interval_min(Q::Mode::Clock));  // default: every 15 min (every wake is a Clean flash)
+  int v = Q::kEveryDefault;
+  const int want[4] = {1, 5, 0, Q::kEveryDefault};
+  for (int i = 0; i < 4; i++) {
+    v = Q::next_every(Q::Mode::Clock, v);
+    TEST_ASSERT_EQUAL(want[i], v);
+    Q::set_every(v);
+    TEST_ASSERT_EQUAL(v, Q::every_setting());
+  }
+  TEST_ASSERT_EQUAL(1, Q::next_every(Q::Mode::Clock, 15));  // an explicit 15 steps on like the default
+  TEST_ASSERT_EQUAL(5, Q::next_every(Q::Mode::Clock, 1));
+  TEST_ASSERT_EQUAL_MESSAGE(10, Q::next_every(Q::Mode::News, Q::kEveryDefault), "live pages keep their own cycle");
+  Q::set_every(5);
+  TEST_ASSERT_EQUAL(5, Q::interval_min(Q::Mode::Clock));
+  Q::set_every(1);
+  TEST_ASSERT_EQUAL(1, Q::interval_min(Q::Mode::Clock));
+  Q::set_every(15);
+  TEST_ASSERT_EQUAL(15, Q::interval_min(Q::Mode::Clock));
+  Q::set_every(0);
+  TEST_ASSERT_EQUAL(0, Q::interval_min(Q::Mode::Clock));
+  Q::set_every(30);  // a live page's value: the clock reads it as the default
+  TEST_ASSERT_EQUAL(15, Q::interval_min(Q::Mode::Clock));
+  char t[32];
+  Q::every_text(Q::Mode::Clock, Q::kEveryDefault, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("Default, 15 min", t);
+  Q::every_text(Q::Mode::Clock, 1, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("1 min", t);
+  Q::every_text(Q::Mode::Clock, 0, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("On wake", t);
+}
+
+void test_clock_only_intervals_do_not_leak_into_live_pages() {
+  const Q::Mode live[3] = {Q::Mode::Weather, Q::Mode::News, Q::Mode::GitHub};
+  const int def[3] = {60, 30, 30};
+  const int leaks[3] = {1, 5, 15};
+  char t[32];
+  for (int l = 0; l < 3; l++) {
+    Q::set_every(leaks[l]);
+    for (int i = 0; i < 3; i++) {
+      TEST_ASSERT_EQUAL(def[i], Q::interval_min(live[i]));
+      Q::every_text(live[i], Q::every_setting(), t, sizeof t);
+      TEST_ASSERT_TRUE_MESSAGE(strncmp(t, "Default, ", 9) == 0, t);
+    }
+  }
+  Q::set_every(10);
+  TEST_ASSERT_EQUAL(10, Q::interval_min(Q::Mode::News));
+  Q::set_every(0);
+  TEST_ASSERT_EQUAL(0, Q::interval_min(Q::Mode::Weather));
+}
+
+void test_clock_next_wake_is_the_next_minute_boundary() {
+  clock_mode(1);
+  TEST_ASSERT_EQUAL(T0 + 60, Q::clock_next_due(T0));             // 12:00:00 -> 12:01:00
+  TEST_ASSERT_EQUAL(T0 + 60, Q::clock_next_due(T0 + 49));        // 12:00:49 -> 12:01:00 (11 s away)
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 120, Q::clock_next_due(T0 + 55), "closer than 10 s: the boundary after");
+  TEST_ASSERT_EQUAL(T0 + 120, Q::clock_next_due(T0 + 60));       // just woke for 12:01:00: next is 12:02:00
+  TEST_ASSERT_EQUAL(T0 + 120, Q::clock_next_due(T0 + 64));       // 4 s of work later: still 12:02:00
+  Q::set_every(5);
+  TEST_ASSERT_EQUAL(T0 + 300, Q::clock_next_due(T0));
+  TEST_ASSERT_EQUAL(T0 + 600, Q::clock_next_due(T0 + 300 + 4));  // woke at 12:05, next 12:10
+  TEST_ASSERT_EQUAL(T0 + 300, Q::clock_next_due(T0 + 150));
+  Q::set_every(15);
+  TEST_ASSERT_EQUAL(T0 + 900, Q::clock_next_due(T0));
+  TEST_ASSERT_EQUAL(T0 + 900, Q::clock_next_due(T0 + 899 - 10));
+  TEST_ASSERT_EQUAL(T0 + 1800, Q::clock_next_due(T0 + 900 + 3));
+  Q::set_every(0);
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::clock_next_due(T0), "on wake: no timed wake");
+}
+
+void test_clock_arm_next_arms_the_boundary_without_drift_early_wake() {
+  clock_mode(1);
+  TEST_ASSERT_TRUE(Q::arm_next(T0 + 3));
+  TEST_ASSERT_EQUAL(T0 + 60, Q::next_wake());
+  TEST_ASSERT_EQUAL_MESSAGE(57, (int)H::wake_armed_seconds(), "a minute wake is not armed early");
+  H::wake_reset();
+  Q::set_every(15);
+  TEST_ASSERT_TRUE(Q::arm_next(T0 + 3));
+  TEST_ASSERT_EQUAL(T0 + 900, Q::next_wake());
+  const int armed = (int)H::wake_armed_seconds();
+  TEST_ASSERT_TRUE_MESSAGE(armed < 897 && armed >= 897 - Q::kClockEarlyMaxS, "at most kClockEarlyMaxS early");
+  H::wake_reset();
+  Q::set_every(0);
+  TEST_ASSERT_FALSE(Q::arm_next(T0));
+  TEST_ASSERT_FALSE(H::wake_armed());
+  clock_mode();
+  H::power_set_battery({true, 15, 3600, false});
+  TEST_ASSERT_FALSE_MESSAGE(Q::arm_next(T0), "below 20 percent no timer wake is armed");
+}
+
+void test_clock_quiet_hours_drop_to_fifteen_minutes() {
+  clock_mode(1);
+  Q::set_quiet_hours(true);  // 23:00 to 07:00 by default
+  const int64_t night = T0 + 11 * 3600 + 3 * 60 + 4;  // 23:03:04
+  TEST_ASSERT_TRUE(Q::clock_quiet_fallback(night));
+  TEST_ASSERT_EQUAL(15, Q::clock_interval_at(night));
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 11 * 3600 + 15 * 60, Q::clock_next_due(night), "23:03 -> 23:15, not 23:04");
+  TEST_ASSERT_FALSE_MESSAGE(Q::clock_quiet_fallback(T0), "12:00 is outside the window");
+  TEST_ASSERT_EQUAL(1, Q::clock_interval_at(T0));
+  // the boundary after the last daytime minute is inside the window
+  const int64_t late = T0 + 11 * 3600 - 20;  // 22:59:40
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 11 * 3600, Q::clock_next_due(late), "23:00 is a 15 minute boundary");
+  const int64_t early = T0 + 19 * 3600 - 20 * 60 + 1;  // 06:40:01 next day, still quiet
+  TEST_ASSERT_EQUAL(T0 + 19 * 3600 - 15 * 60, Q::clock_next_due(early));  // 06:45
+  Q::set_every(5);
+  TEST_ASSERT_TRUE(Q::clock_quiet_fallback(night));
+  TEST_ASSERT_EQUAL(T0 + 11 * 3600 + 15 * 60, Q::clock_next_due(night));
+  Q::set_every(15);
+  TEST_ASSERT_FALSE_MESSAGE(Q::clock_quiet_fallback(night), "15 min or longer: nothing changes in quiet hours");
+  TEST_ASSERT_EQUAL(15, Q::clock_interval_at(night));
+  TEST_ASSERT_EQUAL(T0 + 11 * 3600 + 15 * 60, Q::clock_next_due(night));
+  Q::set_every(1);
+  Q::set_quiet_hours(false);
+  TEST_ASSERT_FALSE(Q::clock_quiet_fallback(night));
+  TEST_ASSERT_EQUAL(night - 4 + 60, Q::clock_next_due(night));  // every minute all night when quiet hours are off
+}
+
+void test_clock_shown_time_and_hourly_clean() {
+  clock_mode();
+  hal::kv::set("sw", "lk_next", std::to_string((long long)(T0 + 900)).c_str());
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 886, Q::clock_shown_time(T0 + 886), "not a timer wake: the real time");
+  H::wake_set_timer_wake(true);
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 900, Q::clock_shown_time(T0 + 886), "woke 14 s early: show the armed minute");
+  TEST_ASSERT_EQUAL(T0 + 700, Q::clock_shown_time(T0 + 700));       // 200 s early is not this wake
+  TEST_ASSERT_EQUAL(T0 + 902, Q::clock_shown_time(T0 + 902));       // late: the real time
+  // hourly Clean: due once per local hour
+  TEST_ASSERT_TRUE_MESSAGE(Q::clock_clean_due(T0 + 60), "never cleaned: due");
+  Q::clock_mark_clean(T0 + 60);
+  TEST_ASSERT_FALSE(Q::clock_clean_due(T0 + 61));
+  TEST_ASSERT_FALSE(Q::clock_clean_due(T0 + 59 * 60));
+  TEST_ASSERT_TRUE_MESSAGE(Q::clock_clean_due(T0 + 3600), "13:00 is the hour change");
+  Q::clock_mark_clean(T0 + 3600 + 1);
+  TEST_ASSERT_FALSE(Q::clock_clean_due(T0 + 3600 + 14 * 60));
+  TEST_ASSERT_TRUE(Q::clock_clean_due(T0 + 2 * 3600 + 1));
+}
+
+static void clock_page(bool h24, int64_t at = T0 + 7 * 60) {
+  clock_mode();
+  sys::settings::set_bool("clock.24h", h24);
+  ls::draw({false}, at);
+}
+void test_page_clock_12h() {
+  clock_page(false, T0 + 7 * 60);  // 12:07 PM, Friday 13 November 2026
+  check_golden("lock_clock_12h");
+}
+void test_page_clock_24h() {
+  clock_page(true, T0 + 7 * 3600 + 5 * 60);  // 19:05
+  check_golden("lock_clock_24h");
+}
+void test_page_clock_quiet_hours_footer() {
+  clock_mode(1);
+  Q::set_quiet_hours(true);
+  sys::settings::set_bool("clock.24h", true);
+  ls::draw({false}, T0 + 11 * 3600 + 20 * 60);  // 23:20, interval 1 min: the footer says every 15 min
+  check_golden("lock_clock_quiet");
+}
+void test_page_clock_unset() {
+  clock_mode();
+  ls::draw({false}, 0);
+  check_golden("lock_clock_unset");
+}
+
+void test_clock_wake_never_starts_wifi_and_is_one_quiet_refresh() {
+  setup_banks();
+  saved_wifi();  // a saved network exists: a live page would join it
+  clock_mode(1);
+  sleepmgr::resume_save(sh::kReader, 77);
+  arm_wake_now();
+  H::wake_set_timer_wake(true);
+  H::display_clear_calls();
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL(1, shows());  // the clock frame, never the launcher
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "a clock wake makes no network call");
+  TEST_ASSERT_FALSE_MESSAGE(sys::radio::wifi_up(), "Wi-Fi was never started");
+  TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+  TEST_ASSERT_FALSE_MESSAGE(g_pending_at_sleep, "slept after the self-test passed (S5)");
+  TEST_ASSERT_EQUAL(0, boot_try());
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one panel refresh in the whole wake");
+  TEST_ASSERT_TRUE(H::wake_armed());
+  const int64_t nxt = Q::next_wake();
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)(nxt % 60), "the next wake is a minute boundary");
+  TEST_ASSERT_TRUE_MESSAGE(nxt > (int64_t)hal::clock::now() && nxt <= (int64_t)hal::clock::now() + 60, "within a minute");
+  uint32_t id = 0;
+  int32_t arg = 0;
+  TEST_ASSERT_TRUE(sleepmgr::resume_load(&id, &arg));
+  TEST_ASSERT_EQUAL(77, arg);
+  const std::string pl = slurp("/data/power.jsonl");
+  TEST_ASSERT_TRUE(pl.find("\"mode\":\"clock\"") != std::string::npos);
+  TEST_ASSERT_TRUE(pl.find("\"off\":0") != std::string::npos);
+}
+
+void test_clock_wake_without_saved_wifi_or_in_quiet_hours_still_updates() {
+  setup_banks();  // no saved network at all
+  clock_mode();
+  Q::set_quiet_hours(true);
+  hal::clock::set(T0 + 11 * 3600 + 14 * 60 + 56);  // 23:14:56, quiet hours; the wake armed for 23:15:00 came 4 s early
+  hal::kv::set("sw", "lk_next", std::to_string((long long)(T0 + 11 * 3600 + 15 * 60)).c_str());
+  H::wake_set_timer_wake(true);
+  H::display_clear_calls();
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL(1, shows());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE(H::net_calls().empty());
+  TEST_ASSERT_TRUE(H::wake_armed());
+  const int64_t now = (int64_t)hal::clock::now();
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)(Q::next_wake() % 900), "quiet hours: the next wake is on a 15 minute boundary");
+  TEST_ASSERT_TRUE(Q::next_wake() > now);
+}
+
+void test_clock_mode_in_the_settings_page() {
+  sh::boot();
+  sh::push(&sh::settings_screen);
+  sh::loop_once();
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Ok, false);  // the Lock screen page
+  sh::loop_once();
+  sh::stack().key(Key::Ok, false);  // Ship art -> Clock
+  TEST_ASSERT_EQUAL((int)Q::Mode::Clock, (int)Q::mode());
+  sh::stack().key(Key::Next, false);
+  sh::stack().key(Key::Ok, false);  // Default -> 1 min
+  TEST_ASSERT_EQUAL(1, Q::every_setting());
+  sh::stack().key(Key::Ok, false);  // -> 5 min
+  TEST_ASSERT_EQUAL(5, Q::every_setting());
+  sh::stack().key(Key::Ok, false);  // -> on wake
+  TEST_ASSERT_EQUAL(0, Q::every_setting());
+  sh::stack().key(Key::Ok, false);  // -> default
+  TEST_ASSERT_EQUAL(Q::kEveryDefault, Q::every_setting());
+  sh::loop_once();
+  check_golden("lock_settings_clock");
 }
 
 // ================================================================ the sleep sequence
@@ -853,7 +1104,6 @@ void test_sleep_with_a_live_page_draws_it_and_arms_the_wake() {
 }
 
 // ================================================================ the quiet wake
-static void arm_wake_now() { hal::kv::set("sw", "lk_next", std::to_string((long long)(T0 - 5)).c_str()); }
 
 void test_quiet_wake_fetches_news_and_sleeps_again_without_the_launcher() {
   setup_banks();
@@ -1210,10 +1460,23 @@ int main() {
   RUN_TEST(test_page_news);
   RUN_TEST(test_page_book_with_cover);
   RUN_TEST(test_page_book_without_cover_or_book);
+  RUN_TEST(test_clock_interval_choices);
+  RUN_TEST(test_clock_only_intervals_do_not_leak_into_live_pages);
+  RUN_TEST(test_clock_next_wake_is_the_next_minute_boundary);
+  RUN_TEST(test_clock_arm_next_arms_the_boundary_without_drift_early_wake);
+  RUN_TEST(test_clock_quiet_hours_drop_to_fifteen_minutes);
+  RUN_TEST(test_clock_shown_time_and_hourly_clean);
+  RUN_TEST(test_page_clock_12h);
+  RUN_TEST(test_page_clock_24h);
+  RUN_TEST(test_page_clock_quiet_hours_footer);
+  RUN_TEST(test_page_clock_unset);
+  RUN_TEST(test_clock_mode_in_the_settings_page);
   RUN_TEST(test_settings_page_changes_mode_interval_and_quiet_hours);
   RUN_TEST(test_ship_art_stays_the_default_sleep_screen);
   RUN_TEST(test_sleep_with_a_live_page_draws_it_and_arms_the_wake);
   RUN_TEST(test_quiet_wake_fetches_news_and_sleeps_again_without_the_launcher);
+  RUN_TEST(test_clock_wake_never_starts_wifi_and_is_one_quiet_refresh);
+  RUN_TEST(test_clock_wake_without_saved_wifi_or_in_quiet_hours_still_updates);
   RUN_TEST(test_quiet_wake_with_a_usb_host_stays_awake);
   RUN_TEST(test_quiet_wake_github_sends_the_token_to_the_listed_host_only);
   RUN_TEST(test_quiet_wake_without_a_linked_account_is_offline);

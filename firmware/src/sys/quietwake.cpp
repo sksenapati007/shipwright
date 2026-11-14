@@ -55,9 +55,9 @@ struct ModeDef {
   const char* key;
   const char* label;
 };
-const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"todo", "Todo list"}, {"reminders", "Reminders"},
-                               {"github", "GitHub issues"}, {"weather", "Weather"}, {"news", "News headlines"},
-                               {"book", "Current book"}};
+const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"todo", "Todo list"},
+                               {"reminders", "Reminders"}, {"github", "GitHub issues"}, {"weather", "Weather"},
+                               {"news", "News headlines"}, {"book", "Current book"}};
 
 }  // namespace
 
@@ -73,10 +73,11 @@ Mode mode() {
 void set_mode(Mode m) { sys::settings::set_str("lock.mode", mode_key(m)); }
 Mode next_mode(Mode m) { return (Mode)(((int)m + 1) % kModes); }
 bool is_live(Mode m) { return m == Mode::GitHub || m == Mode::Weather || m == Mode::News; }
+bool is_timed(Mode m) { return is_live(m) || m == Mode::Clock; }
 
 int every_setting() {
   const int v = sys::settings::get_int("lock.every", kEveryDefault);
-  return v == 0 || v == 10 || v == 30 || v == 60 ? v : kEveryDefault;
+  return v == 0 || v == 1 || v == 5 || v == 10 || v == 15 || v == 30 || v == 60 ? v : kEveryDefault;  // per mode: interval_min
 }
 void set_every(int v) {
   sys::settings::set_int("lock.every", v);  // -1 (kEveryDefault) is stored as is; every_setting() maps it back
@@ -90,8 +91,21 @@ int next_every(int cur) {
     default: return kEveryDefault;
   }
 }
+int next_every(Mode m, int cur) {
+  if (m != Mode::Clock) return next_every(cur);
+  switch (cur) {
+    case kEveryDefault:
+    case 15: return 1;  // 15 is the default: an explicit 15 steps on like it
+    case 1: return 5;
+    case 5: return 0;
+    default: return kEveryDefault;  // on wake (and a value the clock does not offer) -> default
+  }
+}
 const char* every_label(int v) {
   switch (v) {
+    case 1: return "1 min";
+    case 5: return "5 min";
+    case 15: return "15 min";
     case 10: return "10 min";
     case 30: return "30 min";
     case 60: return "60 min";
@@ -100,15 +114,24 @@ const char* every_label(int v) {
   }
 }
 int interval_min(Mode m, int setting) {
+  if (m == Mode::Clock) return setting == 0 ? 0 : (setting == 1 || setting == 5) ? setting : kClockDefaultMin;
   if (!is_live(m)) return 0;
-  if (setting == kEveryDefault) return m == Mode::Weather ? 60 : 30;
-  return setting;  // 0 = on wake: no timed wake
+  if (setting == 0 || setting == 10 || setting == 30 || setting == 60) return setting;  // 0 = on wake: no timed wake
+  return m == Mode::Weather ? 60 : 30;  // default, and the clock-only values 1, 5, 15 (a leftover from the Clock page)
 }
 int interval_min(Mode m) { return interval_min(m, every_setting()); }
 void every_text(Mode m, int setting, char* out, size_t cap) {
-  if (setting == kEveryDefault) snprintf(out, cap, "Default, %d min", interval_min(m, setting) ? interval_min(m, setting) : 30);
-  else if (setting == 0) snprintf(out, cap, "On wake");
-  else snprintf(out, cap, "%d min", setting);
+  if (m == Mode::Clock) {
+    const int iv = interval_min(m, setting);
+    if (iv == 0) snprintf(out, cap, "On wake");
+    else if (iv == kClockDefaultMin && setting != kClockDefaultMin) snprintf(out, cap, "Default, %d min", iv);
+    else snprintf(out, cap, "%d min", iv);
+    return;
+  }
+  const int iv = interval_min(m, setting);
+  if (setting == 0) snprintf(out, cap, "On wake");
+  else if (setting == iv) snprintf(out, cap, "%d min", iv);
+  else snprintf(out, cap, "Default, %d min", iv ? iv : 30);
 }
 bool quiet_hours_enabled() { return sys::settings::has("lock.quiet") ? sys::settings::get_bool("lock.quiet") : true; }
 void set_quiet_hours(bool on) { sys::settings::set_bool("lock.quiet", on); }
@@ -137,6 +160,42 @@ int local_minute_of_day(int64_t utc) {
   while (m < 59 && hour_of(base - (int64_t)(m + 1) * 60) == h) m++;
   return h * 60 + m;
 }
+
+// ---------------------------------------------------------------- the Clock page
+int clock_interval_at(int64_t at) {
+  const int iv = interval_min(Mode::Clock);
+  if (iv > 0 && iv < 15 && quiet_hours_enabled() && in_quiet_window(local_minute_of_day(at))) return 15;
+  return iv;
+}
+bool clock_quiet_fallback(int64_t now) {
+  const int iv = interval_min(Mode::Clock);
+  return iv > 0 && iv < 15 && quiet_hours_enabled() && in_quiet_window(local_minute_of_day(now));
+}
+int64_t clock_next_due(int64_t now) {
+  const int64_t floor_t = now + kClockMinDelayS;
+  int iv = interval_min(Mode::Clock);
+  if (iv <= 0) return 0;
+  int64_t due = (floor_t + (int64_t)iv * 60 - 1) / ((int64_t)iv * 60) * ((int64_t)iv * 60);
+  // The boundary may fall inside quiet hours although `now` does not (or the other way round): decide at the boundary.
+  const int eff = clock_interval_at(due);
+  if (eff != iv) due = (floor_t + (int64_t)eff * 60 - 1) / ((int64_t)eff * 60) * ((int64_t)eff * 60);
+  return due;
+}
+int64_t clock_shown_time(int64_t now) {
+  const int64_t next = kv_i64("lk_next");
+  if (hal::wake::timer_wake() && next > now && next - now <= kClockEarlyMaxS) return next;
+  return now;
+}
+namespace {
+// Start of the local hour that contains `now` (UTC unix); the UTC hour when the zone is unknown.
+int64_t local_hour_start(int64_t now) {
+  const int m = local_minute_of_day(now);
+  const int64_t base = now - now % 60;
+  return m < 0 ? base - (base % 3600) : base - (int64_t)(m % 60) * 60;
+}
+}  // namespace
+bool clock_clean_due(int64_t now) { return local_hour_start(now) != kv_i64("lk_cl"); }
+void clock_mark_clean(int64_t now) { kv_put_i64("lk_cl", local_hour_start(now)); }
 
 Skip skip_reason(const SkipIn& in) {
   if (in.batt_ok && in.pct < kMinBatteryPct && !in.charging) return Skip::LowBattery;
@@ -212,19 +271,23 @@ bool arm_next(int64_t now) {
     hal::kv::del(kNs, "lk_next");
     return false;
   }
+  const bool clk = m == Mode::Clock;
   const int64_t span = (int64_t)iv * 60;
   const int64_t last = kv_i64("lk_try");
-  int64_t due = last > 0 ? last + span : now + kMinDelayS;
-  if (due > now + span) due = now + span;  // the clock moved back
-  if (quiet_hours_enabled() && g_hooks.local_hour) {
-    // ponytail: walks forward in 15 minute steps until the quiet window is over (a window can last 23 h), upgrade path: compute the end directly.
-    for (int i = 0; i < 100 && in_quiet_window(local_minute_of_day(due)); i++) due += 15 * 60;
+  int64_t due = clk ? clock_next_due(now) : last > 0 ? last + span : now + kMinDelayS;
+  if (!clk) {
+    if (due > now + span) due = now + span;  // the clock moved back
+    if (quiet_hours_enabled() && g_hooks.local_hour) {
+      // ponytail: walks forward in 15 minute steps until the quiet window is over (a window can last 23 h), upgrade path: compute the end directly.
+      for (int i = 0; i < 100 && in_quiet_window(local_minute_of_day(due)); i++) due += 15 * 60;
+    }
   }
   int64_t delay = due - now;
-  if (delay < kMinDelayS) delay = kMinDelayS;
-  // The slow RC oscillator drifts: wake up to 90 s early, the slack in pending() accepts that.
+  if (delay < (clk ? kClockMinDelayS : kMinDelayS)) delay = clk ? kClockMinDelayS : kMinDelayS;
+  // The slow RC oscillator drifts: wake up to 90 s early, the slack in pending() accepts that. The Clock page wakes at most
+  // kClockEarlyMaxS early and shows the boundary time (clock_shown_time), so the minute on the panel is the right one.
   int64_t early = delay / 64;
-  if (early > 90) early = 90;
+  if (early > (clk ? kClockEarlyMaxS : 90)) early = clk ? kClockEarlyMaxS : 90;
   const int64_t armed = delay - early;
   kv_put_i64("lk_next", now + delay);
   sys::alarm::Kind k;

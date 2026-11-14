@@ -431,6 +431,10 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwr
 - [ ] A skipped wake (for example Wi-Fi off) shows the cached page with the offline footer after one refresh.
 - [ ] Measure battery over a day with a 30 min live page against Ship art. Compare with Diagnostics > Power.
 - [ ] Harbor lock screen panel: pick mode, interval and quiet hours, send, restart. The device applies them. A backup taken afterwards restores in Harbor with no `unknown_key`.
+- [ ] Lock screen clock: Settings > Lock screen > Show on lock screen: Clock (it follows Ship art). Press Power. The page shows HH:MM (follows 12-hour or 24-hour in Settings > Time), the weekday and date, the battery percent and the footer. Wait: the time changes on its own at each minute, with no launcher flash and no Wi-Fi icon. `/data/power.jsonl` gains one `"wake":"lock","mode":"clock"` line per wake.
+- [ ] Lock screen clock, Update every: Default (15 min), 1 min, 5 min, On wake. Every wake is a Clean flash (no baseline after deep sleep). The change shows on the next sleep. In quiet hours (23:00 to 07:00) an interval under 15 min drops to 15 min and the footer says "quiet hours . every 15 min". Turn Quiet hours Off: the chosen interval all night. Below 20% battery no wake is armed, so the clock stops: note whether that is acceptable.
+- [ ] Lock screen clock, refresh type: the shell still shows a Clean refresh on each quiet wake (a deep-sleep reboot has no differential baseline). Note the flash per minute and ghosting. The planned Fast partial with one Clean per hour needs the shell change in the L1 report (`clock_clean_due()` is ready in sys/quietwake).
+- [ ] Lock screen clock, battery cost per day (ESTIMATE from measured X4 numbers: Clean 1.34 s, partial 0.49 s, boot plus the 5 s self-test key window; the current draw is ASSUMED, 40 mA awake, 0.02 mA asleep). One wake is about 6.5 s, 0.072 mAh. Every minute with quiet hours on: about 990 wakes, 71 mAh a day, 4.8 percent of a 1500 mAh cell (about 20 days). Every 5 min: about 14 mAh a day (1 percent). Every 15 min: about 7 mAh a day. Measure one full day each at 1 min and 15 min against Ship art and compare with Diagnostics > Power. If 1 min costs more than 6 percent a day, make 5 min the default. The 5 s self-test window is the main cost, not the panel.
 
 ## Session 10: Devanagari and release
 
@@ -518,3 +522,8 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 - [ ] Blockfall: check the pause screen shows 'UP TILT ON/OFF'. Check that the sensor sleeps on pause, on game over and on exit.
 - [ ] Blockfall: check that gravity still feels like the normal level speed with tilt on, since the pulse is 250 ms.
 - [ ] Blockfall: check battery drain with tilt on.
+
+## Phase 9.4 (lock-screen clock + Settings text size, user-approved extra phase; no plan table: the task notes below are the spec)
+
+- [ ] Settings > Reading > Text size: Ok cycles Small, Medium, Large, Extra large. Open a book and confirm the page uses the chosen size.
+- [ ] Settings > Lock screen > Clock: sleep the device and check the clock page shows the right time after each timer wake. Every clock wake is one Clean refresh (no Fast baseline survives deep sleep with the frozen display HAL); note the ghosting and the battery use over a day.

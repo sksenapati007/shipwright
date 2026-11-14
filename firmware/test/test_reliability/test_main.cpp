@@ -497,7 +497,7 @@ static void goto_settings_row(int row) {
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
   for (int i = 0; i < row; i++) tap(hal::input::Next);
 }
-enum { kRowCard = 10, kRowCrash = 11, kRowSafe = 12, kRowReset = 13 };
+enum { kRowCard = 11, kRowCrash = 12, kRowSafe = 13, kRowReset = 14 };
 
 // ======================= shell: Settings > Reset =======================
 void test_settings_reset_flow_confirm_then_restart() {

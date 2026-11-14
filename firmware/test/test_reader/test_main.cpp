@@ -471,6 +471,22 @@ void test_font_and_spacing_settings_apply_and_keep_position() {
   }
 }
 
+// Settings > Text size writes text.size; the next book open uses it (and shows the name in the reader menu).
+void test_settings_text_size_applies_to_the_next_book_open() {
+  boot_shell();
+  open_book("epub3_nav.epub");
+  TEST_ASSERT_EQUAL(1, br::session().size_index());
+  tap(BACK);
+  sh::push(&sh::settings_screen);
+  for (int i = 0; i < 9; i++) tap(NEXT);  // Text size row
+  tap(OK);
+  tap(OK);  // Medium -> Large -> Extra large
+  TEST_ASSERT_EQUAL(3, sys::settings::get_int("text.size"));
+  tap(BACK);
+  open_book("epub3_nav.epub");
+  TEST_ASSERT_EQUAL(3, br::session().size_index());
+}
+
 void test_fresh_boot_reader_uses_the_face_settings_shows() {
   hal::fs::remove(sys::settings::PATH);  // a new install: no settings.json (the suite pins the old face for its goldens)
   boot_shell();
@@ -886,6 +902,7 @@ void test_tilt_page_turns_keep_the_device_awake_and_no_gesture_sleeps() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_open_gives_cover_then_page_one);
+  RUN_TEST(test_settings_text_size_applies_to_the_next_book_open);
   RUN_TEST(test_cover_screen_golden);
   RUN_TEST(test_second_open_skips_cover);
   RUN_TEST(test_next_prev_across_a_chapter_boundary);
