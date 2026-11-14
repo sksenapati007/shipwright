@@ -123,10 +123,10 @@ PYEOF
 write_sha "$DIST/shipwright-x4c.bin"
 
 # --- 2. bring-up image -----------------------------------------------------------------------------------------------------
-# ponytail: the Phase 1 bring-up image is a build of the Phase 1 tree (commit fd84d2b); rebuilding it needs that tree plus the
+# ponytail: the Phase 1 bring-up image is a build of the Phase 1 tree (commit ba58712); rebuilding it needs that tree plus the
 # vendored SDK pin and a second toolchain run, so it is carried over from the earlier build in dist/, re-checked and re-hashed,
-# and RELEASE.txt records its hash and origin commit. Upgrade path: a `git archive fd84d2b` build step here.
-BRINGUP_ORIGIN="fd84d2b"
+# and RELEASE.txt records its hash and origin commit. Upgrade path: a `git archive ba58712` build step here.
+BRINGUP_ORIGIN="ba58712"
 BRINGUP_SHA="none"
 if [ -f "$DIST/shipwright-x4c-bringup.bin" ]; then
   say "image check: shipwright-x4c-bringup.bin (carried over from commit $BRINGUP_ORIGIN)"
