@@ -19,6 +19,7 @@ struct Def {
 // Built-in defaults. disp.fast stays 0 until fast-ink calibration says the panel is sharp.
 const Def DEFS[] = {
     {"disp.fast", 0, nullptr},
+    {"wifi.stay_on", 1, nullptr},
     {"disp.clean_every", 16, nullptr},
     {"disp.faults", 0, nullptr},
     {"sleep.idle_s", 300, nullptr},

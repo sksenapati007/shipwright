@@ -389,8 +389,11 @@ void battery_policy(uint32_t now) {
 // ---- diagnostics and calibration screens (the pages live in apps/diagnostics.cpp) ----
 void diag_enter() { g_stack.mark_dirty(); }
 void diag_key(input::Key k, bool held) {
-  if (!dg().failed_screen() && k == input::Key::Back && !held) {
-    pop();
+  // Back (short or held) always leaves, also on the self-test failure page (session 1: Back was only shown in the
+  // key tester there, and with the screen restored after a wake there was no way out).
+  if (k == input::Key::Back) {
+    if (!g_stack.pop()) g_stack.replace(&home_screen);  // Diagnostics as the only screen: Home takes its place
+    mark_dirty();
     return;
   }
   if (dg().on_event({k, held})) mark_dirty();
@@ -553,6 +556,7 @@ static display::Config load_config() {
   sys::settings::load();  // after the card is mounted; no card: defaults
   sys::backup::boot_apply();  // /data/backup/restore.json and patch.json (6G)
   apply_layout();
+  sys::radio::set_stay_on(sys::settings::get_int("wifi.stay_on", 1) != 0);
   sys::crash::report_if_new();  // a core dump left by the last crash becomes /data/crash/<ts>.txt, once
   // Home was entered before the card was mounted: install the built-in ships and list /ships before the first frame.
   home_refresh();
@@ -590,7 +594,7 @@ Flow boot() {
   if (!g_quiet && sleepmgr::resume_load(&id, &arg)) {
     sleepmgr::resume_clear();
     if (id == kSettings) push(&settings_screen);
-    else if (id == kDiagnostics) push(&diagnostics_screen);
+    // Diagnostics is never restored after a wake: with Back blocked it trapped the user (session 1).
     else if (id == kReader) reader_arg = arg;  // reopened below: the book needs the card, which boot mounts
   }
   if (g_quiet) dg().embed(&g_policy, quiet_draw, load_config_quiet);

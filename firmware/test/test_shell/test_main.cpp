@@ -19,6 +19,7 @@
 #include "hal/host/hooks.h"
 #include "hal/host/usb_host_hooks.h"
 #include "hal/net.h"
+#include "sys/radio.h"
 #include "sys/otadata.h"
 #include "sys/secrets.h"
 #include "sys/settings.h"
@@ -162,6 +163,7 @@ static void use_card(bool yes) {
 void setUp() {
   H::reset_all();
   sys::settings::reset();
+  sys::radio::reset();  // Wi-Fi now stays on while the screen is on: a link from the last test must not carry over
   mkdir(".pio", 0755);
   char tmpl[] = ".pio/shell_XXXXXX";
   char* d = mkdtemp(tmpl);
@@ -639,6 +641,31 @@ void test_resume_state_returns_to_the_screen_before_sleep() {
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
 }
 
+// Session 1: Diagnostics is never restored after a wake, and Back always leaves it.
+void test_diagnostics_is_not_restored_after_sleep_and_back_leaves() {
+  sh::boot();
+  step(3);
+  next_to("Diagnostics");
+  tap(hal::input::Ok);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
+  H::input_push(hal::input::Power, 8);
+  H::input_push(0, 5);
+  TEST_ASSERT_TRUE(run_until_sleep(700));
+  use_card(true);
+  sh::reset();
+  setup_banks(true);
+  TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
+  TEST_ASSERT_TRUE_MESSAGE(sh::stack().top() == &sh::home_screen, "a wake from Diagnostics starts on Home");
+  // Back held also leaves.
+  next_to("Diagnostics");
+  tap(hal::input::Ok);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
+  H::input_push(hal::input::Back, 80);
+  H::input_push(0, 5);
+  step(90);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+}
+
 void test_battery_flat_sleeps_again_after_the_self_test_confirms() {
   H::power_set_battery({true, 2, 3300, false});
   TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
@@ -795,6 +822,7 @@ int main(int, char**) {
   RUN_TEST(test_power_tap_right_after_boot_sleeps_only_after_the_image_is_confirmed);
   RUN_TEST(test_power_press_that_woke_the_device_does_not_sleep_again);
   RUN_TEST(test_resume_state_returns_to_the_screen_before_sleep);
+  RUN_TEST(test_diagnostics_is_not_restored_after_sleep_and_back_leaves);
   RUN_TEST(test_battery_flat_sleeps_again_after_the_self_test_confirms);
   RUN_TEST(test_battery_flat_with_usb_host_does_not_sleep_after_the_self_test);
   RUN_TEST(test_battery_flat_at_boot_then_usb_host_appears_runs_the_normal_ui);

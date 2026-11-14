@@ -46,6 +46,9 @@ int ble_refs();
 bool ble_up();
 
 // ---- policy ----
+// Settings > Wi-Fi stays on (wifi.stay_on, default on): while true, idle Wi-Fi is not turned off by tick(); it still
+// goes off on deep sleep (sleep_now) and with force_all_off().
+void set_stay_on(bool on);
 void tick();           // call from the main loop: turns idle Wi-Fi off after kIdleOffMs
 void force_all_off();  // USB Drive: both radios off, all holds dropped
 

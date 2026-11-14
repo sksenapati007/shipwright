@@ -149,7 +149,11 @@ void ble_release() {
 int ble_refs() { return g_ble_refs; }
 bool ble_up() { return g_ble_on; }
 
+static bool g_stay_on = false;  // the shell applies Settings > Wi-Fi stays on (default on) at boot
+void set_stay_on(bool on) { g_stay_on = on; }
+
 void tick() {
+  if (g_stay_on) return;  // owner's choice (session 1): Wi-Fi stays up while the screen is on
   if (g_wifi_on && g_wifi_refs == 0 && hal::clock::millis() - g_wifi_idle_since >= kIdleOffMs) wifi_stop();
 }
 

@@ -28,6 +28,20 @@ static hal::net::Ap ap(const char* s, int8_t rssi) {
   return a;
 }
 
+// Settings > Wi-Fi stays on (session 1): idle Wi-Fi is not turned off while the option is on.
+void test_wifi_stays_on_when_set() {
+  R::set_stay_on(true);
+  TEST_ASSERT_EQUAL(R::Status::Ok, R::wifi_acquire());
+  R::wifi_release();
+  H::advance_ms(R::kIdleOffMs * 3);
+  R::tick();
+  TEST_ASSERT_TRUE_MESSAGE(R::wifi_up(), "stays up while the option is on");
+  R::set_stay_on(false);
+  R::tick();
+  TEST_ASSERT_FALSE_MESSAGE(R::wifi_up(), "off again once the option is off and the idle time has passed");
+  R::force_all_off();
+}
+
 void test_wifi_refcount() {
   TEST_ASSERT_EQUAL(R::Status::Ok, R::wifi_acquire());
   TEST_ASSERT_EQUAL(R::Status::Ok, R::wifi_acquire());
@@ -177,6 +191,7 @@ void test_join_requires_radio_up() {
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_wifi_stays_on_when_set);
   RUN_TEST(test_wifi_refcount);
   RUN_TEST(test_ble_and_wifi_independent);
   RUN_TEST(test_ble_shared_holders);

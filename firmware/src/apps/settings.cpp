@@ -1017,7 +1017,7 @@ const ui::Screen lock_page_screen = {lock_enter, lock_key, nullptr, lock_draw, n
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kUpdate, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kUpdate, kWifiOn, kRows };
 
 char g_vals[1][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
@@ -1043,7 +1043,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen", "Update"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen", "Update", "Wi-Fi stays on"};
   out->label = labels[i];
   char* v = g_vals[0];
   v[0] = 0;
@@ -1056,6 +1056,9 @@ void row(void*, int i, ui::ListView::Row* out) {
     }
     case kIdle: snprintf(v, sizeof g_vals[0], "%lu min", (unsigned long)idle_timeout_min()); break;
     case kUsb: snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_int("sleep.usb_awake", 1) ? "on" : "off"); break;
+    case kWifiOn:
+      snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_int("wifi.stay_on", 1) ? "while screen on" : "60 s after use");
+      break;
     case kClean: snprintf(v, sizeof g_vals[0], "%d pages", (int)display_config().clean_every); break;
     case kFast: snprintf(v, sizeof g_vals[0], "%s, calibrate", sys::settings::get_bool("disp.fast") ? "on" : "off"); break;
     case kInvert: snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_bool("display.invert") ? "on" : "off"); break;
@@ -1085,6 +1088,12 @@ void activate(int i) {
     case kTime: push(&time_screen); return;
     case kIdle: sys::settings::set_int("sleep.idle_s", next_step(kIdleSteps, 4, (int)idle_timeout_min()) * 60); break;
     case kUsb: sys::settings::set_int("sleep.usb_awake", sys::settings::get_int("sleep.usb_awake", 1) ? 0 : 1); break;
+    case kWifiOn: {
+      const bool on = sys::settings::get_int("wifi.stay_on", 1) == 0;
+      sys::settings::set_int("wifi.stay_on", on ? 1 : 0);
+      sys::radio::set_stay_on(on);
+      break;
+    }
     case kClean:
       sys::settings::set_int("disp.clean_every", next_step(kCleanSteps, 4, display_config().clean_every));
       policy().set_config(display_config());  // applies without a reboot

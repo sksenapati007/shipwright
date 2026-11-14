@@ -26,6 +26,7 @@ const RULES: Record<string, Rule> = {
   'disp.clean_every': { t: 'int', lo: 1, hi: 30 },
   'sleep.idle_s': { t: 'int', lo: 30, hi: 7200 },
   'sleep.usb_awake': { t: 'bool' },
+  'wifi.stay_on': { t: 'bool' },
   'text.size': { t: 'int', lo: 0, hi: 3 },
   'text.justify': { t: 'bool' },
   'cal.week_start': { t: 'int', lo: 0, hi: 6 },

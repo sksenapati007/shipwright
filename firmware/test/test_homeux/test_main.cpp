@@ -209,7 +209,8 @@ void test_pinning_a_connect_item_puts_it_on_home() {
 static void open_quiet_page() {
   sh::push(&sh::settings_screen);
   draw();
-  key(Key::Prev);  // the list wraps: the last row is Update (Phase 9)
+  key(Key::Prev);  // the list wraps: the last row is Wi-Fi stays on (session 1)
+  key(Key::Prev);  // then Update (Phase 9)
   key(Key::Prev);  // the one before it is Lock screen
   key(Key::Ok);
   key(Key::Next);
