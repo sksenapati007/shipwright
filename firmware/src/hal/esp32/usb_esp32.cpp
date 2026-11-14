@@ -25,6 +25,8 @@
 #include <soc/usb_serial_jtag_reg.h>
 #include <soc/usb_serial_jtag_struct.h>
 
+#include <HWCDC.h>
+
 #include "hal/esp32/usb_boot.h"
 #include "hal/esp32/usb_flow.h"
 #include "hal/usb.h"
@@ -109,9 +111,21 @@ freeink::UsbMassStorage g_msc;
 bool g_msc_on = false;
 }  // namespace
 
+static bool sof_present();
+
 bool usb_host_present() {
   // While USB Drive owns the PHY the host is, by definition, there.
   if (g_msc_on) return true;
+  // Latched for the rest of this boot once a host was seen. macOS suspends an idle USB device, and a suspended bus
+  // sends no SOF: without the latch the device then light-slept, its USB-Serial/JTAG went away and the Mac lost the
+  // port until a replug (on-device session 1, after the battery stopped charging; charging had masked it). The cost:
+  // after an unplug the device stays out of light sleep until its next deep sleep (idle timeout or Power).
+  static bool seen = false;
+  if (!seen && (sof_present() || HWCDC::isPlugged())) seen = true;
+  return seen;
+}
+
+static bool sof_present() {
   // The USB-Serial/JTAG SOF frame counter advances once per ms while a host is attached (a bare power bank sends no
   // SOF). ponytail: cached 5 ms sample, first call blocks 3 ms; upgrade to a tick hook if idle() needs it hotter.
   static bool init = false, present = false;
