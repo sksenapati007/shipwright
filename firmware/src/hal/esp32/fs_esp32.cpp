@@ -47,7 +47,11 @@ void close(File* f) {
 bool exists(const char* p) { return p && SdMan.exists(p); }
 bool remove(const char* p) { return p && SdMan.remove(p); }
 bool rename(const char* a, const char* b) { return a && b && SdMan.rename(a, b); }
-bool mkdirs(const char* p) { return p && SdMan.mkdir(p, true); }
+// SdFat's mkdir() fails when the directory already exists. The host HAL (and every caller) treats "already there" as
+// success, so use the SDK's ensureDirectoryExists() (exists-and-is-a-directory, else mkdir with parents). Before this,
+// the second chapter of every book failed with "Card error": its cache folder existed after the first chapter
+// (on-device session 1, log: "cache write begin ... failed").
+bool mkdirs(const char* p) { return p && SdMan.ensureDirectoryExists(p); }
 
 int list(const char* dir, bool (*cb)(void*, const Ent&), void* ctx) {
   if (!dir || !cb || !SdMan.ready()) return -1;
