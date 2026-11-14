@@ -367,11 +367,11 @@
    "error": "bad_value"
   },
   {
-   "name": "harbor keep-link flag",
+   "name": "harbor keep-link flag is device-local (not restorable)",
    "text": "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"harbor.keep\":true}}",
    "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22686172626f722e6b656570223a747275657d7d",
-   "ok": true,
-   "keys": "harbor.keep"
+   "ok": false,
+   "error": "unknown_key"
   },
   {
    "name": "tz valid no change",
@@ -379,6 +379,27 @@
    "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22747a223a7b226f66667365745f6d696e223a2d3330302c226e6578745f6368616e67655f756e6978223a302c226e6578745f6f66667365745f6d696e223a307d7d7d",
    "ok": true,
    "keys": "tz"
+  },
+  {
+   "name": "weather units and city",
+   "text": "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"weather.units\":\"us\",\"weather.city\":\"Oslo\"}}",
+   "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22776561746865722e756e697473223a227573222c22776561746865722e63697479223a224f736c6f227d7d",
+   "ok": true,
+   "keys": "weather.units,weather.city"
+  },
+  {
+   "name": "weather units not allowed",
+   "text": "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"weather.units\":\"kelvin\"}}",
+   "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22776561746865722e756e697473223a226b656c76696e227d7d",
+   "ok": false,
+   "error": "bad_value"
+  },
+  {
+   "name": "weather city too long",
+   "text": "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"weather.city\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+   "hex": "7b22736368656d61223a312c226b696e64223a22736869707772696768742d73657474696e6773222c2273657474696e6773223a7b22776561746865722e63697479223a2261616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161227d7d",
+   "ok": false,
+   "error": "bad_value"
   },
   {
    "name": "exactly at the size cap",

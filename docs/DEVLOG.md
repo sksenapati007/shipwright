@@ -91,6 +91,10 @@ default I used so work could continue. Change any default and I will apply it.
     *Default:* accept 120 KB; I trace the growth in Phase 9.
 29. **Harbor install limits.** Harbor installs only ships from the Dock catalogue (no books or art), and lists only
     the top folder of /books. *Default:* accept for v1.
+30. **Blockfall as a built-in game.** Blockfall is written to /ships on every card, next to Snake and Blackjack.
+    *Default:* built in. Say if you prefer it only in the Dock catalogue.
+31. **Home has 14 built-in rows.** Settings and Diagnostics are below the first screen. In Phase 7.5 I group the
+    rows (Reading, Tools, System) and give Clock, Timer and Focus different icons. Tell me your preferred order.
 25. **Safe mode key combination.** Hold the bottom Left and Right keys during boot to start in safe mode.
     Back held at boot still starts the other firmware. Is this combination easy to press on your unit?
     *Default:* Left + Right at boot.
@@ -108,6 +112,12 @@ default I used so work could continue. Change any default and I will apply it.
 - 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
   on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
 - 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14: Harbor time sync will keep the city that you chose on the device when the device rule already gives
+  the same offset as the browser (fix in Phase 7.5). Before this fix, a Harbor connect replaced the city with a
+  fixed offset.
+- 2026-11-14: The falling-block game is called "Blockfall". "Tetris" is a trademark, so Shipwright does not use that
+  name or its look.
+- 2026-11-14: The Stocks ship has no default data source and no API key. You set the source in Harbor or in stocks.lua.
 - 2026-11-14: Account secret names are limited to acct. plus 1-10 characters, because NVS keys have a 15-character
   limit (Phase 6).
 - 2026-11-14: Settings backups go to /data/backup. A restore merges the file into the current settings. The
@@ -132,4 +142,5 @@ default I used so work could continue. Change any default and I will apply it.
 | 5.5a | Fonts (1-bit Medium), subsetting, alignment, battery %, relative time, invert, remap. Image 4.35 MB → 2.83 MB | 210c58a |
 | 5.5b | Power, CPU 80/240 MHz, light sleep, power log, redirects, factory reset, safe mode, crash reports, low battery, charging screen, SD card screens, leak tests, RAM gate | (this commit) |
 | 6 | BLE sync, Harbor PWA, settings backup/restore, Dock URL from Harbor | (this commit) |
-| 7 | Clock, calendar, weather, Focus, Reminders, Timer, city time zones, Tetris, Stocks | running |
+| 7 | Clock, calendar, weather, Focus (to-do + Pomodoro), Reminders, Timer, city time zones with DST, Blockfall, Stocks. Image 3.12 MB | (this commit) |
+| 7.5 | Reader+: search, dictionary, highlights, reading stats, landscape, file manager | running |

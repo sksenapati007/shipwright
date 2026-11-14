@@ -90,6 +90,12 @@ describe('install', () => {
     await expect(installShip(c, cat, cat.items[0]!, { catalogUrl: 'x', fetch: f })).rejects.toThrow(InstallError);
     expect(dev.files.size).toBe(0);
   });
+  it('refuses an art asset over the 256 KB device cap and sends nothing', async () => {
+    const { cat, f, dev, c } = await setup(enc.encode('print("hi")'));
+    const item = { ...cat.items[0]!, assets: [{ ...cat.items[0]!.assets[0]!, size: 256 * 1024 + 1 }] };
+    await expect(installShip(c, cat, item, { catalogUrl: 'x', fetch: f })).rejects.toThrow(/256 KB/);
+    expect(dev.files.size).toBe(0);
+  });
   it('refuses newer api and non-ships', async () => {
     const { cat, f, c } = await setup(enc.encode('x'));
     await expect(installShip(c, cat, { ...cat.items[0]!, api: 2 }, { catalogUrl: 'x', fetch: f })).rejects.toThrow(/newer/);

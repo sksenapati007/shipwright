@@ -1,3 +1,4 @@
+// DEV/TEST ONLY: reachable solely through connection.ts behind __HARBOR_FAKE__ (see vite.config.ts); release builds drop it.
 // FakeDevice: an in-memory Shipwright device that speaks the Harbor sync protocol over a Transport. Used by the
 // client tests (6D) and the Playwright feature tests (6E). Mirrors firmware/src/sync/server.cpp behaviour:
 // same error codes, `<path>.<crc8hex>.part` resume, acks every 32 KB, secrets never listed with values.

@@ -25,6 +25,7 @@ const Def DEFS[] = {
     {"text.size", 1, nullptr},
     {"text.justify", 1, nullptr},
     {"cal.week_start", 0, nullptr},
+    {"clock.face", 0, nullptr},
     {"clock.drift_ppm", 0, nullptr},
     {"clock.last_sync", 0, nullptr},
     {"dock_url", 0, ""},

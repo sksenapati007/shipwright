@@ -26,7 +26,7 @@ SKILL = os.path.join(ROOT, "drydock", "skill")
 SHIPS = os.path.join(ROOT, "dock", "ships")
 GOLDEN = os.path.join(HERE, "golden")
 BUILTIN_H = os.path.join(ROOT, "firmware", "src", "lua", "builtin_ships.h")
-BUILTIN_NAMES = ["blackjack", "snake"]  # sorted; the launcher sorts anyway
+BUILTIN_NAMES = ["blackjack", "blockfall", "snake"]  # sorted; the launcher sorts anyway
 EXAMPLES = ["hello", "counter", "list", "bench"]
 
 

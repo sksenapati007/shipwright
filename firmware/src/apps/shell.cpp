@@ -5,6 +5,10 @@
 #include <new>
 
 #include "apps/browser.h"
+#include "apps/calendar.h"
+#include "apps/clock.h"
+#include "apps/reminders.h"
+#include "apps/timer.h"
 #include "apps/harbor.h"
 #include "apps/reader.h"
 #include "apps/settings.h"
@@ -22,10 +26,12 @@
 #include "hal/input.h"
 #include "hal/power.h"
 #include "lua/ship_screen.h"
+#include "sys/alarm.h"
 #include "sys/backup.h"
 #include "sys/cardcheck.h"
 #include "sys/crash.h"
 #include "sys/radio.h"
+#include "sys/reminders.h"
 #include "sys/reset.h"
 #include "sys/safemode.h"
 #include "sys/settings.h"
@@ -178,6 +184,23 @@ void draw_overlays() {
     ui::Canvas c(hal::display::fb());
     g_batt_dlg.draw(c);
   }
+  if (apps::alarmui::active()) apps::alarmui::draw(hal::display::fb());
+}
+
+// Clock agenda source: the soonest pending (not done) reminders at or after `now`.
+int reminder_source(int64_t now, apps::clock::Reminder* out, int max) {
+  if (!sys::reminders::ensure_loaded()) return 0;
+  int n = 0;
+  for (int i = 0; i < sys::reminders::count() && n < max; i++) {
+    const sys::reminders::Item* it = sys::reminders::at(i);
+    if (!it || it->done) continue;
+    const int64_t due = sys::reminders::effective_due(*it);
+    if (due < now) continue;
+    out[n].at = due;
+    snprintf(out[n].text, sizeof out[n].text, "%s", it->title);
+    n++;
+  }
+  return n;
 }
 
 void boot_draw() {
@@ -256,7 +279,12 @@ void push(const ui::Screen* s) {
 void pop() {
   if (g_stack.pop()) g_stack.mark_dirty();
 }
+static bool g_clean_hint = false;
 void mark_dirty() { g_stack.mark_dirty(); }
+void request_clean() {
+  g_clean_hint = true;
+  g_stack.mark_dirty();
+}
 bool has_card() { return hal::fs::mounted(); }
 void set_log(Diagnostics::LogFn f) {
   g_log = f;
@@ -285,6 +313,12 @@ void reset() {
   transfer_reset();
   dock_reset();
   apps::browser::reset();
+  weather_reset();
+  apps::calendar::reset();
+  apps::clock::reset();
+  apps::alarmui::reset();
+  apps::timer::reset();
+  apps::reminders_app::reset();
   if (g_log) dg().set_log(g_log);
 }
 
@@ -322,11 +356,12 @@ uint32_t idle_timeout_min() {
   lua::ship_screen::dock_for_sleep();  // a deep sleep ends the VM: ship.dock() is the last chance to ship.save
   const uint32_t id = screen_id(g_stack.top());
   sleepmgr::resume_save(id, id == kReader ? book_reader::resume_arg() : 0);
-  if (!(battery_flat && g_flat_drawn)) {
+  if (!(battery_flat && g_flat_drawn) && !apps::alarmui::active()) {
     draw_sleep_screen(battery_flat ? SleepKind::Flat : g_sleep_kind);
     g_policy.on_key();
     g_policy.show(hal::display::Mode::Clean);
   }
+  if (!battery_flat) sys::alarm::arm_for_sleep(hal::clock::now());
   sleepmgr::sleep_now();
 }
 
@@ -373,6 +408,8 @@ Flow boot() {
   }
   dg().embed(&g_policy, boot_draw, load_config);
   if (dg().boot() == Flow::Restart) return Flow::Restart;
+  apps::clock::set_reminder_source(&reminder_source);
+  apps::alarmui::boot();
   {
     const char* line = nullptr;
     if (sys::backup::take_notice(&line)) {
@@ -415,12 +452,15 @@ Flow loop_once() {
     return Flow::Restart;
   }
   battery_policy(now);
+  if (apps::alarmui::tick(hal::clock::now())) mark_dirty();
   if (sys::safemode::radios_blocked() && (sys::radio::wifi_up() || sys::radio::ble_up())) sys::radio::force_all_off();
 
   if (e.key != input::Key::None) {
     g_last_activity = now;
     if (e.key == input::Key::Power) g_sleep_req = true;  // 2.6: short press (and hold) sleeps; never reaches a screen
-    else if (g_batt_dlg_open) {  // the "Battery low" dialog is modal: any dialog answer closes it
+    else if (apps::alarmui::active()) {
+      if (apps::alarmui::key(e.key, e.held)) mark_dirty();
+    } else if (g_batt_dlg_open) {  // the "Battery low" dialog is modal: any dialog answer closes it
       if (!e.held && g_batt_dlg.key(e.key).kind != ui::Dialog::Kind::None) {
         g_batt_dlg_open = false;
         mark_dirty();
@@ -440,7 +480,7 @@ Flow loop_once() {
   in.timeout_min = idle_timeout_min();
   in.usb_host = hal::power::usb_host();
   in.stay_awake_usb = sys::settings::get_int("sleep.usb_awake", 1) != 0;
-  if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active() &&
+  if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active() && !apps::clock::keeps_awake() &&
       !wifi_transfer_active() && !harbor_busy()) {
     g_sleep_kind = SleepKind::Idle;
     sleep_now();
@@ -464,6 +504,8 @@ Flow loop_once() {
     // ship.refresh('clean') hint (plan 4B): only while a ship screen is on top.
     if (g_stack.top() == &lua::ship_screen::screen && lua::ship_screen::take_refresh() == lua::api::Refresh::Clean)
       mode = hal::display::Mode::Clean;
+    if (g_clean_hint) mode = hal::display::Mode::Clean;
+    g_clean_hint = false;
     g_policy.show(mode);
   }
   g_policy.tick(board::PANEL_IDLE_SLEEP_MS);

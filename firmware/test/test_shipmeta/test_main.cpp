@@ -237,10 +237,14 @@ static void check_golden(const char* name) {
 void test_home_lists_ships_golden() {
   ships_card();
   draw_home();
-  TEST_ASSERT_EQUAL(3, sh::home_ship_count());
+  TEST_ASSERT_EQUAL(4, sh::home_ship_count());  // the built-in blockfall is installed beside the card's ships
   TEST_ASSERT_EQUAL_STRING("/ships/blackjack.lua", sh::home_ship_path(0));  // sorted
-  TEST_ASSERT_EQUAL_STRING("/ships/clock.lua", sh::home_ship_path(1));
-  TEST_ASSERT_EQUAL_STRING("/ships/snake.lua", sh::home_ship_path(2));
+  TEST_ASSERT_EQUAL_STRING("/ships/blockfall.lua", sh::home_ship_path(1));
+  TEST_ASSERT_EQUAL_STRING("/ships/clock.lua", sh::home_ship_path(2));
+  TEST_ASSERT_EQUAL_STRING("/ships/snake.lua", sh::home_ship_path(3));
+  // 14 built-in rows come first: step to the first ship so the golden shows the ships section (divider + ship rows).
+  for (int i = 0; i < 14; i++) sh::home_screen.key(input::Key::Next, false);
+  sh::home_screen.draw();
   check_golden("home_ships");
   sh::home_screen.leave();
 }
@@ -248,14 +252,14 @@ void test_home_lists_ships_golden() {
 void test_home_ok_launches_ship() {
   ships_card();
   sh::push(&sh::home_screen);
-  for (int i = 0; i < 8; i++) sh::home_screen.key(Key::Next, false);  // 7 built-ins, then blackjack, then clock
-  TEST_ASSERT_EQUAL(8, sh::home_selected());
+  for (int i = 0; i < 16; i++) sh::home_screen.key(Key::Next, false);  // 14 built-ins, then blackjack, blockfall, clock
+  TEST_ASSERT_EQUAL(16, sh::home_selected());
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
   sh::home_screen.key(Key::Ok, false);  // clock
   TEST_ASSERT_TRUE(sh::stack().top() == &lua::ship_screen::screen);
   sh::stack().key(Key::Back, false);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
-  TEST_ASSERT_EQUAL(8, sh::home_selected());  // selection survives the round trip
+  TEST_ASSERT_EQUAL(16, sh::home_selected());  // selection survives the round trip
 }
 
 void test_home_64_ships_scroll() {

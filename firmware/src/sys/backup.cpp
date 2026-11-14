@@ -30,7 +30,9 @@ struct K {
 };
 const char* const kFonts[] = {"mono", "serif", nullptr};
 const char* const kSpacing[] = {"normal", "roomy", nullptr};
+const char* const kUnits[] = {"metric", "us", nullptr};
 const char* const kLayouts[] = {"default", "swap_sides", "left_handed", nullptr};
+// harbor.keep is device-local too: a restore or patch file must not switch the BLE link on or off.
 // Device-specific values (clock.drift_ppm, clock.last_sync, disp.faults) and every secret are deliberately absent.
 const K kKeys[] = {
     {"disp.fast", T::Bool, 0, 1, nullptr, false},
@@ -48,7 +50,8 @@ const K kKeys[] = {
     {"dock_url", T::Str, 0, 200, nullptr, true},
     {"home.pins", T::Str, 0, 200, nullptr, false},
     {"browser.search", T::Str, 0, 200, nullptr, false},
-    {"harbor.keep", T::Bool, 0, 1, nullptr, false},
+    {"weather.units", T::Str, 0, 0, kUnits, false},
+    {"weather.city", T::Str, 0, 60, nullptr, false},
     {"tz", T::Tz, 0, 0, nullptr, false},
 };
 const K* key_of(const std::string& k) {

@@ -17,8 +17,25 @@
       ],
       "accounts": [],
       "path": "ships/blackjack.lua",
-      "size": 4493,
-      "sha256": "300c9cd0d79699bf9118e55ad514354a652d025ff029cc7807e396247c77e6c8"
+      "size": 4568,
+      "sha256": "d6a0cd2ca7e86ae2041bc62ee475bb20376774dd03e9c4dc0cf865571381e99a"
+    },
+    {
+      "id": "blockfall",
+      "kind": "ship",
+      "title": "Blockfall",
+      "summary": "Falling-blocks puzzle on a 10x20 dot grid. Move, turn, drop, clear rows.",
+      "author": "Shipwright",
+      "version": "1.0.0",
+      "api": 1,
+      "tags": [
+        "game",
+        "puzzle"
+      ],
+      "accounts": [],
+      "path": "ships/blockfall.lua",
+      "size": 7287,
+      "sha256": "ddb43ee1ef98e30445cede7ccd67b9ed785761f3aa0af3dd4e846ba75097bba1"
     },
     {
       "id": "snake",
@@ -36,6 +53,23 @@
       "path": "ships/snake.lua",
       "size": 4084,
       "sha256": "2a9993001946c0438fe59454cfbd51a5b72a6b11432070b9395f59ab47052975"
+    },
+    {
+      "id": "stocks",
+      "kind": "ship",
+      "title": "Stocks",
+      "summary": "Day chart with MA10 and MA20 for any JSON price endpoint you configure (no key built in).",
+      "author": "Shipwright",
+      "version": "1.0.0",
+      "api": 1,
+      "tags": [
+        "finance",
+        "chart"
+      ],
+      "accounts": [],
+      "path": "ships/stocks.lua",
+      "size": 10433,
+      "sha256": "ea8695f8ba414e9f75d2df08b25a2b83f88fc2a7a0ef6a34474d107234da2385"
     }
   ]
 }

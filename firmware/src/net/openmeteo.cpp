@@ -1,0 +1,599 @@
+#include "net/openmeteo.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+#include "hal/clock.h"
+#include "hal/fs.h"
+#include "hal/net.h"
+#include "net/http_util.h"
+#include "sys/fsutil.h"
+#include "sys/perf.h"
+
+namespace net {
+namespace openmeteo {
+
+namespace {
+
+// ---- a tiny JSON tree ----
+// ponytail: a whole-document tree on the heap (documents are 64 KB or less, depth 12), upgrade path: the streaming
+// reader in net/jsonfilter if a response ever outgrows that.
+struct J {
+  enum T : uint8_t { Null, Bool, Num, Str, Arr, Obj } t = Null;
+  double n = 0;
+  std::string s;
+  std::vector<J> a;               // Arr elements, or Obj values
+  std::vector<std::string> keys;  // Obj keys, parallel to a
+
+  const J* get(const char* k) const {
+    if (t != Obj) return nullptr;
+    for (size_t i = 0; i < keys.size(); i++)
+      if (keys[i] == k) return &a[i];
+    return nullptr;
+  }
+};
+
+constexpr int kMaxDepth = 12;
+
+struct Parser {
+  const char* p;
+  const char* end;
+  bool ok = true;
+
+  void ws() {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+  }
+  bool lit(const char* w) {
+    const size_t n = strlen(w);
+    if ((size_t)(end - p) >= n && !memcmp(p, w, n)) {
+      p += n;
+      return true;
+    }
+    return false;
+  }
+  static void utf8(std::string& s, uint32_t c) {
+    if (c < 0x80) s += (char)c;
+    else if (c < 0x800) {
+      s += (char)(0xC0 | (c >> 6));
+      s += (char)(0x80 | (c & 63));
+    } else if (c < 0x10000) {
+      s += (char)(0xE0 | (c >> 12));
+      s += (char)(0x80 | ((c >> 6) & 63));
+      s += (char)(0x80 | (c & 63));
+    } else {
+      s += (char)(0xF0 | (c >> 18));
+      s += (char)(0x80 | ((c >> 12) & 63));
+      s += (char)(0x80 | ((c >> 6) & 63));
+      s += (char)(0x80 | (c & 63));
+    }
+  }
+  bool hex4(uint32_t* v) {
+    if (end - p < 4) return false;
+    uint32_t r = 0;
+    for (int i = 0; i < 4; i++) {
+      const char c = p[i];
+      r <<= 4;
+      if (c >= '0' && c <= '9') r |= (uint32_t)(c - '0');
+      else if (c >= 'a' && c <= 'f') r |= (uint32_t)(c - 'a' + 10);
+      else if (c >= 'A' && c <= 'F') r |= (uint32_t)(c - 'A' + 10);
+      else return false;
+    }
+    p += 4;
+    *v = r;
+    return true;
+  }
+  bool str(std::string& out) {
+    if (p >= end || *p != '"') return false;
+    p++;
+    while (p < end) {
+      const unsigned char c = (unsigned char)*p++;
+      if (c == '"') return true;
+      if (c < 0x20) return false;
+      if (c != '\\') {
+        out += (char)c;
+        continue;
+      }
+      if (p >= end) return false;
+      const char e = *p++;
+      switch (e) {
+        case '"': out += '"'; break;
+        case '\\': out += '\\'; break;
+        case '/': out += '/'; break;
+        case 'b': out += '\b'; break;
+        case 'f': out += '\f'; break;
+        case 'n': out += '\n'; break;
+        case 'r': out += '\r'; break;
+        case 't': out += '\t'; break;
+        case 'u': {
+          uint32_t u;
+          if (!hex4(&u)) return false;
+          if (u >= 0xD800 && u < 0xDC00 && end - p >= 6 && p[0] == '\\' && p[1] == 'u') {
+            const char* save = p;
+            p += 2;
+            uint32_t lo;
+            if (hex4(&lo) && lo >= 0xDC00 && lo < 0xE000) u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+            else p = save;
+          }
+          utf8(out, u);
+          break;
+        }
+        default: return false;
+      }
+    }
+    return false;
+  }
+  bool value(J& v, int depth) {
+    if (depth > kMaxDepth) return false;
+    ws();
+    if (p >= end) return false;
+    const char c = *p;
+    if (c == '{') {
+      p++;
+      v.t = J::Obj;
+      ws();
+      if (p < end && *p == '}') return p++, true;
+      for (;;) {
+        ws();
+        std::string k;
+        if (!str(k)) return false;
+        ws();
+        if (p >= end || *p != ':') return false;
+        p++;
+        J child;
+        if (!value(child, depth + 1)) return false;
+        v.keys.push_back(std::move(k));
+        v.a.push_back(std::move(child));
+        ws();
+        if (p < end && *p == ',') {
+          p++;
+          continue;
+        }
+        if (p < end && *p == '}') return p++, true;
+        return false;
+      }
+    }
+    if (c == '[') {
+      p++;
+      v.t = J::Arr;
+      ws();
+      if (p < end && *p == ']') return p++, true;
+      for (;;) {
+        J child;
+        if (!value(child, depth + 1)) return false;
+        v.a.push_back(std::move(child));
+        ws();
+        if (p < end && *p == ',') {
+          p++;
+          continue;
+        }
+        if (p < end && *p == ']') return p++, true;
+        return false;
+      }
+    }
+    if (c == '"') {
+      v.t = J::Str;
+      return str(v.s);
+    }
+    if (lit("true")) return v.t = J::Bool, v.n = 1, true;
+    if (lit("false")) return v.t = J::Bool, v.n = 0, true;
+    if (lit("null")) return v.t = J::Null, true;
+    if (c == '-' || (c >= '0' && c <= '9')) {
+      char buf[40];
+      size_t i = 0;
+      while (p < end && i < sizeof buf - 1 && (strchr("+-.eE", *p) || (*p >= '0' && *p <= '9'))) buf[i++] = *p++;
+      buf[i] = 0;
+      char* e = nullptr;
+      v.n = strtod(buf, &e);
+      if (e == buf || *e) return false;
+      v.t = J::Num;
+      return true;
+    }
+    return false;
+  }
+};
+
+bool parse(const char* json, size_t n, J& out) {
+  if (!json || n == 0 || n > kMaxDoc) return false;
+  Parser ps{json, json + n};
+  if (!ps.value(out, 0)) return false;
+  ps.ws();
+  return ps.p == ps.end;
+}
+
+bool num_of(const J* j, double* v) {
+  if (!j || j->t != J::Num) return false;
+  *v = j->n;
+  return true;
+}
+int rnd(double v) { return (int)lround(v); }
+// Element i of a numeric array; null / missing = fallback.
+double at_or(const J* arr, size_t i, double fallback) {
+  if (!arr || arr->t != J::Arr || i >= arr->a.size() || arr->a[i].t != J::Num) return fallback;
+  return arr->a[i].n;
+}
+// Copies s into out (cap bytes), cutting on a UTF-8 boundary.
+void copy_utf8(char* out, size_t cap, const std::string& s) {
+  size_t n = s.size() < cap - 1 ? s.size() : cap - 1;
+  while (n > 0 && n < s.size() && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
+  memcpy(out, s.data(), n);
+  out[n] = 0;
+}
+bool date_ok(const std::string& s) {
+  if (s.size() != 10) return false;
+  for (int i = 0; i < 10; i++) {
+    if (i == 4 || i == 7) {
+      if (s[i] != '-') return false;
+    } else if (s[i] < '0' || s[i] > '9') return false;
+  }
+  return true;
+}
+std::string esc(const char* s) {
+  std::string o;
+  for (; *s; s++) {
+    const unsigned char c = (unsigned char)*s;
+    if (c == '"' || c == '\\') {
+      o += '\\';
+      o += (char)c;
+    } else if (c < 0x20) {
+      char b[8];
+      snprintf(b, sizeof b, "\\u%04x", c);
+      o += b;
+    } else o += (char)c;
+  }
+  return o;
+}
+std::string urlenc(const char* s) {
+  std::string o;
+  for (; *s; s++) {
+    const unsigned char c = (unsigned char)*s;
+    if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '_' || c == '.' || c == '~') {
+      o += (char)c;
+    } else {
+      char b[4];
+      snprintf(b, sizeof b, "%%%02X", c);
+      o += b;
+    }
+  }
+  return o;
+}
+
+struct Acc {
+  std::string body;
+  bool over = false;
+};
+bool acc_sink(void* ctx, const uint8_t* p, size_t n) {
+  Acc* a = (Acc*)ctx;
+  if (a->body.size() + n > kMaxDoc) {
+    a->over = true;
+    return false;
+  }
+  a->body.append((const char*)p, n);
+  return true;
+}
+
+// GET into a string. Returns Ok, or the failure.
+Err get(const std::string& url, std::string& body, int* http_status) {
+  if (http_status) *http_status = 0;
+  if (!is_http_url(url.c_str())) return Err::Offline;
+  Acc acc;
+  hal::net::Req rq = {};
+  rq.method = "GET";
+  rq.url = url.c_str();
+  const int st = hal::net::http(rq, acc_sink, &acc, kMaxDoc + 1);
+  if (http_status) *http_status = st;
+  if (acc.over || st == -3) return Err::TooLarge;
+  if (st < 0) return Err::Offline;
+  if (st != 200) return Err::Http;
+  body.swap(acc.body);
+  return Err::Ok;
+}
+
+struct Wmo {
+  int code;
+  const char* label;
+  const char* icon;
+};
+const Wmo kWmo[] = {
+    {0, "Clear sky", "sun"},
+    {1, "Mainly clear", "cloud-sun"},
+    {2, "Partly cloudy", "cloud-sun"},
+    {3, "Overcast", "cloud"},
+    {45, "Fog", "fog"},
+    {48, "Rime fog", "fog"},
+    {51, "Light drizzle", "rain"},
+    {53, "Drizzle", "rain"},
+    {55, "Heavy drizzle", "rain"},
+    {56, "Freezing drizzle", "rain"},
+    {57, "Heavy freezing drizzle", "rain"},
+    {61, "Light rain", "rain"},
+    {63, "Rain", "rain"},
+    {65, "Heavy rain", "rain"},
+    {66, "Freezing rain", "rain"},
+    {67, "Heavy freezing rain", "rain"},
+    {71, "Light snow", "snow"},
+    {73, "Snow", "snow"},
+    {75, "Heavy snow", "snow"},
+    {77, "Snow grains", "snow"},
+    {80, "Light showers", "rain"},
+    {81, "Showers", "rain"},
+    {82, "Heavy showers", "rain"},
+    {85, "Snow showers", "snow"},
+    {86, "Heavy snow showers", "snow"},
+    {95, "Thunderstorm", "thunder"},
+    {96, "Thunderstorm, hail", "thunder"},
+    {99, "Severe thunderstorm", "thunder"},
+};
+const Wmo* wmo(int code) {
+  for (const Wmo& w : kWmo)
+    if (w.code == code) return &w;
+  return nullptr;
+}
+
+}  // namespace
+
+const char* message(Err e) {
+  switch (e) {
+    case Err::Ok: return "";
+    case Err::Offline: return "Could not reach the weather service";
+    case Err::Http: return "Weather service error";
+    case Err::BadJson: return "The forecast was not understood";
+    case Err::TooLarge: return "The forecast was too large";
+    case Err::NotFound: return "No place with that name";
+    case Err::NoPlace: return "No place set";
+    case Err::Io: return "Could not save the forecast";
+  }
+  return "";
+}
+
+const char* wmo_label(int code) {
+  const Wmo* w = wmo(code);
+  return w ? w->label : "Unknown";
+}
+const char* wmo_icon(int code) {
+  const Wmo* w = wmo(code);
+  return w ? w->icon : "cloud";
+}
+
+double to_f(double c) { return c * 9.0 / 5.0 + 32.0; }
+int to_mph(int kmh) { return rnd(kmh * 0.621371); }
+
+Weather convert(const Weather& w, bool us) {
+  Weather o = w;
+  if (w.us == us) return o;
+  o.us = us;
+  if (us) {
+    o.t = to_f(w.t);
+    for (int i = 0; i < w.n; i++) {
+      o.days[i].hi = rnd(to_f(w.days[i].hi));
+      o.days[i].lo = rnd(to_f(w.days[i].lo));
+      o.days[i].wind = to_mph(w.days[i].wind);
+    }
+  } else {
+    o.t = (w.t - 32.0) * 5.0 / 9.0;
+    for (int i = 0; i < w.n; i++) {
+      o.days[i].hi = rnd((w.days[i].hi - 32) * 5.0 / 9.0);
+      o.days[i].lo = rnd((w.days[i].lo - 32) * 5.0 / 9.0);
+      o.days[i].wind = rnd(w.days[i].wind / 0.621371);
+    }
+  }
+  return o;
+}
+
+std::string forecast_url(const Place& p, bool us) {
+  char b[400];
+  snprintf(b, sizeof b,
+           "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code"
+           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max"
+           "&forecast_days=%d&timezone=auto%s",
+           p.lat, p.lon, kDays, us ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "");
+  return b;
+}
+
+std::string search_url(const char* city) {
+  return std::string("https://geocoding-api.open-meteo.com/v1/search?name=") + urlenc(city ? city : "") +
+         "&count=1&language=en&format=json";
+}
+
+bool parse_forecast(const char* json, size_t n, const Place& place, bool us, int64_t fetched, Weather& out) {
+  sys::perf::Boost boost;
+  J root;
+  if (!parse(json, n, root) || root.t != J::Obj) return false;
+  const J* daily = root.get("daily");
+  if (!daily || daily->t != J::Obj) return false;
+  const J* time = daily->get("time");
+  if (!time || time->t != J::Arr || time->a.empty()) return false;
+  Weather w;
+  w.place = place;
+  w.fetched = fetched;
+  w.us = us;
+  const J* code = daily->get("weather_code");
+  const J* hi = daily->get("temperature_2m_max");
+  const J* lo = daily->get("temperature_2m_min");
+  const J* pop = daily->get("precipitation_probability_max");
+  const J* wind = daily->get("wind_speed_10m_max");
+  for (size_t i = 0; i < time->a.size() && w.n < kDays; i++) {
+    if (time->a[i].t != J::Str || !date_ok(time->a[i].s)) return false;
+    double h, l;
+    if (!num_of(hi && i < hi->a.size() ? &hi->a[i] : nullptr, &h)) return false;  // a day needs its high and low
+    if (!num_of(lo && i < lo->a.size() ? &lo->a[i] : nullptr, &l)) return false;
+    Day& d = w.days[w.n++];
+    memcpy(d.d, time->a[i].s.c_str(), 11);
+    d.code = rnd(at_or(code, i, 0));
+    d.hi = rnd(h);
+    d.lo = rnd(l);
+    d.pop = rnd(at_or(pop, i, 0));
+    d.wind = rnd(at_or(wind, i, 0));
+  }
+  const J* cur = root.get("current");
+  double t;
+  if (cur && cur->t == J::Obj && num_of(cur->get("temperature_2m"), &t)) {
+    w.t = t;
+    double c;
+    w.now_code = num_of(cur->get("weather_code"), &c) ? rnd(c) : w.days[0].code;
+  } else {
+    w.t = w.days[0].hi;  // no current block: today's high stands in
+    w.now_code = w.days[0].code;
+  }
+  out = w;
+  return true;
+}
+
+bool parse_search(const char* json, size_t n, Place& out) {
+  sys::perf::Boost boost;
+  J root;
+  if (!parse(json, n, root) || root.t != J::Obj) return false;
+  const J* res = root.get("results");
+  if (!res || res->t != J::Arr || res->a.empty()) return false;
+  const J& r = res->a[0];
+  double lat, lon;
+  const J* name = r.get("name");
+  if (r.t != J::Obj || !name || name->t != J::Str || name->s.empty()) return false;
+  if (!num_of(r.get("latitude"), &lat) || !num_of(r.get("longitude"), &lon)) return false;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return false;
+  Place p;
+  copy_utf8(p.name, sizeof p.name, name->s);
+  p.lat = lat;
+  p.lon = lon;
+  out = p;
+  return true;
+}
+
+bool parse_weather_json(const char* json, size_t n, Weather& out) {
+  sys::perf::Boost boost;
+  J root;
+  if (!parse(json, n, root) || root.t != J::Obj) return false;
+  double v;
+  if (!num_of(root.get("v"), &v) || rnd(v) != 1) return false;
+  Weather w;
+  const J* place = root.get("place");
+  if (place && place->t == J::Str) copy_utf8(w.place.name, sizeof w.place.name, place->s);
+  num_of(root.get("lat"), &w.place.lat);
+  num_of(root.get("lon"), &w.place.lon);
+  double f;
+  w.fetched = num_of(root.get("fetched"), &f) ? (int64_t)f : 0;
+  const J* units = root.get("units");
+  w.us = units && units->t == J::Str && units->s == "us";
+  const J* now = root.get("now");
+  if (now && now->t == J::Obj) {
+    num_of(now->get("t"), &w.t);
+    double c;
+    w.now_code = num_of(now->get("code"), &c) ? rnd(c) : 0;
+  }
+  const J* days = root.get("days");
+  if (!days || days->t != J::Arr || days->a.empty()) return false;
+  for (size_t i = 0; i < days->a.size() && w.n < kDays; i++) {
+    const J& d = days->a[i];
+    const J* ds = d.get("d");
+    double hi, lo, c;
+    if (d.t != J::Obj || !ds || ds->t != J::Str || !date_ok(ds->s)) return false;
+    if (!num_of(d.get("hi"), &hi) || !num_of(d.get("lo"), &lo)) return false;
+    Day& o = w.days[w.n++];
+    memcpy(o.d, ds->s.c_str(), 11);
+    o.code = num_of(d.get("code"), &c) ? rnd(c) : 0;
+    o.hi = rnd(hi);
+    o.lo = rnd(lo);
+    o.pop = num_of(d.get("pop"), &c) ? rnd(c) : 0;
+    o.wind = num_of(d.get("wind"), &c) ? rnd(c) : 0;
+  }
+  out = w;
+  return true;
+}
+
+bool parse_place_json(const char* json, size_t n, Place& out) {
+  sys::perf::Boost boost;
+  J root;
+  if (!parse(json, n, root) || root.t != J::Obj) return false;
+  Place p;
+  const J* name = root.get("name");
+  if (!name) name = root.get("place");
+  if (!name || name->t != J::Str || name->s.empty()) return false;
+  copy_utf8(p.name, sizeof p.name, name->s);
+  if (!num_of(root.get("lat"), &p.lat) || !num_of(root.get("lon"), &p.lon)) return false;
+  if (p.lat < -90 || p.lat > 90 || p.lon < -180 || p.lon > 180) return false;
+  const J* q = root.get("q");
+  if (q && q->t == J::Str) copy_utf8(p.q, sizeof p.q, q->s);
+  out = p;
+  return true;
+}
+
+std::string weather_json(const Weather& w) {
+  char b[200];
+  std::string o = "{\"v\":1,\"place\":\"" + esc(w.place.name) + "\",";
+  snprintf(b, sizeof b, "\"lat\":%.4f,\"lon\":%.4f,\"fetched\":%lld,\"units\":\"%s\",\"now\":{\"t\":%.1f,\"code\":%d},\"days\":[",
+           w.place.lat, w.place.lon, (long long)w.fetched, w.us ? "us" : "metric", w.t, w.now_code);
+  o += b;
+  for (int i = 0; i < w.n; i++) {
+    const Day& d = w.days[i];
+    snprintf(b, sizeof b, "%s{\"d\":\"%s\",\"code\":%d,\"hi\":%d,\"lo\":%d,\"pop\":%d,\"wind\":%d}", i ? "," : "", d.d, d.code,
+             d.hi, d.lo, d.pop, d.wind);
+    o += b;
+  }
+  o += "]}\n";
+  return o;
+}
+
+std::string place_json(const Place& p) {
+  char b[80];
+  snprintf(b, sizeof b, "\"lat\":%.4f,\"lon\":%.4f", p.lat, p.lon);
+  return "{\"v\":1,\"name\":\"" + esc(p.name) + "\"," + b + ",\"q\":\"" + esc(p.q) + "\"}\n";
+}
+
+bool load_weather(Weather& out) {
+  std::string raw;
+  if (!sys::fsutil::read_file(kWeatherPath, raw, kMaxDoc)) return false;
+  return parse_weather_json(raw.data(), raw.size(), out);
+}
+bool save_weather(const Weather& w) {
+  const std::string j = weather_json(w);
+  return sys::fsutil::write_atomic(kWeatherPath, j.data(), j.size());
+}
+bool load_place(Place& out) {
+  std::string raw;
+  if (!sys::fsutil::read_file(kPlacePath, raw, 4096)) return false;
+  return parse_place_json(raw.data(), raw.size(), out);
+}
+bool save_place(const Place& p) {
+  const std::string j = place_json(p);
+  return sys::fsutil::write_atomic(kPlacePath, j.data(), j.size());
+}
+
+bool stale(const Weather& w, int64_t now) {
+  if (now <= 0 || w.fetched <= 0) return false;
+  return now - w.fetched > kStaleAfterS;
+}
+
+Err search_city(const char* city, Place& out, int* http_status) {
+  if (!city || !city[0]) return Err::NotFound;
+  std::string body;
+  const Err e = get(search_url(city), body, http_status);
+  if (e != Err::Ok) return e;
+  Place p;
+  if (!parse_search(body.data(), body.size(), p)) {
+    // A well-formed answer with no "results" is a miss; anything else is garbage.
+    sys::perf::Boost boost;
+    J root;
+    return parse(body.data(), body.size(), root) && root.t == J::Obj ? Err::NotFound : Err::BadJson;
+  }
+  copy_utf8(p.q, sizeof p.q, city);
+  if (!save_place(p)) return Err::Io;
+  out = p;
+  return Err::Ok;
+}
+
+Err refresh(const Place& place, bool us, Weather& out, int* http_status) {
+  std::string body;
+  const Err e = get(forecast_url(place, us), body, http_status);
+  if (e != Err::Ok) return e;
+  const int64_t now = hal::clock::rtc_ok() ? hal::clock::now() : 0;
+  Weather w;
+  if (!parse_forecast(body.data(), body.size(), place, us, now, w)) return Err::BadJson;
+  if (!save_weather(w)) return Err::Io;
+  out = w;
+  return Err::Ok;
+}
+
+}  // namespace openmeteo
+}  // namespace net

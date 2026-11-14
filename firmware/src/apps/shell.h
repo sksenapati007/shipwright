@@ -31,6 +31,8 @@ display::Policy& policy();
 void push(const ui::Screen* s);
 void pop();
 void mark_dirty();
+// The next shell draw uses Clean (a screen asking for a full refresh, e.g. the Clock on the hour); consumed by that draw.
+void request_clean();
 bool has_card();
 // "Shipwright  12:34  87%": status line text (clock "--:--" when the RTC is not set, "?" when the gauge is silent).
 void status_text(char* out, size_t cap);
@@ -43,6 +45,8 @@ extern const ui::Screen transfer_screen;
 extern const ui::Screen usbdrive_screen;
 extern const ui::Screen library_screen;
 extern const ui::Screen dock_screen;
+extern const ui::Screen weather_screen;  // weather.cpp
+void weather_reset();                    // shell::reset
 void library_set_open_handler(bool (*fn)(const char* path));  // Ok on a book; shell::boot wires the reader
 void library_reset();
 // True while USB Drive is exporting the card: the shell must not sleep then (the drive exits through its own paths).

@@ -43,3 +43,6 @@ This project includes or builds on third-party work:
   Selected SVGs vendored unmodified in firmware/assets/icons (license text: firmware/assets/icons/LICENSE);
   rasterised into firmware/src/gfx/icons.cpp by scripts/gen_icons.py.
 - pixelarticons 2.4.2 (MIT), used as inlined SVG path data in harbor/src/lib/icons.ts, licence in harbor/LICENSES/pixelarticons-MIT.txt
+- IANA Time Zone Database (public domain), via the PyPI `tzdata` package pinned in requirements-dev.txt (tzdata 2026.6).
+  scripts/gen_tzdb.py reads each zone's POSIX TZ footer and writes firmware/src/sys/tzdb_data.cpp (a table of cities and
+  their POSIX TZ rules for Settings > Time > Time zone). No tz source text is copied beyond those short rule strings.

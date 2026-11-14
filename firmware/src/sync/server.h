@@ -18,6 +18,7 @@
 #include "budget.h"
 #include "hal/fs.h"
 #include "sync/codec.h"
+#include "sys/fsutil.h"
 
 namespace sys::perf {
 class Boost;
@@ -25,10 +26,9 @@ class Boost;
 
 namespace hsync {
 
-constexpr uint32_t kFreeMargin = 4u * 1024 * 1024;  // card space that must stay free after a PUT
+constexpr uint32_t kFreeMargin = (uint32_t)budget::SYNC_FREE_MARGIN;  // card space that must stay free after a PUT
 constexpr uint32_t kLuaMax = (uint32_t)budget::LUA_SOURCE_MAX;               // .lua uploads
 constexpr size_t kSecretMax = budget::NVS_ACCOUNT_BYTES;
-constexpr size_t kSyncPathMax = 120;
 
 // "" ... nullptr when sync may run; otherwise the user-facing line ("Safe mode: ships and radios off").
 const char* blocked_reason();
@@ -116,8 +116,8 @@ class Server {
   bool put_open_ = false;
   uint16_t put_rid_ = 0;
   uint32_t put_size_ = 0, put_off_ = 0, put_crc_want_ = 0, put_crc_ = 0;
-  char put_path_[kSyncPathMax + 1] = {0};
-  char put_part_[kSyncPathMax + 16] = {0};
+  char put_path_[sys::fsutil::PATH_MAX_LEN + 1] = {0};
+  char put_part_[sys::fsutil::PATH_MAX_LEN + 16] = {0};
   uint32_t bytes_in_ = 0, bytes_out_ = 0;
 
   // GET

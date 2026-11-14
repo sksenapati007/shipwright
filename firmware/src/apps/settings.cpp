@@ -25,14 +25,17 @@
 #include "sys/safemode.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
+#include "sys/tzdb.h"
 #include "ui/widgets.h"
 #include "version.h"
 
 namespace apps {
 namespace shell {
 
-// Manual timezone offset: the stored "tz" object keeps its next_change fields (Harbor writes them); only offset_min
-// is edited here. ponytail: a hand-rolled number search in the raw JSON, fine for the three-field object we write.
+// The stored "tz" object: offset_min / next_change_unix / next_offset_min (Harbor's TIME sync writes these) plus, when a
+// city was picked, "posix" (the TZ rule, daylight saving follows it) and "city". Harbor rewriting the three-field object
+// drops the rule and the offsets take over. ponytail: hand-rolled search in the raw JSON, fine for the five-field
+// object we write (city names and rules contain no quotes or backslashes); upgrade path is a JSON object reader.
 timeutil::Tz load_tz() {
   timeutil::Tz tz;
   std::string raw;
@@ -43,30 +46,58 @@ timeutil::Tz load_tz() {
     const size_t colon = raw.find(':', p);
     return colon == std::string::npos ? def : (int64_t)strtoll(raw.c_str() + colon + 1, nullptr, 10);
   };
+  auto str = [&](const char* key, char* out, size_t cap) {
+    out[0] = 0;
+    const size_t p = raw.find(key);
+    if (p == std::string::npos) return;
+    const size_t q1 = raw.find('"', p + strlen(key));
+    if (q1 == std::string::npos) return;
+    const size_t q2 = raw.find('"', q1 + 1);
+    if (q2 == std::string::npos || q2 - q1 - 1 >= cap) return;
+    memcpy(out, raw.c_str() + q1 + 1, q2 - q1 - 1);
+    out[q2 - q1 - 1] = 0;
+  };
   tz.offset_min = (int32_t)num("\"offset_min\"", 0);
   tz.next_change_unix = num("\"next_change_unix\"", 0);
   tz.next_offset_min = (int32_t)num("\"next_offset_min\"", 0);
+  str("\"posix\"", tz.posix, sizeof tz.posix);
+  str("\"city\"", tz.city, sizeof tz.city);
   return tz;
 }
 
 void store_tz(const timeutil::Tz& tz) {
-  char buf[128];
-  snprintf(buf, sizeof buf, "{\"offset_min\":%ld,\"next_change_unix\":%lld,\"next_offset_min\":%ld}", (long)tz.offset_min,
-           (long long)tz.next_change_unix, (long)tz.next_offset_min);
+  char buf[256];
+  int n = snprintf(buf, sizeof buf, "{\"offset_min\":%ld,\"next_change_unix\":%lld,\"next_offset_min\":%ld", (long)tz.offset_min,
+                   (long long)tz.next_change_unix, (long)tz.next_offset_min);
+  if (tz.posix[0]) n += snprintf(buf + n, sizeof buf - (size_t)n, ",\"posix\":\"%s\",\"city\":\"%s\"", tz.posix, tz.city);
+  snprintf(buf + n, sizeof buf - (size_t)n, "}");
   sys::settings::set_raw("tz", buf);
 }
 
 namespace {
 
-// ---- Time page (Settings > Time): time zone, 12/24-hour, set the clock over Wi-Fi ----
-enum TimeRow { kTimeTz, kTimeFmt, kTimeSync, kTimeRows };
-char g_tvals[kTimeRows][40];
+// ---- Time page (Settings > Time): time zone by city, 12/24-hour, set the clock over Wi-Fi, week start, weather units ----
+// Keys written here for other apps: cal.week_start (int 0 = Sunday, 1 = Monday, 6 = Saturday; default Sunday) and
+// weather.units ("metric" | "us"; absent = metric).
+enum TimeRow { kTimeTz, kTimeFmt, kTimeSync, kTimeWeek, kTimeUnits, kTimeRows };
+char g_tvals[kTimeRows][64];
 char g_sync_msg[40];  // result of the last "Set from internet" this visit
 ui::ListView g_tlist;
 
+void utc_text(int32_t m, char* v, size_t n) { snprintf(v, n, "UTC%c%02d:%02d", m < 0 ? '-' : '+', abs(m) / 60, abs(m) % 60); }
+int64_t now_utc() { return hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0; }
 void tz_text(char* v, size_t n) {
-  const int32_t m = load_tz().offset_min;
-  snprintf(v, n, "UTC%c%02d:%02d", m < 0 ? '-' : '+', abs(m) / 60, abs(m) % 60);
+  const timeutil::Tz tz = load_tz();
+  char z[16];
+  utc_text(timeutil::tz_offset_min(tz, now_utc()), z, sizeof z);
+  if (tz.city[0]) snprintf(v, n, "%s, %s", tz.city, z);
+  else snprintf(v, n, "%s (manual)", z);
+}
+// Short form for the Settings list: the city, or the offset for a manual zone.
+void tz_short(char* v, size_t n) {
+  const timeutil::Tz tz = load_tz();
+  if (tz.city[0]) snprintf(v, n, "%s", tz.city);
+  else utc_text(timeutil::tz_offset_min(tz, now_utc()), v, n);
 }
 void clock_text(char* v, size_t n) {
   if (!hal::clock::rtc_ok()) {
@@ -91,9 +122,18 @@ void sync_now() {
   if (!r.ok) snprintf(g_sync_msg, sizeof g_sync_msg, "No answer, try again");
   else snprintf(g_sync_msg, sizeof g_sync_msg, "Clock set from the internet");
 }
+int week_start() {
+  const int w = sys::settings::get_int("cal.week_start");
+  return w == 1 || w == 6 ? w : 0;
+}
+bool units_us() {
+  char u[8];
+  sys::settings::get_str("weather.units", u, sizeof u);
+  return !strcmp(u, "us");
+}
 
 void time_row(int i, ui::ListView::Row* out) {
-  static const char* const labels[kTimeRows] = {"Time zone", "Clock format", "Set from internet"};
+  static const char* const labels[kTimeRows] = {"Time zone", "Clock format", "Set from internet", "Week starts on", "Weather units"};
   out->label = labels[i];
   char* v = g_tvals[i];
   v[0] = 0;
@@ -101,6 +141,8 @@ void time_row(int i, ui::ListView::Row* out) {
     case kTimeTz: tz_text(v, sizeof g_tvals[0]); break;
     case kTimeFmt: snprintf(v, sizeof g_tvals[0], "%s", sys::settings::get_bool("clock.24h") ? "24-hour" : "12-hour"); break;
     case kTimeSync: snprintf(v, sizeof g_tvals[0], "%s", g_sync_msg[0] ? g_sync_msg : "Needs Wi-Fi"); break;
+    case kTimeWeek: snprintf(v, sizeof g_tvals[0], "%s", week_start() == 1 ? "Monday" : week_start() == 6 ? "Saturday" : "Sunday"); break;
+    case kTimeUnits: snprintf(v, sizeof g_tvals[0], "%s", units_us() ? "US (F, mph)" : "Metric (C, km/h)"); break;
     default: break;
   }
   out->value = v;
@@ -110,6 +152,7 @@ void time_enter() {
   g_tlist.set(kTimeRows, [](void*, int i, ui::ListView::Row* o) { time_row(i, o); }, nullptr);
   mark_dirty();
 }
+extern const ui::Screen tzpick_screen;
 void time_key(input::Key k, bool held) {
   if (held) return;
   if (k == input::Key::Back) {
@@ -119,13 +162,11 @@ void time_key(input::Key k, bool held) {
   if (g_tlist.key(k)) mark_dirty();
   if (k != input::Key::Ok) return;
   switch (g_tlist.selected()) {
-    case kTimeTz: {
-      const timeutil::Tz tz = load_tz();
-      store_tz(timeutil::with_manual_offset(tz, timeutil::next_manual_offset_min(tz.offset_min)));
-      break;
-    }
+    case kTimeTz: push(&tzpick_screen); return;
     case kTimeFmt: sys::settings::set_bool("clock.24h", !sys::settings::get_bool("clock.24h")); break;
     case kTimeSync: sync_now(); break;
+    case kTimeWeek: sys::settings::set_int("cal.week_start", week_start() == 0 ? 1 : week_start() == 1 ? 6 : 0); break;
+    case kTimeUnits: sys::settings::set_str("weather.units", units_us() ? "metric" : "us"); break;
     default: return;
   }
   sys::settings::save();
@@ -133,7 +174,7 @@ void time_key(input::Key k, bool held) {
 }
 void time_draw() {
   using ui::chrome::Painter;
-  static const char* const kIcons[kTimeRows] = {"clock", "clock", "wifi"};
+  static const char* const kIcons[kTimeRows] = {"globe", "clock", "wifi", "calendar", "cloud-sun"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Time");
@@ -141,14 +182,14 @@ void time_draw() {
   char now[24];
   clock_text(now, sizeof now);
   char z[16], line[64];
-  tz_text(z, sizeof z);
+  utc_text(timeutil::tz_offset_min(load_tz(), now_utc()), z, sizeof z);
   snprintf(line, sizeof line, "Now %s, %s", now, z);
   y = sysui::draw_para(p, ui::layout::MARGIN, y + ui::layout::INTRO_GAP, ui::layout::CONTENT_W, line) + ui::layout::INTRO_GAP;
   {
     const int32_t ls = sys::settings::get_int("clock.last_sync", 0);
     if (ls > 0) {
       char age[32], l2[64];
-      timeutil::format_age(hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0, ls, age, sizeof age);
+      timeutil::format_age(now_utc(), ls, age, sizeof age);
       snprintf(l2, sizeof l2, "Last synced %s", age);
       y = sysui::draw_para(p, ui::layout::MARGIN, y, ui::layout::CONTENT_W, l2) + ui::layout::INTRO_GAP;
     }
@@ -162,13 +203,142 @@ void time_draw() {
     sr.sub = r.value;
     sr.two_line = true;
     sr.selected = i == g_tlist.selected();
-    sr.chevron = false;
+    sr.chevron = i == kTimeTz;
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);
   }
   sysui::hint_bar(p, "back", "change", "up", "down");
 }
 const ui::Screen time_screen = {time_enter, time_key, nullptr, time_draw, nullptr};
+
+// ---- City picker (Settings > Time > Time zone): Search row (on-screen keyboard), Manual offset row, then the cities ----
+// The list is every city (alphabetical) or the search matches. Ok on a city stores its POSIX rule, so daylight saving
+// follows by itself; the manual row is the fallback (whole hours, no daylight saving).
+constexpr int kPickFixed = 2;  // Search, Manual offset
+uint16_t g_pres[tzdb::kCityMax];
+int g_pn = 0;
+char g_pq[32];
+bool g_pkb = false;
+int g_pscroll = 0;
+ui::ListView g_plist;
+ui::Keyboard g_pkeys;
+
+void pick_filter() {
+  const size_t n = tzdb::search(g_pq, g_pres, tzdb::kCityMax);
+  g_pn = (int)(n < tzdb::kCityMax ? n : tzdb::kCityMax);
+  g_plist.set(kPickFixed + g_pn, [](void*, int, ui::ListView::Row*) {}, nullptr);
+}
+void pick_enter() {
+  g_pq[0] = 0;
+  g_pkb = false;
+  g_pscroll = 0;
+  pick_filter();
+  const timeutil::Tz tz = load_tz();
+  const int cur = tz.city[0] ? tzdb::find(tz.city) : -1;
+  int row = 0;  // the Search row, unless a city is set
+  for (int i = 0; i < g_pn && cur >= 0; i++)
+    if (g_pres[i] == cur) row = kPickFixed + i;
+  g_plist.select(row);
+  mark_dirty();
+}
+void pick_key(input::Key k, bool held) {
+  if (g_pkb) {
+    const ui::Keyboard::Result r = g_pkeys.key(k, held);
+    if (r == ui::Keyboard::Result::Cancel) {
+      g_pkb = false;
+    } else if (r == ui::Keyboard::Result::Submit) {
+      snprintf(g_pq, sizeof g_pq, "%s", g_pkeys.text());
+      g_pkb = false;
+      pick_filter();
+      g_pscroll = 0;
+      g_plist.select(g_pn ? kPickFixed : 0);
+    }
+    if (r != ui::Keyboard::Result::None) mark_dirty();
+    return;
+  }
+  if (held) return;
+  if (k == input::Key::Back) {
+    pop();
+    return;
+  }
+  if (g_plist.key(k)) mark_dirty();
+  if (k != input::Key::Ok) return;
+  const int sel = g_plist.selected();
+  if (sel == 0) {
+    g_pkeys.open("", g_pq, sizeof g_pq - 1, false);
+    g_pkb = true;
+  } else if (sel == 1) {
+    const timeutil::Tz tz = load_tz();
+    const int32_t cur = timeutil::tz_offset_min(tz, now_utc());
+    store_tz(timeutil::with_manual_offset(tz, timeutil::next_manual_offset_min(cur)));
+    sys::settings::save();
+  } else {
+    const size_t c = g_pres[sel - kPickFixed];
+    store_tz(timeutil::with_posix(load_tz(), tzdb::city_rule(c), tzdb::city_name(c), now_utc()));
+    sys::settings::save();
+    pop();
+    return;
+  }
+  mark_dirty();
+}
+void pick_draw() {
+  using ui::chrome::Painter;
+  using ui::chrome::Font;
+  Painter p(hal::display::fb());
+  if (g_pkb) {
+    ui::Canvas c(hal::display::fb());
+    g_pkeys.draw(c, ui::chrome::TOP_H, false);
+    Painter kp(hal::display::fb());
+    sysui::top_bar(kp, "Time zone");
+    sysui::hint_bar(kp, "cancel", "type", "", "");
+    kp.text(ui::layout::MARGIN, ui::layout::TOP_H + ui::layout::PROMPT_TOP, "Search city", Font::BodyBold);
+    return;
+  }
+  p.target().clear();
+  sysui::top_bar(p, "Time zone");
+  const ui::chrome::Rect cr = Painter::content_rect();
+  const int rows = cr.h / ui::layout::ROW1_H;
+  const int sel = g_plist.selected();
+  const int total = kPickFixed + g_pn;
+  int first = g_pscroll;
+  if (sel < first) first = sel;
+  if (sel >= first + rows) first = sel - rows + 1;
+  if (first < 0) first = 0;
+  g_pscroll = first;
+  const timeutil::Tz tz = load_tz();
+  int y = cr.y;
+  for (int i = first; i < total && i < first + rows; i++) {
+    sysui::Row r;
+    char lab[48], trail[16];
+    r.selected = i == sel;
+    r.rule = true;
+    r.chevron = false;
+    if (i == 0) {
+      r.icon = "globe";
+      snprintf(lab, sizeof lab, "%s%s", g_pq[0] ? "Search: " : "Search city...", g_pq);
+    } else if (i == 1) {
+      r.icon = "clock";
+      snprintf(lab, sizeof lab, "Manual offset");
+      utc_text(timeutil::tz_offset_min(tz, now_utc()), trail, sizeof trail);
+      r.trail = trail;
+    } else {
+      const size_t c = g_pres[i - kPickFixed];
+      snprintf(lab, sizeof lab, "%s", tzdb::city_name(c));
+      int32_t m = 0;
+      if (timeutil::posix_offset_min(tzdb::city_rule(c), now_utc() ? now_utc() : 1794571200, &m)) utc_text(m, trail, sizeof trail);
+      else trail[0] = 0;
+      r.trail = trail;
+      r.pinned = tz.city[0] && !strcmp(tz.city, tzdb::city_name(c));
+    }
+    r.label = lab;
+    y += sysui::draw_row(p, y, r);
+  }
+  if (g_pn == 0) {
+    p.text(ui::layout::MARGIN, y + ui::layout::INTRO_GAP * 2, "No city matches. Try another spelling.", Font::Body);
+  }
+  sysui::hint_bar(p, "back", sel == 0 ? "search" : "pick", "up", "down");
+}
+const ui::Screen tzpick_screen = {pick_enter, pick_key, nullptr, pick_draw, nullptr};
 
 // ---- Check card (Settings > System): size, free space, file system, read/write test; the unified card states ----
 struct CardPage {
@@ -536,7 +706,7 @@ void brestore_key(input::Key k, bool held) {
   if (k == input::Key::Ok && g_bn > 0) {
     static const char* const kOpts[2] = {"Cancel", "Restore"};
     g_bdlg.open("Restore settings?",
-                "These settings replace the current ones. Wi-Fi networks and accounts are kept. The device restarts.", kOpts, 2, 0);
+                "These settings are applied over the current ones. Wi-Fi networks and accounts are kept. The device restarts.", kOpts, 2, 0);
     g_bstage = BStage::Confirm;
     mark_dirty();
   }
@@ -655,8 +825,8 @@ void row(void*, int i, ui::ListView::Row* out) {
   v[0] = 0;
   switch (i) {
     case kTime: {
-      char z[16];
-      tz_text(z, sizeof z);
+      char z[40];
+      tz_short(z, sizeof z);
       snprintf(v, sizeof g_vals[0], "%s, %s", z, sys::settings::get_bool("clock.24h") ? "24-hour" : "12-hour");
       break;
     }

@@ -345,6 +345,19 @@ void test_boot_patch_json_with_only_dock_url() {
   TEST_ASSERT_TRUE(has_file("/data/backup/patch-applied-20261113-1200.json"));
 }
 
+void test_harbor_keep_is_not_restorable_nor_exported() {
+  sys::settings::set_bool("harbor.keep", false);
+  put("/data/backup/patch.json", "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"harbor.keep\":true}}");
+  TEST_ASSERT_TRUE(bk::boot_apply() == bk::Boot::Rejected);
+  TEST_ASSERT_FALSE(sys::settings::get_bool("harbor.keep"));
+  TEST_ASSERT_TRUE(has_file("/data/backup/patch-rejected-20261113-1200.json"));
+  sys::settings::set_bool("harbor.keep", true);
+  char name[bk::kNameCap];
+  TEST_ASSERT_TRUE(bk::create(1794571200, name, sizeof name));
+  std::string body = slurp(sd((std::string("/data/backup/") + name).c_str()));
+  TEST_ASSERT_TRUE(body.find("harbor.keep") == std::string::npos);
+}
+
 void test_boot_rejects_a_bad_file_renames_it_and_notices() {
   sys::settings::set_int("sleep.idle_s", 120);
   put("/data/backup/restore.json",
@@ -516,6 +529,7 @@ void test_screen_restore_failure_is_shown_and_applies_nothing() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_vectors_file_agrees_with_the_validator);
+  RUN_TEST(test_harbor_keep_is_not_restorable_nor_exported);
   RUN_TEST(test_build_saves_whitelisted_settings_and_no_secrets);
   RUN_TEST(test_restore_round_trip_merges_and_leaves_secrets_alone);
   RUN_TEST(test_stamp_and_create_name);

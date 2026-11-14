@@ -7,7 +7,12 @@
 #include <string.h>
 
 #include "apps/browser.h"
+#include "apps/calendar.h"
+#include "apps/clock.h"
+#include "apps/reminders.h"
+#include "apps/timer.h"
 #include "apps/harbor.h"
+#include "apps/focus.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "apps/wifi.h"
@@ -50,6 +55,12 @@ const Item kItems[] = {
     {"Browser", "globe", &apps::browser::browser_screen, true},
     {"Transfer", "transfer", &transfer_screen, true},
     {"Harbor", "anchor", &apps::shell::harbor_screen, true},
+    {"Calendar", "calendar", &apps::calendar::calendar_screen, true},
+    {"Weather", "cloud-sun", &weather_screen, true},
+    {"Clock", "clock", &apps::clock::shell_screens::clock_screen, false},
+    {"Timer", "clock", &timer_screen, false},
+    {"Reminders", "bell", &reminders_screen, true},
+    {"Focus", "clock", &apps::shell::focus_screen, true},
     {"Wi-Fi", "wifi", &wifi_screen, false},
     {"Settings", "settings", &settings_screen, false},
     {"Diagnostics", "info", &diagnostics_screen, false},

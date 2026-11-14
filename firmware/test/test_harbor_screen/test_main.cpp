@@ -170,6 +170,24 @@ void test_open_acquires_ble_and_shows_name_and_passkey() {
   check_golden("harbor_waiting");
 }
 
+void test_unpaired_link_is_dropped_after_30s_and_a_paired_one_is_not() {
+  open_screen();
+  H::ble_connect_unauthenticated();
+  TEST_ASSERT_TRUE(H::ble_link_present());
+  H::ble_advance_ms((uint32_t)budget::BLE_AUTH_TIMEOUT_MS - 1);
+  TEST_ASSERT_TRUE(H::ble_link_present());  // not yet
+  H::ble_advance_ms(1);
+  TEST_ASSERT_FALSE(H::ble_link_present());
+  TEST_ASSERT_EQUAL_INT(1, H::ble_unauth_drops());
+  // The slot is free again: another central pairs in time and stays past the timeout.
+  H::ble_connect_unauthenticated();
+  H::ble_advance_ms(20000);
+  H::ble_authenticate();
+  H::ble_advance_ms(60000);
+  TEST_ASSERT_TRUE(H::ble_link_present());
+  TEST_ASSERT_EQUAL_INT(1, H::ble_unauth_drops());
+}
+
 void test_passkey_is_six_digits_zero_padded() {
   sys::transfer_http::host_set_random(4271);
   open_screen();
@@ -497,6 +515,7 @@ void test_get_streams_from_the_screen_tick() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_open_acquires_ble_and_shows_name_and_passkey);
+  RUN_TEST(test_unpaired_link_is_dropped_after_30s_and_a_paired_one_is_not);
   RUN_TEST(test_passkey_is_six_digits_zero_padded);
   RUN_TEST(test_hello_progress_and_finish);
   RUN_TEST(test_short_transfer_inside_one_tick_is_remembered);

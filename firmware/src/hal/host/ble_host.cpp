@@ -1,6 +1,7 @@
 // Host ble: length-prefixed (2 byte big endian) frames over optional stdio streams; always recorded in memory.
 #include <string.h>
 
+#include "budget.h"
 #include "hal/ble_id.h"
 #include "hal/host/ble_hooks.h"
 #include "hal/host/hooks.h"
@@ -16,6 +17,9 @@ char g_mac[18] = "02:00:00:00:A1:B2";
 int g_starts = 0, g_stops = 0;
 bool g_start_ok = true;
 uint32_t g_adv_ms = 0;
+bool g_linked = false;  // a central is connected; g_up additionally means authenticated
+uint32_t g_unauth_ms = 0;
+int g_unauth_drops = 0;
 }  // namespace
 
 namespace hal::host {
@@ -30,6 +34,9 @@ void ble_reset() {
   g_starts = g_stops = 0;
   g_start_ok = true;
   g_adv_ms = 0;
+  g_linked = false;
+  g_unauth_ms = 0;
+  g_unauth_drops = 0;
 }
 void ble_set_streams(FILE* in, FILE* out) {
   g_in = in;
@@ -37,6 +44,8 @@ void ble_set_streams(FILE* in, FILE* out) {
 }
 void ble_set_connected(bool up) {
   g_up = up;
+  g_linked = up;
+  g_unauth_ms = 0;
   if (g_started && g_conn) g_conn(up);
 }
 void ble_inject(const uint8_t* p, size_t n) {
@@ -52,6 +61,28 @@ bool ble_pump() {
   ble_inject(buf.data(), n);
   return true;
 }
+void ble_connect_unauthenticated() {
+  if (!g_started) return;
+  g_linked = true;
+  g_up = false;
+  g_unauth_ms = 0;
+}
+void ble_authenticate() {
+  if (!g_started || !g_linked || g_up) return;
+  g_up = true;
+  if (g_conn) g_conn(true);
+}
+void ble_advance_ms(uint32_t ms) {
+  if (!g_linked || g_up) return;
+  g_unauth_ms += ms;
+  if (g_unauth_ms >= budget::BLE_AUTH_TIMEOUT_MS) {
+    g_linked = false;  // the device disconnects the unpaired central; conn(false) never fired because conn(true) never did
+    g_unauth_ms = 0;
+    g_unauth_drops++;
+  }
+}
+bool ble_link_present() { return g_linked; }
+int ble_unauth_drops() { return g_unauth_drops; }
 void ble_set_mac(const char* mac) {
   strncpy(g_mac, mac, sizeof g_mac - 1);
   g_mac[sizeof g_mac - 1] = 0;
@@ -98,6 +129,7 @@ void stop() {
   g_adv_ms = 0;
   g_started = false;
   g_up = false;
+  g_linked = false;
   g_rx = nullptr;
   g_conn = nullptr;
 }

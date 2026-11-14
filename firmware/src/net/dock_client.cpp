@@ -923,12 +923,7 @@ InstallErr download(const Target& t, const char* part, Progress cb, void* ctx, i
 
 }  // namespace
 
-InstallErr install(const Catalog& cat, const Item& it, Progress cb, void* ctx, int* http_status) {
-  if (http_status) *http_status = 0;
-  if (needs_newer_os(it)) return InstallErr::ApiTooNew;
-  if (!hal::fs::mounted()) return InstallErr::Io;
-  // ponytail: static (9 targets x 640 B, not re-entrant: one install at a time), move to PSRAM if internal RAM gets tight.
-  static Target tg[kMaxTargets];
+static InstallErr install_with(Target* tg, const Catalog& cat, const Item& it, Progress cb, void* ctx, int* http_status) {
   int nt = 0;
   uint64_t total = 0;
   if (!main_dest(it, tg[0].dest, sizeof tg[0].dest) || !item_url(cat, it, tg[0].url, sizeof tg[0].url)) return InstallErr::BadItem;
@@ -988,6 +983,18 @@ InstallErr install(const Catalog& cat, const Item& it, Progress cb, void* ctx, i
   }
   if (!set_installed(it.id, it.version)) return InstallErr::Io;
   return InstallErr::Ok;
+}
+
+// The target table (9 x ~640 B) lives in PSRAM for the call: it was a 5.8 KB static in internal DRAM (size gate).
+InstallErr install(const Catalog& cat, const Item& it, Progress cb, void* ctx, int* http_status) {
+  if (http_status) *http_status = 0;
+  if (needs_newer_os(it)) return InstallErr::ApiTooNew;
+  if (!hal::fs::mounted()) return InstallErr::Io;
+  Target* tg = (Target*)hal::power::psram_alloc(sizeof(Target) * kMaxTargets);
+  if (!tg) return InstallErr::Io;
+  const InstallErr e = install_with(tg, cat, it, cb, ctx, http_status);
+  hal::power::psram_free_block(tg);
+  return e;
 }
 
 }  // namespace dock

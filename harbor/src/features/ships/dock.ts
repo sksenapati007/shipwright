@@ -4,6 +4,8 @@ import { LUA_MAX, pathOk } from '../../proto/client';
 import type { Client } from '../../proto/client';
 import { appStore } from '../../lib/store';
 
+/** Same cap as firmware budget::DOCK_ASSET_MAX: one .sbm asset. */
+export const ASSET_MAX = 256 * 1024;
 export const CATALOG_MAX = 1024 * 1024;
 export const DEFAULT_DOCK_URL = 'https://example.invalid/dock/catalog.json'; // plan R16: placeholder until the host is named
 const CACHE_KEY = 'dock.cache';
@@ -216,6 +218,7 @@ export async function installShip(c: Pick<Client, 'put'>, cat: Catalog, item: It
   for (const a of item.assets) {
     const an = baseName(a.path);
     if (!/\.sbm$/i.test(an) || !nameOk(an)) throw new InstallError('The catalogue lists art with an unusable file name.');
+    if (a.size > ASSET_MAX) throw new InstallError(`The art ${an} is larger than ${ASSET_MAX / 1024} KB, the most the device accepts.`);
     o.onStep?.(`Downloading ${an}`);
     assets.push({ path: `/ships/art/${an}`, data: await download(resolveUrl(cat, o.catalogUrl, a.path, undefined), a.size, a.sha256, f) });
   }

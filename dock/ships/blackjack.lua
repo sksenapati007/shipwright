@@ -82,7 +82,7 @@ local function deal()
   dealer = { draw(), draw() }
   sel = 1
   mode = "play"
-  if value(player) == 21 then settle() end
+  if value(player) == 21 then settle() else persist() end   -- a hand in progress survives a power cut
 end
 
 function ship.launch()
@@ -112,7 +112,7 @@ function ship.press(key)
     elseif key == "ok" then
       if sel == 1 then
         player[#player + 1] = draw()
-        if value(player) >= 21 then settle() end
+        if value(player) >= 21 then settle() else persist() end
       else
         settle()
       end

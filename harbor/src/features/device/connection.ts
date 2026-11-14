@@ -47,6 +47,7 @@ export function useConnection(): Connection {
 }
 
 export function fakeMode(): boolean {
+  if (!__HARBOR_FAKE__) return false;  // release build: no ?fake, and the FakeDevice chunk is not even emitted
   try {
     return typeof location !== 'undefined' && new URLSearchParams(location.search).has('fake');
   } catch {
@@ -55,7 +56,7 @@ export function fakeMode(): boolean {
 }
 
 async function openTransport(): Promise<Transport> {
-  if (fakeMode()) {
+  if (__HARBOR_FAKE__ && fakeMode()) {
     const w = window as unknown as { __fake?: import('../../proto/fake').FakeDevice };
     if (!w.__fake) {
       const { FakeDevice } = await import('../../proto/fake');

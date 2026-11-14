@@ -299,3 +299,58 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] 6E Set a real Dock catalogue URL (CORS-enabled static host), Load, and install a ship; confirm it runs on the device. Reload with the network off and confirm the saved catalogue still shows.
 - [ ] 6E Upload a .lua over 128 KB and confirm Harbor refuses it with the size message.
 - [ ] 6E On iOS Safari confirm the 'cannot use Bluetooth' panel appears with the Wi-Fi transfer and USB Drive alternatives and no feature panels.
+
+## Phase 7
+
+### 7A Clock
+- [ ] Run the clock for 2 hours: check the look of the minute refresh and the drift.
+- [ ] Leave it on overnight in clock mode and read the battery drop (decides the ponytail note in plan 2.6).
+- [ ] Light sleep key wake on the minute-idle path: press Left or Right while it idles; the face switches without a long delay.
+- [ ] With USB attached the clock still updates every minute and keys respond.
+- [ ] The analog face and the 12-hour digital face read well on the panel and the digits fit.
+- [ ] The Left and Right hint labels match the physical key layout.
+
+### 7B Calendar
+- [ ] With a Harbor-synced /data/calendar.jsonl, open Calendar: month dots, day list and event detail look right on the panel.
+- [ ] An all-day event from Harbor lands on the right day in the device timezone.
+- [ ] Hold behaviour (600 ms): Left/Right month jump, Ok back to today.
+
+### 7C Weather
+- [ ] Weather refresh over real Wi-Fi: city search, then forecast. The "Updating forecast" frame shows first, the CPU boost works during the parse, the temperature reads correctly.
+- [ ] The degree sign and middle dot render in the real fonts; the 48 px weather icons are legible on the panel.
+- [ ] Push weather.json from Harbor over BLE with Wi-Fi off, open Weather and confirm it shows; the stale banner appears after 12 h.
+
+### 7D Harbor calendar and weather
+- [ ] Create a Google Cloud OAuth Web client ID (authorized JavaScript origin = Harbor's hosted origin, Calendar API enabled), paste it into Harbor's Calendar panel, run "Sign in and sync" from the real hosted PWA over HTTPS and confirm events reach the device.
+- [ ] Run Weather "Sync weather" and Calendar ".ics import" against the real device over BLE; the device apps show the data from /data/weather.json, /data/place.json and /data/calendar.jsonl.
+
+### 7E Blockfall and Stocks
+- [ ] Play Blockfall: left/right move, Up turns, Down drops one row, OK hard-drops, hold OK pauses, game over then OK restarts, Back and re-enter returns paused with the same board.
+- [ ] Stocks: set a source (edit SOURCE in /ships/stocks.lua, or stash key src), press OK to fetch, check the chart and the "updated N min ago" line.
+
+### 7F Timer and Reminders
+- [ ] Timer wake end to end: start a 2-minute timer, press Power to sleep. At about 2:00 the screen changes by itself to "Time's up". Ok clears it; an unanswered dialog is still on screen after the idle timeout; Power wakes to Home with the dialog back.
+- [ ] Measure timer-wake drift with a 60-minute timer or reminder against the BM8563 time. The code wakes delta/64 (max 90 s) early; widen the margin or calibrate if the RC oscillator is worse.
+- [ ] S5 on a timer wake: Serial log or Diagnostics shows the self-test passed and boot_try back at 0. With a reminder pending, boot with Back held and confirm it still lands in CrossPoint.
+- [ ] A reminder due while awake on Home shows the dialog at the due minute. Snooze 10 min returns 10 minutes later and names the original time.
+- [ ] A reminder or timer due while the SD card is out: the dialog still shows and OK/Snooze work.
+- [ ] Timer countdown refresh at 1 Hz: judge Fast ghosting and battery cost; if too much, refresh every 5 s while more than 5 min remain.
+- [ ] Reminders title keyboard and date picker feel: held Left/Right steps (day +-7, hour +-6, minute +-15), 12 h and 24 h display.
+- [ ] Confirm the X4 Classic has no audible or vibration alert, so the dialog is the only notification.
+
+### 7G Focus
+- [ ] Start a 25/5 Focus session on a task, close the app, let the device deep-sleep, and confirm it wakes at the end of the focus phase with the dialog 'Focus done: <task> - 25 min. Take a 5 min break?'. Confirm should start the break, and the session should show under Today and This week.
+- [ ] After the break wakes the device, check that the 'Break over. Start the next 25 min focus?' dialog appears; Confirm starts a new focus phase, Cancel ends the cycle.
+- [ ] Measure the real timer-wake drift over a full 25 min session (7F wakes up to 90 s early and re-arms; confirm the dialog lands within a few seconds of the due time).
+- [ ] Power-cycle with a task list and a few logged sessions on the card, and check that /data/focus_todo.jsonl and /data/focus.jsonl read back in the Focus list and the summary.
+- [ ] Check the Focus screens on the real panel for readability and refresh behaviour: the list, the minute-granularity countdown (one Fast refresh a minute) and the summary.
+
+### 7H Time zone and settings
+- [ ] Settings > Time > Time zone: the picker scrolls and on-screen keyboard search works with the real keys.
+- [ ] Pick a DST city (for example London) and confirm the offset changes by itself across a real DST change (or set the RTC just before a transition).
+- [ ] After choosing a city run Harbor TIME sync and confirm the clock is still correct.
+- [ ] Set the manual offset fallback and confirm it clears the city.
+- [ ] "Week starts on" and "Weather units" rows persist across a reboot.
+
+### 7Z BLE
+- [ ] An unpaired central is dropped after 30 s (BLE auth timeout).

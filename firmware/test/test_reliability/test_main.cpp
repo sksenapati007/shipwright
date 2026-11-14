@@ -491,7 +491,7 @@ void test_card_rw_test_cleans_up() {
 
 // ======================= shell: helpers =======================
 static void goto_settings_row(int row) {
-  for (int i = 0; i < 6; i++) tap(hal::input::Next);
+  for (int i = 0; i < 12; i++) tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
   for (int i = 0; i < row; i++) tap(hal::input::Next);

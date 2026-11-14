@@ -30,6 +30,8 @@ const RULES: Record<string, Rule> = {
   'text.justify': { t: 'bool' },
   'cal.week_start': { t: 'int', lo: 0, hi: 6 },
   'clock.24h': { t: 'bool' },
+  'weather.units': { t: 'enum', values: ['metric', 'us'] },
+  'weather.city': { t: 'str', max: 60 },
   'display.invert': { t: 'bool' },
   'keys.layout': { t: 'enum', values: ['default', 'swap_sides', 'left_handed'] },
   'reader.font': { t: 'enum', values: ['mono', 'serif'] },
@@ -37,7 +39,6 @@ const RULES: Record<string, Rule> = {
   dock_url: { t: 'str', max: 200, url: true },
   'home.pins': { t: 'str', max: 200 },
   'browser.search': { t: 'str', max: 200 },
-  'harbor.keep': { t: 'bool' },
   tz: { t: 'tz' },
 };
 

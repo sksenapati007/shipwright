@@ -268,13 +268,13 @@ void test_missing_card_gives_home_nocard() {
   TEST_ASSERT_FALSE(sh::has_card());
   check_golden("home_nocard");
   step(3);
-  for (int i = 0; i < 6; i++) tap(hal::input::Next);  // the list still works without a card
+  for (int i = 0; i < 12; i++) tap(hal::input::Next);  // the list still works without a card
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
 
 static void open_settings() {
-  for (int i = 0; i < 6; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer, Harbor, Wi-Fi, Settings
+  for (int i = 0; i < 12; i++) tap(hal::input::Next);  // 12 built-ins before Settings (Library .. Reminders, Focus, Wi-Fi)
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
@@ -317,11 +317,15 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   sys::settings::get_str("home.pins", pins, sizeof pins);
   TEST_ASSERT_EQUAL_STRING("Transfer", pins);
   // Pin a ship too: it goes below Transfer in pin order.
-  for (int i = 0; i < 8; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer, Harbor, Wi-Fi, Settings, Diagnostics, first ship
+  for (int i = 0; i < 14; i++) tap(hal::input::Next);  // 14 built-ins (..., Settings, Diagnostics), then the first ship
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(2, sh::home_pin_count());
   TEST_ASSERT_EQUAL(1, sh::home_selected());
+  tap(hal::input::Prev);  // scroll back up so both pinned rows (Transfer, then the ship) are on the panel
+  TEST_ASSERT_EQUAL(0, sh::home_selected());
   check_golden("home_pinned");
+  tap(hal::input::Next);  // the ship is selected again for the rest of the test
+  TEST_ASSERT_EQUAL(1, sh::home_selected());
   // The pins are on the card.
   sys::settings::reset();
   TEST_ASSERT_TRUE(sys::settings::load());
@@ -330,8 +334,8 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   // Unpin the ship (selected): back to one pin; Ok on Transfer still opens it.
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
-  TEST_ASSERT_EQUAL(8, sh::home_selected());
-  for (int i = 0; i < 8; i++) tap(hal::input::Prev);
+  TEST_ASSERT_EQUAL(14, sh::home_selected());
+  for (int i = 0; i < 14; i++) tap(hal::input::Prev);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
 }
@@ -443,7 +447,10 @@ void test_settings_change_persists_to_the_card() {
   TEST_ASSERT_EQUAL(600, sys::settings::get_int("sleep.idle_s"));
   tap(hal::input::Prev);  // Time
   tap(hal::input::Ok);    // opens the Time page, first row is Time zone
+  tap(hal::input::Ok);    // opens the city picker
+  tap(hal::input::Next);  // Manual offset row
   tap(hal::input::Ok);    // UTC+01:00
+  tap(hal::input::Back);  // picker -> Time page
   tap(hal::input::Back);
   sys::settings::reset();
   TEST_ASSERT_TRUE(sys::settings::load());
@@ -667,7 +674,7 @@ void test_calibration_refused_after_a_display_fault() {
 void test_diagnostics_opens_and_backs_out() {
   sh::boot();
   step(3);
-  for (int i = 0; i < 7; i++) tap(hal::input::Next);
+  for (int i = 0; i < 13; i++) tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
   tap(hal::input::Back);

@@ -223,9 +223,9 @@ bool stat_cb(void* c, const hal::fs::Ent& e) {
 int kind_of(const char* path) {
   const char* slash = strrchr(path, '/');
   if (!slash || slash == path) return 2;  // "/x": a root directory
-  char parent[kSyncPathMax + 1];
+  char parent[sys::fsutil::PATH_MAX_LEN + 1];
   const size_t pl = (size_t)(slash - path);
-  if (pl > kSyncPathMax) return 0;
+  if (pl > sys::fsutil::PATH_MAX_LEN) return 0;
   memcpy(parent, path, pl);
   parent[pl] = 0;
   StatCtx sc{slash + 1, 0};
@@ -462,7 +462,7 @@ static bool list_flush(ListCtx* c, bool last) {
 }
 
 void Server::do_list(uint16_t rid, const char* js, size_t n) {
-  char dir[kSyncPathMax + 1];
+  char dir[sys::fsutil::PATH_MAX_LEN + 1];
   if (!j_str(js, n, "dir", dir, sizeof dir)) return fail(kList, rid, Err::BadRequest, "dir missing");
   if (!sys::fsutil::path_ok(dir) || forbidden_fat_char(dir) || !strcmp(dir, "/log.txt"))
     return fail(kList, rid, Err::BadPath, "path not allowed");
@@ -506,7 +506,7 @@ void Server::close_put(bool remove_part) {
 }
 
 void Server::do_put_begin(uint16_t rid, const char* js, size_t n) {
-  char path[kSyncPathMax + 8];
+  char path[sys::fsutil::PATH_MAX_LEN + 8];
   int64_t size = 0, crc = 0;
   if (!j_str(js, n, "path", path, sizeof path) || !j_int(js, n, "size", &size) || !j_int(js, n, "crc", &crc) || size < 0 ||
       crc < 0 || crc > 0xFFFFFFFFLL)
@@ -537,7 +537,7 @@ void Server::do_put_begin(uint16_t rid, const char* js, size_t n) {
     stop_boost();
     return fail(kPutBegin, rid, Err::NoSpace, "not enough space on the card");
   }
-  char parent[kSyncPathMax + 1];
+  char parent[sys::fsutil::PATH_MAX_LEN + 1];
   const size_t pl = (size_t)(strrchr(path, '/') - path);
   memcpy(parent, path, pl);
   parent[pl] = 0;
@@ -625,7 +625,7 @@ void Server::close_get() {
 }
 
 void Server::do_get(uint16_t rid, const char* js, size_t n) {
-  char path[kSyncPathMax + 8];
+  char path[sys::fsutil::PATH_MAX_LEN + 8];
   int64_t from = 0;
   if (!j_str(js, n, "path", path, sizeof path)) return fail(kGet, rid, Err::BadRequest, "path missing");
   const bool has_from = j_int(js, n, "from", &from);
@@ -715,7 +715,7 @@ bool Server::pump() {
 // ---- DELETE ------------------------------------------------------------------------------------------------------
 
 void Server::do_delete(uint16_t rid, const char* js, size_t n) {
-  char path[kSyncPathMax + 8];
+  char path[sys::fsutil::PATH_MAX_LEN + 8];
   if (!j_str(js, n, "path", path, sizeof path)) return fail(kDelete, rid, Err::BadRequest, "path missing");
   if (!path_ok(path)) return fail(kDelete, rid, Err::BadPath, "path not allowed");
   if (!hal::fs::mounted()) return fail(kDelete, rid, Err::NotFound, "no card");

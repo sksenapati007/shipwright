@@ -355,10 +355,11 @@ void test_home_with_ships_and_pins() {
   draw(sh::home_screen);
   check_list_screen();
   bool saw_pin = false, saw_divider = false;
-  for (const rec::Event& e : g_ev) {
-    saw_pin |= e.kind == rec::Kind::Row && e.pin.ok;
-    saw_divider |= e.kind == rec::Kind::Divider;
-  }
+  for (const rec::Event& e : g_ev) saw_pin |= e.kind == rec::Kind::Row && e.pin.ok;
+  for (int i = 0; i < 13; i++) sh::home_screen.key(Key::Next, false);  // scroll to the first ship (the divider sits above it)
+  draw(sh::home_screen);
+  check_list_screen();
+  for (const rec::Event& e : g_ev) saw_divider |= e.kind == rec::Kind::Divider;
   TEST_ASSERT_TRUE(saw_pin);
   TEST_ASSERT_TRUE(saw_divider);
 }

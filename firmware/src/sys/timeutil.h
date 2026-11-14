@@ -6,15 +6,22 @@
 
 namespace timeutil {
 
+constexpr size_t kPosixCap = 48;  // POSIX TZ rule, NUL included
+constexpr size_t kCityCap = 32;   // display name of the chosen city, NUL included
+
 struct Tz {
-  int32_t offset_min = 0;           // offset from UTC before next_change_unix
-  int64_t next_change_unix = 0;     // 0 = no change known
+  int32_t offset_min = 0;           // offset from UTC before next_change_unix (fallback when posix is empty)
+  int64_t next_change_unix = 0;     // 0 = no change known (Harbor TIME sync writes these)
   int32_t next_offset_min = 0;      // offset at and after next_change_unix
+  char posix[kPosixCap] = {};       // POSIX TZ rule, e.g. "GMT0BST,M3.5.0/1,M10.5.0"; "" = use the offsets above
+  char city[kCityCap] = {};         // chosen city ("London, GB"), "" for a manual offset
 };
 
 constexpr int32_t kMaxDriftPpm = 500;
 constexpr int64_t kMinDriftSyncS = 6 * 3600;
 
+// Offset from UTC at `utc`, minutes: the POSIX rule (daylight saving applies by itself) when tz.posix parses, else the
+// stored offsets.
 int32_t tz_offset_min(const Tz& tz, int64_t utc);
 int64_t local_time(const Tz& tz, int64_t utc);
 
@@ -38,7 +45,14 @@ void format_hhmm(int64_t local_unix, bool rtc_ok, char* out, size_t cap);
 // (7-34 d), 'Nmo ago', 'Ny ago'; 'time unknown' when the clock is unset, then <= 0, or then > now + 5 min.
 void format_age(int64_t now, int64_t then, char* out, size_t cap);
 
-// Manual timezone: whole-hour steps -12..+14 wrapping; a manual offset drops any known DST change.
+// POSIX TZ rule "STDoffset[DST[offset][,start[/time],end[/time]]]" (names plain or <+05>; rules Mm.w.d, Jn, n; times may be
+// negative or past 24 h) evaluated at `utc`. False (and *off_min untouched) when the string does not parse.
+// ponytail: whole-minute offsets and one rule pair, no historical changes; upgrade path is a compiled transition list.
+bool posix_offset_min(const char* posix, int64_t utc, int32_t* off_min);
+// A city's rule: offset_min is set to the offset at `now`, the next-change fields are cleared (the rule decides).
+Tz with_posix(const Tz& tz, const char* posix, const char* city, int64_t now);
+
+// Manual timezone: whole-hour steps -12..+14 wrapping; a manual offset drops any known DST change, rule and city.
 int32_t next_manual_offset_min(int32_t offset_min);
 Tz with_manual_offset(const Tz& tz, int32_t offset_min);
 
