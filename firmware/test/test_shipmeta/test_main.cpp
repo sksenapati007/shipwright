@@ -248,14 +248,14 @@ void test_home_lists_ships_golden() {
 void test_home_ok_launches_ship() {
   ships_card();
   sh::push(&sh::home_screen);
-  for (int i = 0; i < 5; i++) sh::home_screen.key(Key::Next, false);  // 4 built-ins, then blackjack, then clock
-  TEST_ASSERT_EQUAL(5, sh::home_selected());
+  for (int i = 0; i < 8; i++) sh::home_screen.key(Key::Next, false);  // 7 built-ins, then blackjack, then clock
+  TEST_ASSERT_EQUAL(8, sh::home_selected());
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
   sh::home_screen.key(Key::Ok, false);  // clock
   TEST_ASSERT_TRUE(sh::stack().top() == &lua::ship_screen::screen);
   sh::stack().key(Key::Back, false);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
-  TEST_ASSERT_EQUAL(5, sh::home_selected());  // selection survives the round trip
+  TEST_ASSERT_EQUAL(8, sh::home_selected());  // selection survives the round trip
 }
 
 void test_home_64_ships_scroll() {

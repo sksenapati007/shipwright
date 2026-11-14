@@ -1,0 +1,8 @@
+{
+  "https://example.com/news/": {"status": 200, "file": "article.html"},
+  "https://example.com/news/two.html": {"status": 200, "file": "two.html"},
+  "https://example.com/news/three.html": {"status": 200, "file": "three.html"},
+  "https://example.com/long.html": {"status": 200, "file": "long.html"},
+  "https://lite.duckduckgo.com/lite/?q=tall+ships": {"status": 200, "file": "search.html"},
+  "https://example.com/missing.html": {"status": 404, "file": "three.html"}
+}

@@ -4,8 +4,11 @@
 #include <string.h>
 #include <new>
 
+#include "apps/browser.h"
 #include "apps/reader.h"
 #include "apps/settings.h"
+#include "apps/wifi.h"
+#include "lua/api.h"
 #include "board.h"
 #include "gfx/lock_art.h"
 #include "gfx/sbm.h"
@@ -16,6 +19,7 @@
 #include "hal/input.h"
 #include "hal/power.h"
 #include "lua/ship_screen.h"
+#include "sys/radio.h"
 #include "sys/settings.h"
 #include "sys/sleep.h"
 #include "sys/timeutil.h"
@@ -109,10 +113,10 @@ void draw_sleep_screen(SleepKind kind) {
   p.text(ax + dash + gap, y + 6, who, Font::Small);
   y += 6 + p.line_h(Font::Small) + 26;
   centred(y, "just ship it!", Font::LargeBold);
-  char hhmm[8] = "--:--";
+  char hhmm[12] = "--:--";
   if (hal::clock::rtc_ok()) {
     const timeutil::Civil c = timeutil::civil_from_unix(timeutil::local_time(load_tz(), hal::clock::now()));
-    snprintf(hhmm, sizeof hhmm, "%d:%02d", c.hour % 12 == 0 ? 12 : c.hour % 12, c.minute);
+    ui::chrome::format_clock(hhmm, sizeof hhmm, c.hour, c.minute, sys::settings::get_bool("clock.24h"));
   }
   const hal::power::Batt b = hal::power::battery();
   char pct[8] = "";
@@ -198,6 +202,8 @@ void reset() {
   home_reset();
   settings_reset();
   transfer_reset();
+  dock_reset();
+  apps::browser::reset();
   if (g_log) dg().set_log(g_log);
 }
 
@@ -243,6 +249,7 @@ static display::Config load_config() {
 }
 
 Flow boot() {
+  lua::api::set_autojoin([]() { return apps::wifi::autojoin(); });
   library_set_open_handler([](const char* path) { return book_reader::open(path); });
   g_boot_ms = hal::clock::millis();
   g_last_activity = g_boot_ms;
@@ -268,6 +275,7 @@ Flow boot() {
 
 Flow loop_once() {
   const uint32_t now = hal::clock::millis();
+  sys::radio::tick();  // idle Wi-Fi is released 60 s after its last holder (plan 1.7)
   const uint8_t raw = hal::input::raw();
   const input::Event e = g_keys.poll(raw, now);
   if (raw) {
@@ -292,7 +300,7 @@ Flow loop_once() {
     else g_stack.key(e.key, e.held);
   }
   // S5: an unconfirmed boot must not sleep (each wake counts as a boot try); sleep once the self-test has finished.
-  if (usb_drive_active()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
+  if (usb_drive_active() || wifi_transfer_active()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
   if (g_sleep_req && dg().self_test() != SelfTest::Pending) sleep_now();
   g_stack.tick();
 
@@ -303,7 +311,8 @@ Flow loop_once() {
   in.timeout_min = idle_timeout_min();
   in.usb_host = hal::power::usb_host();
   in.stay_awake_usb = sys::settings::get_int("sleep.usb_awake", 1) != 0;
-  if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active()) {
+  if (sleepmgr::idle_decision(in) == sleepmgr::Decision::Sleep && !usb_drive_active() &&
+      !wifi_transfer_active()) {
     g_sleep_kind = SleepKind::Idle;
     sleep_now();
   }

@@ -1,6 +1,12 @@
 #include "sys/timeutil.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string>
+
+#include "hal/clock.h"
+#include "hal/net.h"
+#include "sys/settings.h"
 #include <string.h>
 
 namespace timeutil {
@@ -72,6 +78,42 @@ void format_hhmm(int64_t local_unix, bool rtc_ok, char* out, size_t cap) {
   }
   const Civil c = civil_from_unix(local_unix);
   snprintf(out, cap, "%02d:%02d", c.hour, c.minute);
+}
+
+int32_t next_manual_offset_min(int32_t offset_min) {
+  int h = (int)(offset_min / 60) + 1;
+  if (h > 14) h = -12;
+  return h * 60;
+}
+
+Tz with_manual_offset(const Tz& tz, int32_t offset_min) {
+  Tz o = tz;
+  o.offset_min = offset_min;
+  o.next_change_unix = 0;
+  o.next_offset_min = offset_min;
+  return o;
+}
+
+SyncResult sync_ntp(uint32_t timeout_ms) {
+  SyncResult r;
+  const int64_t before = hal::clock::now();
+  if (!hal::net::ntp(timeout_ms)) return r;
+  const int64_t truth = hal::clock::now();
+  r.ok = true;
+  r.error_s = before - truth;
+  std::string raw;
+  const int64_t last = sys::settings::get_raw("clock.last_sync", raw) ? strtoll(raw.c_str(), nullptr, 10) : 0;
+  int32_t ppm = 0;
+  if (last > 0 && compute_drift_ppm(truth - last, r.error_s, &ppm)) {
+    sys::settings::set_int("clock.drift_ppm", ppm);
+    r.drift_updated = true;
+  }
+  r.drift_ppm = sys::settings::get_int("clock.drift_ppm");
+  char buf[24];
+  snprintf(buf, sizeof buf, "%lld", (long long)truth);
+  sys::settings::set_raw("clock.last_sync", buf);
+  sys::settings::save();
+  return r;
 }
 
 }  // namespace timeutil

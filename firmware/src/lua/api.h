@@ -8,7 +8,10 @@
 //  - ship.date().wday is 1..7 with Sunday = 1 (the Lua os.date convention).
 //  - ship.fetch returns `status, data, nil` on any HTTP status, and `nil, nil, err` when the request itself failed.
 //  - ship.stash keys are 1..32 characters of [A-Za-z0-9_-]; bad keys raise.
-//  - ship.account() is false until the Connections work (8B); fetch options pick/rows/each arrive in 5E and raise now.
+//  - ship.account() is false until the Connections work (8B).
+//  - ship.fetch(url, {pick=..}) returns `status, table, nil` (JSON decoded; null keys vanish); {rows="a.b", each=fn} calls
+//    fn(row_table) per array element and returns `status, count, nil` (fn returning false stops). Non-2xx with pick/rows
+//    returns `status, nil, nil`; unparsable JSON gives `status, nil, "bad json"`. Integers stay 64-bit Lua integers.
 // Portable: hal/* and portable modules only. Files that include Lua headers include <climits> first.
 #pragma once
 #include <stddef.h>
@@ -54,6 +57,8 @@ Refresh take_refresh();                  // ship.refresh hint for the next paint
 bool take_link(char* name, size_t cap);  // ship.link(name) request (press/later only)
 
 void set_tz(const timeutil::Tz& tz);     // for ship.date
+// Wi-Fi auto-join hook for ship.fetch (apps/ owns the saved networks). nullptr = none (host tests): fetch goes straight on.
+void set_autojoin(bool (*fn)());
 // Receives every ship.log()/print() line. Default: the rolling /log.txt. nullptr restores the default.
 void set_log_sink(vm::PrintSink sink, void* ctx);
 

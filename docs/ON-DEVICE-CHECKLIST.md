@@ -170,3 +170,44 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] Reader, mono and roomy: open a book and check it reads comfortably at arm's length at all four text sizes; the hint bar labels (shelf, page / total, prev, next) sit above the matching physical keys.
 - [ ] Library: 2-line rows, book icon and selection frame are legible; titles with accented characters render.
 - [ ] JetBrains Mono renders properly at the reader sizes, including the bold weight.
+
+## Phase 5
+
+- [ ] With Wi-Fi joined, the status-bar bars follow real signal: walk away from the AP and confirm they drop.
+- [ ] HTTPS GET to a public site validates the certificate. A host with a bad or expired certificate must fail, and the device clock must be correct first.
+- [ ] Record internal and PSRAM free heap during a TLS fetch. Confirm the 60 KB internal floor refuses a start when low.
+- [ ] Confirm Wi-Fi turns off about 60 s after leaving the last screen that held it.
+
+## Phase 5C: Wi-Fi transfer
+
+- [ ] Join home Wi-Fi, then Transfer > Wi-Fi transfer: PIN in big digits, "shipwright.local", status line "DRIVE  waiting". Without a joined link the screen says "Not connected to Wi-Fi".
+- [ ] From a phone (including iOS Safari) open http://shipwright.local (if mDNS fails, use the IP shown under the URL). Enter the PIN; Books and Ships list.
+- [ ] Upload a book and a ship from the phone: the panel line becomes "N files sent"; the file appears only after the upload completes (no `.part` left); a ship shows up in Home after leaving the screen.
+- [ ] Download a book, delete a file (two taps). Five wrong PINs: page reports "Locked", the panel shows "LOCKED"; reopening the screen gives a new PIN.
+- [ ] Upload a large file (50 MB+): no watchdog reset, transfer completes. Back stops the server; radio turns off about 60 s later.
+- [ ] Note: the shell idle timeout is not yet suppressed while transferring (see request on shell.cpp), check it does not sleep mid-upload.
+
+## Phase 5 group 2 (5B Wi-Fi, 5D Browser, 5F Dock, 5G Time)
+
+- [ ] Wi-Fi app: open it from Home, confirm the scan lists your home network with plausible signal bars, join it by typing the password with the front keys, and confirm the status bar shows the Wi-Fi bars.
+- [ ] Reboot, open the Wi-Fi app, and confirm the network shows "saved". Confirm Ok joins without asking for the password again.
+- [ ] Hold Ok on the saved network, confirm the forget prompt, and confirm it no longer shows "saved".
+- [ ] Keyboard screen on the e-paper: the "Password: <ssid>" prompt is readable and the rejection message under the text field is visible.
+- [ ] Save 6 networks and join a 7th. Confirm the oldest is dropped and nothing crashes.
+- [ ] Browser: with Wi-Fi joined, open Home > Browser, pick a bookmark (for example text.npr.org) and confirm the page loads over HTTPS. Repeat for 3 text sites, including a search through the address row (default DuckDuckGo lite).
+- [ ] Browser: turn Wi-Fi off, reopen each visited page from Recent pages and its bookmark: it opens with "cached" on the status line; a never-visited page shows "Not connected to Wi-Fi".
+- [ ] Browser: status bar shows the page title (long titles end in ...), hint bar labels sit above the matching keys, Ok opens the numbered link list, following a link and pressing Back returns to the same spot. Check the "cached" status line is legible and that it clipping the last text line's bottom edge is acceptable.
+- [ ] Browser: check pages with the Reader font and line-spacing settings (Mono / Roomy and Serif / Normal) and all four text sizes. Glyphs missing from the reader fonts show as blanks; confirm that is acceptable.
+- [ ] Browser: fetch a large page (a long Wikipedia article): Loading and Working frames appear, no watchdog reset, the 1 MiB input cap just truncates. Record internal and PSRAM free during the HTTPS fetch.
+- [ ] Browser: type an address with the on-screen keyboard ("." and "/" are on the ?123 layer) and a search phrase; both load. Hold Ok on a bookmark deletes it; "Bookmark this page" in the Links list adds it and it survives a reboot.
+- [ ] Dock: join Wi-Fi, set a real catalogue URL and confirm the catalogue loads over HTTPS (note: no Settings row for dock_url yet, set it in /data/settings.json).
+- [ ] Dock: install a ship and a book; the ship appears on Home and runs, the book appears in Library.
+- [ ] Dock: install over an existing ship; the row shows update before and installed after.
+- [ ] Dock: pull the card or Wi-Fi mid-download and confirm no .part file is left.
+- [ ] Dock: record internal and PSRAM free heap during a catalogue fetch and an install.
+- [ ] Dock: check the middle dot and the busy frame render correctly on the real panel.
+- [ ] Settings > Time > Set from internet: with Wi-Fi joined, the clock and RTC change to network time and the "Now" line updates.
+- [ ] Settings > Time > Clock format: the top-bar clock and the sleep screen time line switch between 12-hour and 24-hour.
+- [ ] After two NTP syncs at least 6 h apart, clock.drift_ppm in /data/settings.json is a plausible small number.
+- [ ] Slow server: fetch from a deliberately slow HTTPS host (stalls for 20+ s on connect, headers or body) in Browser, Dock and ship.fetch. The device must not reset on the task watchdog; it should show a network error after the timeout. (Device redirect limit is 3 hops so connect plus headers stay under 30 s.)
+- [ ] After a reboot, or 60+ s after the last page, follow a link in the Browser, refresh Dock, open Wi-Fi transfer and use Settings > Time > Set from internet with no manual join: each re-joins the remembered network by itself (a short pause) and only says "Not connected to Wi-Fi" when no remembered network is in range.

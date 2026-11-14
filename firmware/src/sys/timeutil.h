@@ -1,4 +1,5 @@
-// Time helpers (plan 2.6): timezone offsets, drift correction, wall-clock breakdown. Portable, no HAL.
+// Time helpers (plan 2.6): timezone offsets, drift correction, wall-clock breakdown, NTP sync (hal::net, hal::clock,
+// settings keys clock.drift_ppm / clock.last_sync). Portable.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -31,5 +32,21 @@ Civil civil_from_unix(int64_t t);
 
 // "HH:MM" into out (>= 6 bytes). When !rtc_ok writes "--:--".
 void format_hhmm(int64_t local_unix, bool rtc_ok, char* out, size_t cap);
+
+// Manual timezone: whole-hour steps -12..+14 wrapping; a manual offset drops any known DST change.
+int32_t next_manual_offset_min(int32_t offset_min);
+Tz with_manual_offset(const Tz& tz, int32_t offset_min);
+
+struct SyncResult {
+  bool ok = false;            // NTP answered; the system clock and the RTC now hold network time
+  int64_t error_s = 0;        // old clock minus network time, seconds
+  bool drift_updated = false; // clock.drift_ppm was recomputed (needs >= 6 h since the previous sync)
+  int32_t drift_ppm = 0;      // the stored value after this call
+};
+// Needs Wi-Fi already joined. On success hal::net::ntp has set clock + RTC; this then stores clock.last_sync and,
+// when the previous sync is old enough, clock.drift_ppm (saved to the card when there is one).
+// ponytail: drift is measured from raw error since the last sync and replaces the old value, upgrade path is
+// averaging several syncs.
+SyncResult sync_ntp(uint32_t timeout_ms);
 
 }  // namespace timeutil

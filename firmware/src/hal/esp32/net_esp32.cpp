@@ -1,12 +1,192 @@
-// Device net HAL. Phase 0 stub. Phase 5 wraps WiFi, HTTPClient and NetworkClientSecure.
+// Device net HAL (plan 2.4, 1.7): Arduino WiFi (STA), HTTPClient over NetworkClientSecure with the built-in CA
+// bundle (certificates are always validated: the insecure mode of NetworkClientSecure is never used). Identity
+// encoding only, up to 5 redirects, the body is streamed to the sink. One HTTP request at a time.
+#include <Arduino.h>
+#include <HTTPClient.h>
+#include <NetworkClientSecure.h>
+#include <WiFi.h>
+#include <esp_sntp.h>
+#include <string.h>
+#include <time.h>
+
+#include <new>
+
+#include "hal/clock.h"
 #include "hal/net.h"
+#include "net/http_util.h"
+#include "sys/watchdog.h"
+
+// The CA bundle the Arduino libs embed (Mozilla roots, ESP-IDF cert bundle format).
+extern const uint8_t ca_bundle_start[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t ca_bundle_end[] asm("_binary_x509_crt_bundle_end");
 
 namespace hal::net {
-bool wifi_on() { return false; }
-void wifi_off() {}
-int scan(Ap*, int) { return 0; }
-bool join(const char*, const char*, uint32_t) { return false; }
-bool joined() { return false; }
-int http(const Req&, Sink, void*, size_t) { return -1; }
-bool ntp(uint32_t) { return false; }
+namespace {
+bool g_on = false;
+bool g_busy = false;  // one HTTP request at a time
+
+constexpr int kErrBadArg = -1;
+constexpr int kErrConnect = -2;
+constexpr int kErrTooBig = -3;
+constexpr int kErrAborted = -4;
+constexpr int kErrBusy = -5;
+constexpr int kErrRead = -6;
+}  // namespace
+
+bool wifi_on() {
+  if (g_on) return true;
+  WiFi.persistent(false);
+  WiFi.setAutoReconnect(false);
+  if (!WiFi.mode(WIFI_STA)) return false;
+  WiFi.disconnect(false, false);
+  g_on = true;
+  return true;
+}
+
+void wifi_off() {
+  if (!g_on) return;
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  g_on = false;
+}
+
+int scan(Ap* out, int max) {
+  if (!g_on || !out || max <= 0) return 0;
+  int n = WiFi.scanNetworks(false, false);
+  if (n < 0) {
+    WiFi.scanDelete();
+    return 0;
+  }
+  // The driver returns strongest first already; keep that and cap at max.
+  int k = 0;
+  for (int i = 0; i < n && k < max; i++) {
+    String s = WiFi.SSID(i);
+    if (s.length() == 0 || s.length() > 32) continue;  // hidden or invalid
+    strncpy(out[k].ssid, s.c_str(), 32);
+    out[k].ssid[32] = 0;
+    out[k].rssi = (int8_t)WiFi.RSSI(i);
+    out[k].open = WiFi.encryptionType(i) == WIFI_AUTH_OPEN;
+    k++;
+  }
+  WiFi.scanDelete();
+  return k;
+}
+
+bool join(const char* ssid, const char* psk, uint32_t timeout_ms) {
+  if (!g_on || !ssid || !ssid[0]) return false;
+  WiFi.disconnect(false, false);
+  WiFi.begin(ssid, (psk && psk[0]) ? psk : nullptr);
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED) {
+    if (millis() - t0 >= timeout_ms || WiFi.status() == WL_CONNECT_FAILED || WiFi.status() == WL_NO_SSID_AVAIL) {
+      WiFi.disconnect(false, false);
+      return false;
+    }
+    delay(50);
+    sys::watchdog::feed();  // the app task has a 30 s task watchdog
+  }
+  return true;
+}
+
+bool joined() { return g_on && WiFi.status() == WL_CONNECTED; }
+
+int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
+  if (!r.url || !::net::is_http_url(r.url)) return kErrBadArg;
+  if (!joined()) return kErrConnect;
+  if (g_busy) return kErrBusy;
+  g_busy = true;
+
+  const char* method = r.method ? r.method : "GET";
+  const bool tls = strncasecmp(r.url, "https://", 8) == 0;
+  NetworkClientSecure* sec = nullptr;
+  NetworkClient* plain = nullptr;
+  HTTPClient* h = new (std::nothrow) HTTPClient();
+  if (tls) sec = new (std::nothrow) NetworkClientSecure();
+  else plain = new (std::nothrow) NetworkClient();
+  int result = kErrConnect;
+  if (h && (sec || plain)) {
+    if (sec) sec->setCACertBundle(ca_bundle_start, (size_t)(ca_bundle_end - ca_bundle_start));
+    sec ? h->begin(*sec, r.url) : h->begin(*plain, r.url);
+    // Watchdog budget: HTTPClient blocks inside sendRequest (connect + TLS handshake + headers, once per request)
+    // where we cannot feed. 3 s + 3 s + 3 s = 9 s per request; 1 redirect hop = 2 requests = 18 s, plus DNS, under 30 s.
+    // ponytail: 1 redirect hop on device, worst case 18 s plus DNS (the portable limit is 5), upgrade path: follow redirects by hand with a feed between hops
+    if (sec) sec->setHandshakeTimeout(3);
+    h->setConnectTimeout(3000);
+    h->setTimeout(3000);
+    h->useHTTP10(true);  // no chunked bodies: the stream is the body
+    h->setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    h->setRedirectLimit(::net::kMaxRedirects < 1 ? ::net::kMaxRedirects : 1);
+    h->setUserAgent("Shipwright/1");
+    h->addHeader("Accept-Encoding", "identity");
+    for (int i = 0; i < 6 && r.hdr[i]; i++) {
+      const char* colon = strchr(r.hdr[i], ':');
+      if (!colon) continue;
+      String name(r.hdr[i]);
+      name.remove(colon - r.hdr[i]);
+      const char* v = colon + 1;
+      while (*v == ' ') v++;
+      h->addHeader(name, v);
+    }
+    int code = r.body ? h->sendRequest(method, const_cast<uint8_t*>(r.body), r.body_len) : h->sendRequest(method);
+    if (code <= 0) {
+      result = kErrConnect;
+    } else {
+      int len = h->getSize();  // -1 when unknown
+      if (len >= 0 && (size_t)len > max_bytes) {
+        result = kErrTooBig;
+      } else {
+        NetworkClient* s = h->getStreamPtr();
+        uint8_t buf[1024];
+        size_t total = 0;
+        uint32_t last = millis();
+        result = code;
+        while (s && (h->connected() || s->available()) && (len < 0 || (size_t)len > total)) {
+          int avail = s->available();
+          if (avail <= 0) {
+            sys::watchdog::feed();
+            if (millis() - last > 15000) {
+              result = kErrRead;
+              break;
+            }
+            delay(5);
+            continue;
+          }
+          int n = s->readBytes(buf, avail < (int)sizeof buf ? avail : (int)sizeof buf);
+          if (n <= 0) continue;
+          last = millis();
+          total += (size_t)n;
+          if (total > max_bytes) {
+            result = kErrTooBig;
+            break;
+          }
+          if (sink && !sink(ctx, buf, (size_t)n)) {
+            result = kErrAborted;
+            break;
+          }
+        }
+        if (result == code && len >= 0 && total < (size_t)len) result = kErrRead;
+      }
+    }
+    h->end();
+  }
+  delete h;
+  delete sec;
+  delete plain;
+  g_busy = false;
+  return result;
+}
+
+bool ntp(uint32_t timeout_ms) {
+  if (!joined()) return false;
+  configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+  uint32_t t0 = millis();
+  while (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED) {
+    if (millis() - t0 >= timeout_ms) return false;
+    delay(50);
+    sys::watchdog::feed();
+  }
+  time_t now = time(nullptr);
+  if (now < 1700000000) return false;
+  return hal::clock::set((int64_t)now);
+}
 }  // namespace hal::net

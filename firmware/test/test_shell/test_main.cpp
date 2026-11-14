@@ -20,6 +20,7 @@
 #include "hal/host/usb_host_hooks.h"
 #include "hal/net.h"
 #include "sys/otadata.h"
+#include "sys/secrets.h"
 #include "sys/settings.h"
 #include "sys/sleep.h"
 #include "version.h"
@@ -267,15 +268,13 @@ void test_missing_card_gives_home_nocard() {
   TEST_ASSERT_FALSE(sh::has_card());
   check_golden("home_nocard");
   step(3);
-  tap(hal::input::Next);  // the list still works without a card
-  tap(hal::input::Next);
+  for (int i = 0; i < 5; i++) tap(hal::input::Next);  // the list still works without a card
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
 
 static void open_settings() {
-  tap(hal::input::Next);  // Library, Transfer, Settings
-  tap(hal::input::Next);
+  for (int i = 0; i < 5; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer, Wi-Fi, Settings
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
@@ -309,8 +308,8 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   TEST_ASSERT_TRUE(sh::home_ship_count() >= 2);
   TEST_ASSERT_EQUAL(0, sh::home_selected());
   TEST_ASSERT_EQUAL(0, sh::home_pin_count());
-  tap(hal::input::Next);  // Transfer
-  TEST_ASSERT_EQUAL(1, sh::home_selected());
+  for (int i = 0; i < 3; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer
+  TEST_ASSERT_EQUAL(3, sh::home_selected());
   tap(hal::input::Right);  // pin: it moves to the top and the selection follows
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
   TEST_ASSERT_EQUAL(0, sh::home_selected());
@@ -318,7 +317,7 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   sys::settings::get_str("home.pins", pins, sizeof pins);
   TEST_ASSERT_EQUAL_STRING("Transfer", pins);
   // Pin a ship too: it goes below Transfer in pin order.
-  for (int i = 0; i < 4; i++) tap(hal::input::Next);  // Library, Settings, Diagnostics, first ship
+  for (int i = 0; i < 7; i++) tap(hal::input::Next);  // Library, Dock, Browser, Wi-Fi, Settings, Diagnostics, first ship
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(2, sh::home_pin_count());
   TEST_ASSERT_EQUAL(1, sh::home_selected());
@@ -331,8 +330,8 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   // Unpin the ship (selected): back to one pin; Ok on Transfer still opens it.
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
-  TEST_ASSERT_EQUAL(4, sh::home_selected());
-  for (int i = 0; i < 4; i++) tap(hal::input::Prev);
+  TEST_ASSERT_EQUAL(7, sh::home_selected());
+  for (int i = 0; i < 7; i++) tap(hal::input::Prev);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
 }
@@ -389,7 +388,7 @@ void test_transfer_usb_drive_is_reachable_from_home() {
   sh::boot();
   step(3);
   hal::net::wifi_on();
-  tap(hal::input::Next);
+  for (int i = 0; i < 3; i++) tap(hal::input::Next);
   tap(hal::input::Ok);  // Transfer
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
   check_golden("transfer");
@@ -412,7 +411,7 @@ void test_transfer_needs_a_card() {
   use_card(false);
   sh::boot();
   step(3);
-  tap(hal::input::Next);
+  for (int i = 0; i < 3; i++) tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
 }
@@ -425,14 +424,60 @@ void test_settings_change_persists_to_the_card() {
   tap(hal::input::Next);  // Sleep after
   tap(hal::input::Ok);    // 5 -> 10 minutes
   TEST_ASSERT_EQUAL(600, sys::settings::get_int("sleep.idle_s"));
-  tap(hal::input::Prev);  // Time zone
+  tap(hal::input::Prev);  // Time
+  tap(hal::input::Ok);    // opens the Time page, first row is Time zone
   tap(hal::input::Ok);    // UTC+01:00
+  tap(hal::input::Back);
   sys::settings::reset();
   TEST_ASSERT_TRUE(sys::settings::load());
   TEST_ASSERT_EQUAL(600, sys::settings::get_int("sleep.idle_s"));
   std::string tz;
   TEST_ASSERT_TRUE(sys::settings::get_raw("tz", tz));
   TEST_ASSERT_NOT_NULL(strstr(tz.c_str(), "\"offset_min\":60"));
+}
+
+static hal::net::Ap home_ap() {
+  hal::net::Ap a{};
+  strncpy(a.ssid, "home", 32);
+  a.rssi = -50;
+  return a;
+}
+
+void test_settings_sync_autojoins_remembered_network() {
+  sh::boot();
+  step(3);
+  H::net_set_aps({home_ap()});
+  TEST_ASSERT_EQUAL((int)sys::secrets::Result::Ok, (int)sys::secrets::wifi_save("home", "password123"));
+  open_settings();
+  tap(hal::input::Ok);    // Time
+  tap(hal::input::Next);
+  tap(hal::input::Next);  // Set from internet, not joined
+  tap(hal::input::Ok);
+  TEST_ASSERT_TRUE(hal::net::joined());
+}
+
+void test_settings_time_page_toggles_24h_and_sleep_line_follows() {
+  sh::boot();
+  step(3);
+  open_settings();
+  tap(hal::input::Ok);  // Time is the first row
+  check_golden("settings_time");
+  tap(hal::input::Next);  // Clock format
+  tap(hal::input::Ok);    // 12-hour -> 24-hour
+  TEST_ASSERT_TRUE(sys::settings::get_bool("clock.24h"));
+  check_golden("settings_time_24h");
+  tap(hal::input::Next);  // Set from internet, not joined
+  tap(hal::input::Ok);
+  check_golden("settings_time_nowifi");
+  sys::settings::reset();
+  TEST_ASSERT_TRUE(sys::settings::load());
+  TEST_ASSERT_TRUE(sys::settings::get_bool("clock.24h"));
+  tap(hal::input::Back);
+  tap(hal::input::Back);
+  H::display_clear_calls();
+  H::advance_ms(301000);
+  TEST_ASSERT_TRUE(run_until_sleep(3));
+  check_golden("sleep_idle_24h");
 }
 
 // ---- sleep ----
@@ -605,9 +650,7 @@ void test_calibration_refused_after_a_display_fault() {
 void test_diagnostics_opens_and_backs_out() {
   sh::boot();
   step(3);
-  tap(hal::input::Next);
-  tap(hal::input::Next);
-  tap(hal::input::Next);
+  for (int i = 0; i < 6; i++) tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
   tap(hal::input::Back);
@@ -641,6 +684,8 @@ int main(int, char**) {
   RUN_TEST(test_transfer_usb_drive_is_reachable_from_home);
   RUN_TEST(test_transfer_needs_a_card);
   RUN_TEST(test_settings_change_persists_to_the_card);
+  RUN_TEST(test_settings_time_page_toggles_24h_and_sleep_line_follows);
+  RUN_TEST(test_settings_sync_autojoins_remembered_network);
   RUN_TEST(test_idle_timeout_draws_sleep_screen_and_deep_sleeps);
   RUN_TEST(test_boot_guard_and_usb_host_guard);
   RUN_TEST(test_a_key_resets_the_idle_timer);

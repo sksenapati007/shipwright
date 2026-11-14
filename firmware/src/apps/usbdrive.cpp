@@ -6,6 +6,7 @@
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/net.h"
+#include "sys/radio.h"
 #include "hal/usb.h"
 
 namespace apps {
@@ -17,8 +18,7 @@ void UsbDrive::enter() {
 
 void UsbDrive::start() {
   // Radios first (they use heap and the SD-less bus is irrelevant to them), then the card, then the export.
-  hal::net::wifi_off();
-  hal::ble::stop();
+  sys::radio::force_all_off();  // radios off and refcounts dropped (plan 1.7)
   hal::fs::unmount();
   if (hal::usb::msc_start()) {
     phase_ = Phase::Active;

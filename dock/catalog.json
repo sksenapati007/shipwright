@@ -1,0 +1,41 @@
+{
+  "dock": 1,
+  "updated": "2026-11-13T00:00:00Z",
+  "base": "https://example.invalid/dock/",
+  "items": [
+    {
+      "id": "blackjack",
+      "kind": "ship",
+      "title": "Blackjack",
+      "summary": "Beat the dealer to 21. Hit, stand and double down.",
+      "author": "Shipwright",
+      "version": "1.0.0",
+      "api": 1,
+      "tags": [
+        "game",
+        "cards"
+      ],
+      "accounts": [],
+      "path": "ships/blackjack.lua",
+      "size": 4493,
+      "sha256": "300c9cd0d79699bf9118e55ad514354a652d025ff029cc7807e396247c77e6c8"
+    },
+    {
+      "id": "snake",
+      "kind": "ship",
+      "title": "Snake",
+      "summary": "Classic snake on a dot-grid board. Arrows steer, OK pauses.",
+      "author": "Shipwright",
+      "version": "1.0.0",
+      "api": 1,
+      "tags": [
+        "game",
+        "arcade"
+      ],
+      "accounts": [],
+      "path": "ships/snake.lua",
+      "size": 4084,
+      "sha256": "2a9993001946c0438fe59454cfbd51a5b72a6b11432070b9395f59ab47052975"
+    }
+  ]
+}

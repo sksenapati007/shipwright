@@ -70,6 +70,8 @@ int net_popen_count();               // curl processes started since net_reset (
 void net_set_live(bool v);           // unknown URLs shell out to curl instead of "offline"
 void net_set_aps(const std::vector<net::Ap>& aps);
 void net_set_join_result(bool ok);
+// The simulator CLI (fixtures or --live) has no saved network to auto-join: report the link as already up.
+void net_assume_joined(bool v);
 void net_set_ntp_time(int64_t unix);  // 0 = ntp() fails
 struct NetCall {
   std::string method, url;

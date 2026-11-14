@@ -19,8 +19,10 @@ extern "C" {
 #include "hal/fs.h"
 #include "hal/net.h"
 #include "hal/power.h"
+#include "net/jsonfilter.h"
 #include "sys/fsutil.h"
 #include "sys/log.h"
+#include "sys/radio.h"
 
 // Lua errors are longjmps: no C++ object with a destructor may be alive across a call that can raise one (any
 // lua_push*/lua_new*/luaL_* that allocates). Each service below does its C++ work in a helper that returns before the
@@ -50,6 +52,7 @@ bool g_link_pending = false;
 char g_link[24] = {0};
 int g_later_n = 0;
 timeutil::Tz g_tz;
+bool (*g_autojoin)() = nullptr;
 vm::PrintSink g_sink = nullptr;
 void* g_sink_ctx = nullptr;
 
@@ -702,6 +705,204 @@ bool coll_sink(void* ctx, const uint8_t* p, size_t n) {
   return true;
 }
 
+// JSON text (already validated by net::jsonfilter) to a Lua value. null becomes nil (a hole in arrays). Numbers go
+// through lua_stringtonumber: integers (64-bit) stay integers, anything else is a float.
+struct JD {
+  const char* s;
+  size_t n, i;
+};
+
+void jd_utf8(luaL_Buffer* b, unsigned cp) {
+  if (cp < 0x80) {
+    luaL_addchar(b, (char)cp);
+  } else if (cp < 0x800) {
+    luaL_addchar(b, (char)(0xC0 | (cp >> 6)));
+    luaL_addchar(b, (char)(0x80 | (cp & 0x3F)));
+  } else if (cp < 0x10000) {
+    luaL_addchar(b, (char)(0xE0 | (cp >> 12)));
+    luaL_addchar(b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+    luaL_addchar(b, (char)(0x80 | (cp & 0x3F)));
+  } else {
+    luaL_addchar(b, (char)(0xF0 | (cp >> 18)));
+    luaL_addchar(b, (char)(0x80 | ((cp >> 12) & 0x3F)));
+    luaL_addchar(b, (char)(0x80 | ((cp >> 6) & 0x3F)));
+    luaL_addchar(b, (char)(0x80 | (cp & 0x3F)));
+  }
+}
+
+unsigned jd_hex4(const JD& d, size_t at) {
+  unsigned v = 0;
+  for (int k = 0; k < 4; k++) {
+    const char h = at + k < d.n ? d.s[at + k] : '0';
+    v = v * 16 + (unsigned)(h <= '9' ? h - '0' : (h | 0x20) - 'a' + 10);
+  }
+  return v;
+}
+
+void jd_ws(JD& d) {
+  while (d.i < d.n && (d.s[d.i] == ' ' || d.s[d.i] == '\t' || d.s[d.i] == '\n' || d.s[d.i] == '\r')) d.i++;
+}
+
+void jd_string(lua_State* L, JD& d) {
+  luaL_Buffer b;
+  luaL_buffinit(L, &b);
+  d.i++;  // opening quote
+  while (d.i < d.n && d.s[d.i] != '"') {
+    char c = d.s[d.i++];
+    if (c != '\\') {
+      luaL_addchar(&b, c);
+      continue;
+    }
+    c = d.i < d.n ? d.s[d.i++] : '\\';
+    switch (c) {
+      case 'n': luaL_addchar(&b, '\n'); break;
+      case 't': luaL_addchar(&b, '\t'); break;
+      case 'r': luaL_addchar(&b, '\r'); break;
+      case 'b': luaL_addchar(&b, '\b'); break;
+      case 'f': luaL_addchar(&b, '\f'); break;
+      case 'u': {
+        unsigned cp = jd_hex4(d, d.i);
+        d.i += 4;
+        if (cp >= 0xD800 && cp < 0xDC00 && d.i + 6 <= d.n && d.s[d.i] == '\\' && d.s[d.i + 1] == 'u') {
+          const unsigned lo = jd_hex4(d, d.i + 2);
+          if (lo >= 0xDC00 && lo < 0xE000) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            d.i += 6;
+          }
+        }
+        if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;  // lone surrogate
+        jd_utf8(&b, cp);
+        break;
+      }
+      default: luaL_addchar(&b, c); break;  // " \ /
+    }
+  }
+  d.i++;  // closing quote
+  luaL_pushresult(&b);
+}
+
+void jd_value(lua_State* L, JD& d) {
+  jd_ws(d);
+  luaL_checkstack(L, 8, "json depth");
+  const char c = d.i < d.n ? d.s[d.i] : 'n';
+  if (c == '{') {
+    d.i++;
+    lua_newtable(L);
+    jd_ws(d);
+    if (d.i < d.n && d.s[d.i] == '}') {
+      d.i++;
+      return;
+    }
+    for (;;) {
+      jd_ws(d);
+      jd_string(L, d);
+      jd_ws(d);
+      d.i++;  // ':'
+      jd_value(L, d);
+      if (lua_isnil(L, -1)) lua_pop(L, 2);
+      else lua_rawset(L, -3);
+      jd_ws(d);
+      if (d.i < d.n && d.s[d.i] == ',') {
+        d.i++;
+        continue;
+      }
+      d.i++;  // '}'
+      return;
+    }
+  }
+  if (c == '[') {
+    d.i++;
+    lua_newtable(L);
+    jd_ws(d);
+    if (d.i < d.n && d.s[d.i] == ']') {
+      d.i++;
+      return;
+    }
+    lua_Integer k = 0;
+    for (;;) {
+      jd_value(L, d);
+      lua_rawseti(L, -2, ++k);  // nil leaves a hole
+      jd_ws(d);
+      if (d.i < d.n && d.s[d.i] == ',') {
+        d.i++;
+        continue;
+      }
+      d.i++;  // ']'
+      return;
+    }
+  }
+  if (c == '"') {
+    jd_string(L, d);
+    return;
+  }
+  if (c == 't') {
+    d.i += 4;
+    lua_pushboolean(L, 1);
+    return;
+  }
+  if (c == 'f') {
+    d.i += 5;
+    lua_pushboolean(L, 0);
+    return;
+  }
+  if (c == 'n') {
+    d.i += 4;
+    lua_pushnil(L);
+    return;
+  }
+  const size_t st = d.i;
+  while (d.i < d.n && (strchr("+-.eE", d.s[d.i]) || (d.s[d.i] >= '0' && d.s[d.i] <= '9'))) d.i++;
+  char tmp[48];
+  const size_t len = d.i - st < sizeof tmp - 1 ? d.i - st : sizeof tmp - 1;
+  memcpy(tmp, d.s + st, len);
+  tmp[len] = 0;
+  if (lua_stringtonumber(L, tmp) == 0) lua_pushnumber(L, 0);
+}
+
+int jd_cfunc(lua_State* L) {
+  JD* d = static_cast<JD*>(lua_touserdata(L, 1));
+  lua_settop(L, 0);
+  jd_value(L, *d);
+  return 1;
+}
+
+// Pushes the decoded value, or returns false (nothing pushed) when the Lua heap or stack gave out.
+bool json_to_lua(lua_State* L, const char* json, size_t n) {
+  JD d{json, n, 0};
+  lua_pushcfunction(L, jd_cfunc);
+  lua_pushlightuserdata(L, &d);
+  if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+    lua_pop(L, 1);
+    return false;
+  }
+  return true;
+}
+
+struct RowCtx {
+  lua_State* L;
+  int each_idx;
+  bool raised = false;  // the callback raised: the error object is on the stack top
+  bool no_mem = false;  // a row did not fit the Lua heap
+};
+bool row_cb(void* ctx, const char* json, size_t n) {
+  RowCtx* rc = static_cast<RowCtx*>(ctx);
+  lua_State* L = rc->L;
+  lua_pushvalue(L, rc->each_idx);
+  if (!json_to_lua(L, json, n)) {
+    lua_pop(L, 1);
+    rc->no_mem = true;
+    return false;
+  }
+  if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+    rc->raised = true;
+    return false;
+  }
+  const bool stop = lua_isboolean(L, -1) && !lua_toboolean(L, -1);
+  lua_pop(L, 1);
+  lua_gc(L, LUA_GCSTEP, 0);  // keep per-row garbage from piling up
+  return !stop;
+}
+
 int ship_fetch(lua_State* L) {
   if (g_ctx == Ctx::Launch || g_ctx == Ctx::Render)
     return luaL_error(L, "ship.fetch cannot run inside launch or render; use ship.later");
@@ -712,6 +913,10 @@ int ship_fetch(lua_State* L) {
   const char* body = nullptr;
   size_t body_len = 0;
   bool account = false;
+  net::jsonfilter::Picks picks;
+  bool have_pick = false;
+  const char* rows_path = nullptr;
+  int each_idx = 0;
   if (!lua_isnoneornil(L, 2)) {
     luaL_checktype(L, 2, LUA_TTABLE);
     lua_getfield(L, 2, "method");
@@ -724,15 +929,38 @@ int ship_fetch(lua_State* L) {
       body = luaL_checklstring(L, -1, &body_len);
       if (body_len > budget::FETCH_REQUEST_BODY_MAX) return luaL_argerror(L, 2, "body is 65536 bytes at most");
     }
-    // ponytail: pick/rows/each land with the JSON filter in 5E; refusing beats silently ignoring them.
     lua_getfield(L, 2, "pick");
+    if (!lua_isnil(L, -1)) {
+      if (!lua_istable(L, -1)) return luaL_argerror(L, 2, "pick is a list of dotted field names");
+      have_pick = true;
+      const int pick_idx = lua_gettop(L);
+      const size_t cnt = lua_rawlen(L, pick_idx);
+      if (cnt == 0 || cnt > (size_t)net::jsonfilter::MAX_PICKS) return luaL_argerror(L, 2, "pick takes 1 to 16 field names");
+      luaL_checkstack(L, (int)cnt + 8, "pick");
+      for (size_t k = 1; k <= cnt; k++) {
+        lua_rawgeti(L, pick_idx, (lua_Integer)k);  // stays on the stack: keeps the string alive
+        const char* pth = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : nullptr;
+        if (!net::jsonfilter::path_ok(pth)) return luaL_argerror(L, 2, "pick names are dotted paths of 64 characters at most");
+        picks.path[picks.n++] = pth;
+      }
+    }
     lua_getfield(L, 2, "rows");
+    if (!lua_isnil(L, -1)) {
+      if (lua_type(L, -1) != LUA_TSTRING) return luaL_argerror(L, 2, "rows is a dotted field name");
+      rows_path = lua_tostring(L, -1);
+      if (*rows_path && strcmp(rows_path, ".") != 0 && !net::jsonfilter::path_ok(rows_path))
+        return luaL_argerror(L, 2, "rows is a dotted field name of 64 characters at most");
+    }
     lua_getfield(L, 2, "each");
-    if (!lua_isnil(L, -1) || !lua_isnil(L, -2) || !lua_isnil(L, -3))
-      return luaL_argerror(L, 2, "pick, rows and each are not available yet");
+    if (!lua_isnil(L, -1)) {
+      if (!lua_isfunction(L, -1)) return luaL_argerror(L, 2, "each is a function");
+      each_idx = lua_gettop(L);
+    }
+    if ((rows_path != nullptr) != (each_idx != 0)) return luaL_argerror(L, 2, "rows and each go together");
     lua_getfield(L, 2, "account");
     account = !lua_isnil(L, -1);
   }
+  const bool filtered = have_pick || rows_path;
   const char* err = nullptr;
   int status = 0;
   Coll c;
@@ -740,6 +968,11 @@ int ship_fetch(lua_State* L) {
     err = "not linked";  // no accounts exist before 8B
   } else if (hal::power::psram_free() < budget::PSRAM_FREE_FLOOR) {
     err = "low memory";
+  } else if (sys::radio::wifi_acquire() != sys::radio::Status::Ok) {
+    err = "low memory";
+  } else if (!hal::net::joined() && g_autojoin && !g_autojoin()) {
+    sys::radio::wifi_release();
+    err = "offline";
   } else {
     hal::net::Req rq{};
     rq.method = method;
@@ -750,17 +983,63 @@ int ship_fetch(lua_State* L) {
     static const char* const TEXT_T = "Content-Type: text/plain";
     if (body) rq.hdr[0] = (body_len && (body[0] == '{' || body[0] == '[')) ? JSON_T : TEXT_T;
     status = hal::net::http(rq, coll_sink, &c, budget::FETCH_RESPONSE_MAX);
+    sys::radio::wifi_release();  // the 60 s linger keeps repeated fetches cheap
     if (c.err == 1 || status == -3) err = "too large";
     else if (c.err == 2) err = "low memory";
     else if (status < 0) err = "offline";
-    // A Lua string over what is left of the Lua heap cannot be built: report it, never crash.
-    else if (c.n + 4096 > g_vm.heap_cap - g_vm.used) err = "low memory";
+    // A Lua string over what is left of the Lua heap cannot be built: report it, never crash. (A filtered response
+    // never becomes one string.)
+    else if (!filtered && c.n + 4096 > g_vm.heap_cap - g_vm.used) err = "low memory";
   }
   if (err) {
     if (c.buf) hal::power::psram_free_block(c.buf);
     lua_pushnil(L);
     lua_pushnil(L);
     lua_pushstring(L, err);
+    return 3;
+  }
+  if (filtered && (status < 200 || status > 299)) {  // an error page is not JSON: let the ship look at the status
+    if (c.buf) hal::power::psram_free_block(c.buf);
+    lua_pushinteger(L, status);
+    lua_pushnil(L);
+    lua_pushnil(L);
+    return 3;
+  }
+  if (filtered) {
+    using namespace net::jsonfilter;
+    const char* in = c.buf ? reinterpret_cast<const char*>(c.buf) : "";
+    Result r;
+    bool raised = false, pushed = false;
+    if (rows_path) {
+      size_t count = 0;
+      RowCtx rc{L, each_idx};
+      r = rows(in, c.n, rows_path, have_pick ? &picks : nullptr, row_cb, &rc, &count);
+      raised = rc.raised;
+      if (rc.no_mem) r = Result::NoMemory;
+      if (r == Result::Ok && !raised) {
+        lua_pushinteger(L, (lua_Integer)count);  // data is the number of rows delivered
+        pushed = true;
+      }
+    } else {
+      char* out = nullptr;
+      size_t out_n = 0;
+      r = pick(in, c.n, picks, &out, &out_n);
+      if (r == Result::Ok) {
+        if (json_to_lua(L, out, out_n)) pushed = true;
+        else r = Result::NoMemory;
+      }
+      free_out(out);
+    }
+    if (c.buf) hal::power::psram_free_block(c.buf);
+    if (raised) return lua_error(L);  // the callback's error object is on top; every buffer is already released
+    lua_pushinteger(L, status);
+    if (pushed) {
+      lua_insert(L, -2);  // status, data
+      lua_pushnil(L);
+    } else {
+      lua_pushnil(L);
+      lua_pushstring(L, r == Result::TooLarge ? "too large" : r == Result::NoMemory ? "low memory" : "bad json");
+    }
     return 3;
   }
   lua_pushinteger(L, status);
@@ -1059,6 +1338,7 @@ bool take_link(char* name, size_t cap) {
 }
 
 void set_tz(const timeutil::Tz& tz) { g_tz = tz; }
+void set_autojoin(bool (*fn)()) { g_autojoin = fn; }
 void set_log_sink(vm::PrintSink sink, void* ctx) {
   g_sink = sink;
   g_sink_ctx = ctx;

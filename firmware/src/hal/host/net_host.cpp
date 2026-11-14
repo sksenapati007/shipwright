@@ -16,7 +16,7 @@ struct Fixture {
   std::string path;
 };
 std::map<std::string, Fixture> g_fx;
-bool g_live = false, g_on = false, g_joined = false, g_join_ok = true;
+bool g_live = false, g_on = false, g_joined = false, g_join_ok = true, g_assume = false;
 std::vector<hal::net::Ap> g_aps;
 int64_t g_ntp = 0;
 std::vector<hal::host::NetCall> g_calls;
@@ -57,6 +57,7 @@ void net_reset() {
   g_fx.clear();
   g_live = g_on = g_joined = false;
   g_join_ok = true;
+  g_assume = false;
   g_aps.clear();
   g_ntp = 0;
   g_calls.clear();
@@ -82,6 +83,7 @@ bool net_load_fixtures(const char* json_path) {
   return true;
 }
 void net_set_live(bool v) { g_live = v; }
+void net_assume_joined(bool v) { g_assume = v; }
 void net_set_aps(const std::vector<net::Ap>& aps) { g_aps = aps; }
 void net_set_join_result(bool ok) { g_join_ok = ok; }
 void net_set_ntp_time(int64_t unix) { g_ntp = unix; }
@@ -110,7 +112,7 @@ bool join(const char* ssid, const char*, uint32_t) {
   g_joined = g_join_ok;
   return g_joined;
 }
-bool joined() { return g_joined; }
+bool joined() { return g_joined || g_assume; }
 
 int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
   if (!r.url) return -1;

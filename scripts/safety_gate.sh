@@ -161,6 +161,11 @@ run_gate() {
   ALLOW="firmware/src/hal/esp32/usb_esp32\.cpp" ALLOW_LINE='^firmware/platformio\.ini:[0-9]+:[[:space:]]*UsbMassStorage=symlink://vendor/freeink-sdk/libs/hardware/UsbMassStorage[[:space:]]*$' \
     rule_scan S4 "USB/GPIO19-20 token outside usb_esp32.cpp" "" "$S4_PAT" "$@"
 
+  # TLS: certificates are always validated (5A); no insecure-TLS switches in firmware sources
+  if [ -d "$ROOT/firmware/src" ]; then
+    ALLOW="" rule_scan TLS "insecure TLS option (certificates must be validated)" "" 'setInsecure|CERT_NONE|MBEDTLS_SSL_VERIFY_NONE|VERIFY_NONE' firmware/src
+  fi
+
   if [ "$FAILS" -ne 0 ]; then
     echo "safety_gate: FAILED ($FAILS violation(s))"
     return 1
@@ -286,6 +291,8 @@ self_test() {
   done
   st_case "S4 UsbMassStorage as build flag in platformio.ini" fail firmware/platformio.ini 'build_flags = -DUsbMassStorage'
   st_case "S4 in tools" fail tools/t.py "# GPIO_NUM_20"
+  st_case "TLS setInsecure" fail firmware/src/foo.cpp 'client.setInsecure();'
+  st_case "TLS MBEDTLS_SSL_VERIFY_NONE" fail firmware/src/foo.cpp 'x = MBEDTLS_SSL_VERIFY_NONE;'
   st_case "S4 pinMode(190) is not pin 19" pass firmware/src/foo.cpp 'pinMode(190, OUTPUT);'
   st_case "S4 allowed in usb_esp32.cpp" pass firmware/src/hal/esp32/usb_esp32.cpp 'tinyusb GPIO_NUM_19 pinMode(19, OUTPUT)'
   st_case "S2 ota API allowed in ota_esp32.cpp" pass firmware/src/hal/esp32/ota_esp32.cpp 'esp_ota_set_boot_partition esp_flash_erase'

@@ -48,7 +48,9 @@ int draw_para(ui::chrome::Painter& p, int x, int y, int w, const char* text, ui:
 
 class Transfer;
 class UsbDrive;
+class WifiTransfer;
 // Chrome frames for the Transfer menu and USB Drive (transfer.cpp, usbdrive.cpp); the shell screens call these.
 void draw_transfer(const Transfer& t);
 void draw_usbdrive(const UsbDrive& u);
+void draw_wifitransfer(const WifiTransfer& w);  // transfer.cpp
 }  // namespace apps

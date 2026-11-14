@@ -11,7 +11,11 @@
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "gfx/target.h"
+#include "hal/clock.h"
 #include "hal/display.h"
+#include "hal/net.h"
+#include "apps/wifi.h"
+#include "sys/radio.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
 #include "ui/widgets.h"
@@ -47,10 +51,113 @@ void store_tz(const timeutil::Tz& tz) {
 
 namespace {
 
+// ---- Time page (Settings > Time): time zone, 12/24-hour, set the clock over Wi-Fi ----
+enum TimeRow { kTimeTz, kTimeFmt, kTimeSync, kTimeRows };
+char g_tvals[kTimeRows][40];
+char g_sync_msg[40];  // result of the last "Set from internet" this visit
+ui::ListView g_tlist;
+
+void tz_text(char* v, size_t n) {
+  const int32_t m = load_tz().offset_min;
+  snprintf(v, n, "UTC%c%02d:%02d", m < 0 ? '-' : '+', abs(m) / 60, abs(m) % 60);
+}
+void clock_text(char* v, size_t n) {
+  if (!hal::clock::rtc_ok()) {
+    snprintf(v, n, "--:--");
+    return;
+  }
+  const timeutil::Civil c = timeutil::civil_from_unix(timeutil::local_time(load_tz(), hal::clock::now()));
+  ui::chrome::format_clock(v, n, c.hour, c.minute, sys::settings::get_bool("clock.24h"));
+}
+void sync_now() {
+  if (sys::radio::wifi_acquire() != sys::radio::Status::Ok) {
+    snprintf(g_sync_msg, sizeof g_sync_msg, "Low memory");
+    return;
+  }
+  if (!hal::net::joined() && !apps::wifi::autojoin()) {
+    sys::radio::wifi_release();
+    snprintf(g_sync_msg, sizeof g_sync_msg, "Join Wi-Fi first");
+    return;
+  }
+  const timeutil::SyncResult r = timeutil::sync_ntp(8000);
+  sys::radio::wifi_release();
+  if (!r.ok) snprintf(g_sync_msg, sizeof g_sync_msg, "No answer, try again");
+  else snprintf(g_sync_msg, sizeof g_sync_msg, "Clock set from the internet");
+}
+
+void time_row(int i, ui::ListView::Row* out) {
+  static const char* const labels[kTimeRows] = {"Time zone", "Clock format", "Set from internet"};
+  out->label = labels[i];
+  char* v = g_tvals[i];
+  v[0] = 0;
+  switch (i) {
+    case kTimeTz: tz_text(v, sizeof g_tvals[0]); break;
+    case kTimeFmt: snprintf(v, sizeof g_tvals[0], "%s", sys::settings::get_bool("clock.24h") ? "24-hour" : "12-hour"); break;
+    case kTimeSync: snprintf(v, sizeof g_tvals[0], "%s", g_sync_msg[0] ? g_sync_msg : "Needs Wi-Fi"); break;
+    default: break;
+  }
+  out->value = v;
+}
+void time_enter() {
+  g_sync_msg[0] = 0;
+  g_tlist.set(kTimeRows, [](void*, int i, ui::ListView::Row* o) { time_row(i, o); }, nullptr);
+  mark_dirty();
+}
+void time_key(input::Key k, bool held) {
+  if (held) return;
+  if (k == input::Key::Back) {
+    pop();
+    return;
+  }
+  if (g_tlist.key(k)) mark_dirty();
+  if (k != input::Key::Ok) return;
+  switch (g_tlist.selected()) {
+    case kTimeTz: {
+      const timeutil::Tz tz = load_tz();
+      store_tz(timeutil::with_manual_offset(tz, timeutil::next_manual_offset_min(tz.offset_min)));
+      break;
+    }
+    case kTimeFmt: sys::settings::set_bool("clock.24h", !sys::settings::get_bool("clock.24h")); break;
+    case kTimeSync: sync_now(); break;
+    default: return;
+  }
+  sys::settings::save();
+  mark_dirty();
+}
+void time_draw() {
+  using ui::chrome::Painter;
+  static const char* const kIcons[kTimeRows] = {"clock", "clock", "wifi"};
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Time");
+  int y = Painter::content_rect().y;
+  char now[24];
+  clock_text(now, sizeof now);
+  char z[16], line[64];
+  tz_text(z, sizeof z);
+  snprintf(line, sizeof line, "Now %s, %s", now, z);
+  y = sysui::draw_para(p, ui::chrome::MARGIN, y + 8, gfx::W - 2 * ui::chrome::MARGIN, line) + 8;
+  for (int i = 0; i < kTimeRows; i++) {
+    ui::ListView::Row r;
+    time_row(i, &r);
+    sysui::Row sr;
+    sr.icon = kIcons[i];
+    sr.label = r.label;
+    sr.sub = r.value;
+    sr.two_line = true;
+    sr.selected = i == g_tlist.selected();
+    sr.chevron = false;
+    sr.rule = true;
+    y += sysui::draw_row(p, y, sr);
+  }
+  sysui::hint_bar(p, "back", "change", "up", "down");
+}
+const ui::Screen time_screen = {time_enter, time_key, nullptr, time_draw, nullptr};
+
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTz, kIdle, kUsb, kClean, kFast, kFont, kSpacing, kDiag, kAbout, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kFont, kSpacing, kDiag, kAbout, kRows };
 
 char g_vals[kRows][32];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
@@ -74,15 +181,16 @@ int next_step(const int* steps, int n, int cur) {
 }
 
 void row(void*, int i, ui::ListView::Row* out) {
-  static const char* const labels[kRows] = {"Time zone", "Sleep after", "Stay awake on USB", "Full refresh every",
+  static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
                                             "Fast ink", "Font", "Line spacing", "Diagnostics", "About"};
   out->label = labels[i];
   char* v = g_vals[i];
   v[0] = 0;
   switch (i) {
-    case kTz: {
-      const int32_t m = load_tz().offset_min;
-      snprintf(v, sizeof g_vals[0], "UTC%c%02d:%02d", m < 0 ? '-' : '+', abs(m) / 60, abs(m) % 60);
+    case kTime: {
+      char z[16];
+      tz_text(z, sizeof z);
+      snprintf(v, sizeof g_vals[0], "%s, %s", z, sys::settings::get_bool("clock.24h") ? "24-hour" : "12-hour");
       break;
     }
     case kIdle: snprintf(v, sizeof g_vals[0], "%lu min", (unsigned long)idle_timeout_min()); break;
@@ -100,16 +208,7 @@ void row(void*, int i, ui::ListView::Row* out) {
 
 void activate(int i) {
   switch (i) {
-    case kTz: {  // whole hours, -12..+14, wrapping
-      timeutil::Tz tz = load_tz();
-      int h = tz.offset_min / 60 + 1;
-      if (h > 14) h = -12;
-      tz.offset_min = h * 60;
-      tz.next_change_unix = 0;  // a manual change drops Harbor's DST schedule
-      tz.next_offset_min = tz.offset_min;
-      store_tz(tz);
-      break;
-    }
+    case kTime: push(&time_screen); return;
     case kIdle: sys::settings::set_int("sleep.idle_s", next_step(kIdleSteps, 4, (int)idle_timeout_min()) * 60); break;
     case kUsb: sys::settings::set_int("sleep.usb_awake", sys::settings::get_int("sleep.usb_awake", 1) ? 0 : 1); break;
     case kClean:
@@ -156,7 +255,7 @@ void draw() {
   sysui::top_bar(p, "Settings");
   int y = Painter::content_rect().y;
   for (int i = 0; i < kRows; i++) {
-    if (i == kTz) y += sysui::draw_section(p, y, "General");
+    if (i == kTime) y += sysui::draw_section(p, y, "General");
     if (i == kFont) y += sysui::draw_section(p, y, "Reading");
     if (i == kDiag) y += sysui::draw_section(p, y, "System");
     ui::ListView::Row r;
@@ -167,7 +266,7 @@ void draw() {
     sr.sub = r.value;
     sr.two_line = true;
     sr.selected = i == g_list.selected();
-    sr.chevron = i == kFast || i == kDiag;
+    sr.chevron = i == kTime || i == kFast || i == kDiag;
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);
   }
@@ -178,6 +277,7 @@ void draw() {
 
 void settings_reset() {
   g_list = ui::ListView();
+  g_tlist = ui::ListView();
   g_active = false;
 }
 

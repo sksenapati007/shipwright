@@ -184,7 +184,7 @@ void test_transfer_menu() {
   TEST_ASSERT_EQUAL(Transfer::Action::OpenUsbDrive, m.key(Key::Ok, false));
   m.key(Key::Next, false);
   TEST_ASSERT_EQUAL_INT(1, m.selected());
-  TEST_ASSERT_EQUAL(Transfer::Action::Stay, m.key(Key::Ok, false));  // not available yet
+  TEST_ASSERT_EQUAL(Transfer::Action::OpenWifi, m.key(Key::Ok, false));
   m.key(Key::Next, false);
   TEST_ASSERT_EQUAL_INT(0, m.selected());
   m.key(Key::Prev, false);

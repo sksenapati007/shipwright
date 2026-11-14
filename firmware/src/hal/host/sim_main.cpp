@@ -201,6 +201,7 @@ int main(int argc, char** argv) {
       fixtures = argv[++i];
     } else if (!strcmp(a, "--live")) {
       hal::host::net_set_live(true);
+      hal::host::net_assume_joined(true);
     } else if (!strcmp(a, "--kv") && has_val) {
       hal::host::kv_set_file(argv[++i]);
     } else if (!strcmp(a, "--kv-limit") && has_val) {
@@ -225,6 +226,7 @@ int main(int argc, char** argv) {
       fprintf(stderr, "sim: cannot load fixtures %s\n", fixtures.c_str());
       return 1;
     }
+    hal::host::net_assume_joined(true);
   }
 
   if (legacy_only) {

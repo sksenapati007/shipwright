@@ -119,7 +119,8 @@ class Keyboard {
   // The focused key (nullptr only for an empty layout).
   const freeink::ui::KeyboardKey* focused_key();
   int focused_row() const { return nav_.row(); }
-  void draw(Canvas& c);
+  // top: pixels reserved above the prompt (a chrome top bar); footer false: the caller draws its own hint bar.
+  void draw(Canvas& c, int top = 0, bool footer = true);
 
  private:
   void rebuild();

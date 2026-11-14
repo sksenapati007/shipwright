@@ -7,6 +7,7 @@
 #include "hal/display.h"
 #include "hal/net.h"
 #include "hal/power.h"
+#include "sys/radio.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
 
@@ -20,7 +21,7 @@ using gfx::Ink;
 void top_bar(Painter& p, const char* title) {
   ui::chrome::TopBar bar;
   bar.title = title;
-  bar.wifi_bars = hal::net::joined() ? 3 : -1;  // ponytail: no RSSI in the HAL, a joined link shows 3 bars
+  bar.wifi_bars = sys::radio::wifi_bars();
   const hal::power::Batt b = hal::power::battery();
   bar.battery_pct = b.ok ? (int)b.pct : -1;
   bar.charging = b.ok && b.charging;

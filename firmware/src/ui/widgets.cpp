@@ -417,7 +417,7 @@ Keyboard::Result Keyboard::key(input::Key k, bool held) {
   }
 }
 
-void Keyboard::draw(Canvas& c) {
+void Keyboard::draw(Canvas& c, int top, bool footer) {
   c.clear();
   const fu::KeyboardLayout& l = layout();
   fu::InteractionBuffer<64> inter;
@@ -426,7 +426,7 @@ void Keyboard::draw(Canvas& c) {
 
   fu::TextStyle ps;
   ps.font = fu::FONT_SLOT_TITLE;
-  c.target().text(fu::Rect{16, 16, gfx::W - 32, 34}, prompt_, ps);
+  c.target().text(fu::Rect{16, (int16_t)(16 + top), gfx::W - 32, 34}, prompt_, ps);
 
   fu::TextFieldProps tf;
   tf.text = text_;
@@ -434,7 +434,7 @@ void Keyboard::draw(Canvas& c) {
   tf.cursor = (uint16_t)len_;
   tf.cursorVisible = true;
   tf.styles = fu::defaultThemeTokens().textField;  // white box with a border (the selected style is inverted)
-  textField(frame, fu::Rect{16, 60, gfx::W - 32, 52}, tf);
+  textField(frame, fu::Rect{16, (int16_t)(60 + top), gfx::W - 32, 52}, tf);
 
   fu::QwertyKeyboardProps kp;
   kp.keyAction = 1;
@@ -457,6 +457,7 @@ void Keyboard::draw(Canvas& c) {
   const int ky = gfx::H - kh - 40;
   fu::qwertyKeyboard(frame, fu::Rect{0, (int16_t)ky, gfx::W, (int16_t)kh}, kp);
 
+  if (!footer) return;
   gfx::Target t(c.fb());
   widgets::draw_footer(t, "Ok type   Hold Ok alternate   Back cancel");
 }

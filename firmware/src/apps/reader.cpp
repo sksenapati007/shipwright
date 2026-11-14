@@ -19,6 +19,7 @@
 #include "hal/power.h"
 #include "reader/pager.h"
 #include "sys/fsutil.h"
+#include "sys/radio.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
 #include "ui/dl.h"
@@ -682,8 +683,7 @@ void fill_top_bar(ui::chrome::TopBar* tb) {
   const hal::power::Batt b = hal::power::battery();
   tb->battery_pct = b.ok ? (int)b.pct : -1;
   tb->charging = b.ok && b.charging;
-  // ponytail: the HAL reports joined or not, no signal strength; a joined link draws 3 bars, upgrade path: RSSI.
-  tb->wifi_bars = hal::net::joined() ? 3 : -1;
+  tb->wifi_bars = sys::radio::wifi_bars();
   const int64_t t = timeutil::local_time(shell::load_tz(), hal::clock::now());
   const timeutil::Civil c = timeutil::civil_from_unix(t);
   tb->hour = c.hour;
