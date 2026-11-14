@@ -4,8 +4,18 @@ Shipwright is custom firmware for the Xteink X4 Classic e-reader (ESP32-S3, 480x
 8 MB PSRAM). It installs next to the original firmware in the second OTA bank. You can go back at any time.
 
 The project also contains host tools, a simulator, a Lua app runtime and a companion web app (Harbor).
-Harbor will run at https://sksenapati007.github.io/shipwright/. Open it in Chrome or Edge to sync with the device
-over Bluetooth.
+Harbor runs at https://sksenapati007.github.io/shipwright-harbor/. Open it in Chrome or Edge to sync with the device
+over Bluetooth. Harbor and the Dock are published from the public repository
+[sksenapati007/shipwright-harbor](https://github.com/sksenapati007/shipwright-harbor) (see [docs/PUBLISH.md](docs/PUBLISH.md)).
+
+<p>
+<img src="firmware/test/golden/lock_ship.png" width="180" alt="Lock screen">
+<img src="firmware/test/golden/home.png" width="180" alt="Home">
+<img src="firmware/test/golden/nowreading.png" width="180" alt="Now Reading">
+<img src="firmware/test/golden/lock_weather_sun_aq.png" width="180" alt="Weather lock screen">
+</p>
+
+All 353 screens: [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md).
 
 ## Status
 
@@ -14,12 +24,12 @@ over Bluetooth.
 | Phases 0-9 of the v1 plan, plus 9.1 (sunrise, sunset, AQI) | Done. Every phase passed an independent review and the full test suite. |
 | Independent safety audit (Opus) | Done. No critical finding. All 11 findings are fixed with tests (Phase 9.2). |
 | Installer dry run against the owner's real flash backup | Passed (host only, opt-in test). |
-| On-device testing | Not started. Nothing has run on the real device yet. |
+| On-device testing | In progress (session 1, 14 Nov 2026). The full image runs from app1 and passed its boot self-test; CrossPoint stays in app0. Fixes from the device (keys, refresh, reader, Clock) are in. |
 
-**Nothing has run on the device yet.** Take and verify the backup first, then follow
-[docs/INSTALL.md](docs/INSTALL.md) and the on-device checklist one session at a time.
+Take and verify the backup first, then follow [docs/INSTALL.md](docs/INSTALL.md) and the on-device checklist one
+session at a time.
 
-The build log, open questions and decisions are in [docs/DEVLOG.md](docs/DEVLOG.md).
+The build log, open questions, decisions and on-device results are in [docs/DEVLOG.md](docs/DEVLOG.md).
 
 ## What you get
 
@@ -141,6 +151,7 @@ The API is in `drydock/skill/reference/ship-api.md`.
 
 ## More docs
 
+- Screenshots of every screen: [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)
 - Publishing Harbor and the Dock catalogue: [docs/PUBLISH.md](docs/PUBLISH.md)
 - Guides (Google client ID, stock data providers): [docs/guides/](docs/guides/)
 - Build facts and memory limits: [docs/BUILD-FACTS.md](docs/BUILD-FACTS.md)
@@ -151,9 +162,9 @@ The API is in `drydock/skill/reference/ship-api.md`.
 Shipwright is MIT licensed (see `LICENSE`). Third-party parts and their licences are listed in `NOTICE`:
 
 - FreeInk SDK (MIT) and small excerpts from CrossPoint Reader (MIT)
-- Lua 5.4 (MIT), HarfBuzz (MIT), qrcodegen (MIT), a public-domain SHA-256
+- Lua 5.4 (MIT), HarfBuzz (MIT), qrcodegen (MIT), a public-domain SHA-256, IANA tz data (public domain)
 - Noto Serif, Noto Serif Devanagari, Noto Sans and JetBrains Mono fonts (SIL OFL 1.1, subset)
 - pixelarticons icons (MIT)
-- IANA time zone data (public domain)
 
-The coin art and the lock-screen ship art are original works made for Shipwright.
+The coin art, the lock-screen ship art and the Dock ships are original works made for Shipwright.
+All licence texts are listed in [licenses/README.md](licenses/README.md).

@@ -1,0 +1,5 @@
+IANA Time Zone Database (firmware/src/sys/tzdb_data.cpp is generated from it)
+https://www.iana.org/time-zones, via the PyPI package tzdata 2026.6
+
+The tz code and data are in the public domain. From the tz distribution's LICENSE file:
+"Unless specified below, all files in the tz code and data (including this LICENSE file) are in the public domain."

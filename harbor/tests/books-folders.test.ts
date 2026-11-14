@@ -7,8 +7,8 @@ import { DEFAULT_DOCK_URL } from '../src/features/ships/dock';
 
 describe('published locations', () => {
   it('point at GitHub Pages of sksenapati007, no placeholders', () => {
-    expect(PAGES_URL).toBe('https://sksenapati007.github.io/shipwright/');
-    expect(DOCK_CATALOG_URL).toBe('https://sksenapati007.github.io/shipwright/dock/catalog.json');
+    expect(PAGES_URL).toBe('https://sksenapati007.github.io/shipwright-harbor/');
+    expect(DOCK_CATALOG_URL).toBe('https://sksenapati007.github.io/shipwright-harbor/dock/catalog.json');
     expect(DEFAULT_DOCK_URL).toBe(DOCK_CATALOG_URL);
     expect(GOOGLE_GUIDE_URL).toContain('docs/guides/GOOGLE-CLIENT-ID.md');
     expect(`${PAGES_URL}${DOCK_CATALOG_URL}${GOOGLE_GUIDE_URL}`).not.toContain('invalid');

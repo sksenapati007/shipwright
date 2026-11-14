@@ -4,7 +4,7 @@ Harbor reads your Google Calendar, Gmail headers and Drive file names in your br
 device. Google requires an OAuth *client ID* for that. Harbor ships none: you create your own (free, a few minutes), and the
 sign-in token lives only in the page's memory.
 
-You need: a Google account, and Harbor open from `https://sksenapati007.github.io/shipwright/`.
+You need: a Google account, and Harbor open from `https://sksenapati007.github.io/shipwright-harbor/`.
 
 ## Steps
 

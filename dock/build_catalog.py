@@ -21,7 +21,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCHEMA = os.path.join(HERE, "catalog.schema.json")
-DEFAULT_BASE = "https://sksenapati007.github.io/shipwright/dock/"
+DEFAULT_BASE = "https://sksenapati007.github.io/shipwright-harbor/dock/"
 DEFAULT_UPDATED = "2026-11-13T00:00:00Z"
 MAX_CATALOG = 1 << 20
 

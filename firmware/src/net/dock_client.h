@@ -15,7 +15,7 @@
 #include "budget.h"
 
 #ifndef SHIPWRIGHT_DOCK_URL
-#define SHIPWRIGHT_DOCK_URL "https://sksenapati007.github.io/shipwright/dock/"  // build-flag default; settings key dock_url overrides (plan R16)
+#define SHIPWRIGHT_DOCK_URL "https://sksenapati007.github.io/shipwright-harbor/dock/"  // build-flag default; settings key dock_url overrides (plan R16)
 #endif
 
 namespace net {

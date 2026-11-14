@@ -363,7 +363,7 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwr
 - [ ] Send a 2 MB EPUB. Percent and size update about every 3 s. Record KB/s (also at MTU 247 and 512). Disconnect mid-transfer and send it again. It resumes ("from" greater than 0). It completes and opens in Library.
 - [ ] Web Bluetooth: the client adopts the HELLO mtu (reports 23). `writeValueWithoutResponse` frames of mtu-3 bytes are not truncated. Resume starts from the `.part` offset.
 - [ ] Harbor install: add Harbor to the home screen on Android Chrome. Check icon, standalone display and offline launch.
-- [ ] Harbor at `https://sksenapati007.github.io/shipwright/` (after you push the repo and run `pages.yml` once): it loads, installs as a PWA and works offline. Its default Dock catalogue lists the 7 ships. The device Dock fetches the same one.
+- [ ] Harbor at `https://sksenapati007.github.io/shipwright-harbor/` (after you push the repo and run `pages.yml` once): it loads, installs as a PWA and works offline. Its default Dock catalogue lists the 7 ships. The device Dock fetches the same one.
 - [ ] Device panel: Connect, pick Shipwright-XXXX, enter the passkey. Firmware, battery and free space show. The clock and time zone set by themselves (also across a DST boundary).
 - [ ] Books panel: add a 2 MB EPUB. The bar moves. The book appears in Library. Disconnect mid-upload and send again. It resumes. Read part of a book, refresh Books, and check percent and bookmark count. Delete a book and a ship. They vanish on the device.
 - [ ] Books: open a sub-folder. Upload an EPUB into it and into a new sub-folder. The reader finds both.
@@ -467,7 +467,7 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 ### P9.2 Release artefacts
 - [ ] Before the first real install, run `python tools/shipwright_flash.py ... install dist/shipwright-x4c.bin` only after the verified backup, and compare dist/shipwright-x4c.bin.sha256 with SHA256SUMS.
 - [ ] Copy dist/sdcard.zip contents to a FAT32 card and confirm the built-in ships and the coin art appear on the device.
-- [ ] Deploy dist/harbor to GitHub Pages and dist/dock to the Dock base URL (https://sksenapati007.github.io/shipwright/dock/ by default, or set SHIPWRIGHT_BASE); confirm the Update screen reads the catalogue firmware entry.
+- [ ] Deploy dist/harbor to GitHub Pages and dist/dock to the Dock base URL (https://sksenapati007.github.io/shipwright-harbor/dock/ by default, or set SHIPWRIGHT_BASE); confirm the Update screen reads the catalogue firmware entry.
 - [ ] Pre-flash host dry run: `SHIPWRIGHT_REAL_BACKUP=<backup file> pytest tools/tests/test_real_backup.py` (passed on 14 Nov).
 
 ### P9.3 Hindi reader

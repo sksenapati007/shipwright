@@ -4,7 +4,7 @@ Copyright (c) 2026 Shipwright contributors. MIT licensed (see LICENSE).
 This project includes or builds on third-party work:
 
 - FreeInk SDK (MIT), https://github.com/Free-Ink/freeink-sdk, vendored as a
-  git submodule at firmware/vendor/freeink-sdk.
+  git submodule at firmware/vendor/freeink-sdk. Licence text: licenses/freeink-sdk-LICENSE.
 - OpenX4 lineage: the display, input and power drivers in the FreeInk SDK
   derive from the OpenX4 project (MIT).
 - CrossPoint Reader (MIT), https://github.com/crosspoint-reader/crosspoint-reader.
@@ -17,12 +17,12 @@ This project includes or builds on third-party work:
     rail-hold code (added in later phases, in firmware/src/hal/esp32/).
   The Noto font sources come from its EpdFont builtinFonts.
 - Lua 5.4.9 (MIT), Copyright (C) 1994-2026 Lua.org, PUC-Rio. Unmodified sources from
-  https://www.lua.org/ftp/lua-5.4.9.tar.gz (sha256 2335b6c5...b8e6), firmware/lib/lua. src/lua/ship_strlib.c compiles lib/lua/src/lstrlib.c.
+  https://www.lua.org/ftp/lua-5.4.9.tar.gz (sha256 2335b6c5...b8e6), firmware/lib/lua. Licence text: licenses/lua-MIT.txt. src/lua/ship_strlib.c compiles lib/lua/src/lstrlib.c.
 - QR Code generator library, C version 1.8.0 (MIT), Copyright (c) Project Nayuki.
-  https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c, firmware/lib/qrcodegen.
+  https://github.com/nayuki/QR-Code-generator/tree/v1.8.0/c, firmware/lib/qrcodegen. Licence text: licenses/qrcodegen-MIT.txt.
 - sha256 (public domain), Brad Conte's crypto-algorithms, commit
   cfbde48414baacf51fc7c74f275190881f037d32,
-  https://github.com/B-Con/crypto-algorithms, firmware/lib/sha256.
+  https://github.com/B-Con/crypto-algorithms, firmware/lib/sha256. Note: licenses/sha256-public-domain.txt.
 - Noto Serif and Noto Sans fonts (SIL Open Font License 1.1), Copyright The
   Noto Project Authors. See firmware/assets/fonts/OFL.txt.
 - JetBrains Mono v2.304 (SIL Open Font License 1.1), Copyright 2020 The JetBrains Mono Project Authors
@@ -58,3 +58,5 @@ This project includes or builds on third-party work:
   (scripts/subset_fonts.py: U+0900-097F, U+1CD0-1CFF, U+200C, U+200D, U+25CC; layout features kept, hinting dropped)
   in firmware/assets/fonts/subset/NotoSerifDevanagari-{Regular,Bold}.ttf; OFL text in
   firmware/assets/fonts/subset/OFL-NotoSerifDevanagari.txt.
+
+All licence texts are listed in licenses/README.md.

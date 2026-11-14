@@ -1,5 +1,5 @@
 # Publishes Harbor (PWA) and the Dock (catalog.json + ships) to GitHub Pages. No secrets: uses the built-in GITHUB_TOKEN.
-# URLs: https://sksenapati007.github.io/shipwright/  and  .../dock/catalog.json   (docs/PUBLISH.md)
+# URLs: https://sksenapati007.github.io/shipwright-harbor/  and  .../dock/catalog.json. Lives in the public repo sksenapati007/shipwright-harbor (copied there by scripts/publish_harbor.sh).
 name: Publish Harbor and Dock
 
 on:
