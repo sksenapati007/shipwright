@@ -55,7 +55,7 @@ struct ModeDef {
   const char* key;
   const char* label;
 };
-const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"todo", "Todo list"},
+const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"smart", "Smart"},    {"todo", "Todo list"},
                                {"reminders", "Reminders"}, {"github", "GitHub issues"}, {"weather", "Weather"},
                                {"news", "News headlines"}, {"book", "Current book"}};
 
@@ -73,7 +73,8 @@ Mode mode() {
 void set_mode(Mode m) { sys::settings::set_str("lock.mode", mode_key(m)); }
 Mode next_mode(Mode m) { return (Mode)(((int)m + 1) % kModes); }
 bool is_live(Mode m) { return m == Mode::GitHub || m == Mode::Weather || m == Mode::News; }
-bool is_timed(Mode m) { return is_live(m) || m == Mode::Clock; }
+bool is_clock_like(Mode m) { return m == Mode::Clock || m == Mode::Smart; }
+bool is_timed(Mode m) { return is_live(m) || is_clock_like(m); }
 
 int every_setting() {
   const int v = sys::settings::get_int("lock.every", kEveryDefault);
@@ -92,7 +93,7 @@ int next_every(int cur) {
   }
 }
 int next_every(Mode m, int cur) {
-  if (m != Mode::Clock) return next_every(cur);
+  if (!is_clock_like(m)) return next_every(cur);
   switch (cur) {
     case kEveryDefault:
     case 15: return 1;  // 15 is the default: an explicit 15 steps on like it
@@ -114,14 +115,14 @@ const char* every_label(int v) {
   }
 }
 int interval_min(Mode m, int setting) {
-  if (m == Mode::Clock) return setting == 0 ? 0 : (setting == 1 || setting == 5) ? setting : kClockDefaultMin;
+  if (is_clock_like(m)) return setting == 0 ? 0 : (setting == 1 || setting == 5) ? setting : kClockDefaultMin;
   if (!is_live(m)) return 0;
   if (setting == 0 || setting == 10 || setting == 30 || setting == 60) return setting;  // 0 = on wake: no timed wake
   return m == Mode::Weather ? 60 : 30;  // default, and the clock-only values 1, 5, 15 (a leftover from the Clock page)
 }
 int interval_min(Mode m) { return interval_min(m, every_setting()); }
 void every_text(Mode m, int setting, char* out, size_t cap) {
-  if (m == Mode::Clock) {
+  if (is_clock_like(m)) {
     const int iv = interval_min(m, setting);
     if (iv == 0) snprintf(out, cap, "On wake");
     else if (iv == kClockDefaultMin && setting != kClockDefaultMin) snprintf(out, cap, "Default, %d min", iv);
@@ -197,6 +198,22 @@ int64_t local_hour_start(int64_t now) {
 bool clock_clean_due(int64_t now) { return local_hour_start(now) != kv_i64("lk_cl"); }
 void clock_mark_clean(int64_t now) { kv_put_i64("lk_cl", local_hour_start(now)); }
 
+Pause clock_pause() {
+  if (interval_min(Mode::Clock) <= 0) return Pause::OnWake;
+  if (!hal::clock::rtc_ok()) return Pause::None;
+  if (sys::safemode::active()) return Pause::SafeMode;
+  if (battery_blocks_wakes()) return Pause::LowBattery;
+  return Pause::None;
+}
+const char* pause_text(Pause p) {
+  switch (p) {
+    case Pause::LowBattery: return "Clock paused: low battery";
+    case Pause::OnWake: return "Updates on wake";
+    case Pause::SafeMode: return "Clock paused: safe mode";
+    default: return "";
+  }
+}
+
 Skip skip_reason(const SkipIn& in) {
   if (in.batt_ok && in.pct < kMinBatteryPct && !in.charging) return Skip::LowBattery;
   if (in.safe_mode) return Skip::SafeMode;
@@ -221,6 +238,29 @@ Skip skip_now(int64_t now) {
   in.saved_wifi = sys::secrets::wifi_count();
   in.clock_ok = hal::clock::rtc_ok();
   return skip_reason(in);
+}
+uint8_t smart_due(int64_t now) {
+  if (now <= 0 || skip_now(now) != Skip::None) return 0;
+  uint8_t due = 0;
+  net::openmeteo::Place pl;
+  if (net::openmeteo::load_place(pl)) {
+    net::openmeteo::Weather w;
+    int64_t last = net::openmeteo::load_weather(w) ? w.fetched : 0;
+    const int64_t tried = kv_i64("lk_tw");
+    if (tried > last) last = tried;
+    if (last <= 0 || now - last >= kSmartWeatherEveryS || last > now + 300) due |= kSmartWeather;
+  }
+  net::feeds::Feed feeds[net::feeds::kMaxFeeds];  // ponytail: 10 feeds on the stack (about 4 KB), upgrade path: a count-only reader
+  if (net::feeds::load_feeds(feeds, net::feeds::kMaxFeeds) > 0) {
+    net::feeds::Headline h[1];
+    int n = 0;
+    int64_t last = 0;
+    if (!net::feeds::load_news(h, 1, &n, &last)) last = 0;
+    const int64_t tried = kv_i64("lk_tn");
+    if (tried > last) last = tried;
+    if (last <= 0 || now - last >= kSmartNewsEveryS || last > now + 300) due |= kSmartNews;
+  }
+  return due;
 }
 bool footer_offline_at_wake(Mode m, int64_t now) {
   if (!is_live(m)) return false;
@@ -271,7 +311,7 @@ bool arm_next(int64_t now) {
     hal::kv::del(kNs, "lk_next");
     return false;
   }
-  const bool clk = m == Mode::Clock;
+  const bool clk = is_clock_like(m);
   const int64_t span = (int64_t)iv * 60;
   const int64_t last = kv_i64("lk_try");
   int64_t due = clk ? clock_next_due(now) : last > 0 ? last + span : now + kMinDelayS;
@@ -488,6 +528,13 @@ Result refresh(Mode m, int64_t now) {
   r.live = is_live(m);
   r.skip = skip_now(now);
   if (now > 0) kv_put_i64("lk_try", now);
+  uint8_t smart = 0;
+  if (m == Mode::Smart) {
+    smart = smart_due(now);  // 0 on a clock-only wake: no radio, nothing but the redraw
+    r.live = smart != 0;
+    if (smart & kSmartWeather) kv_put_i64("lk_tw", now);  // a failed try waits a full period too
+    if (smart & kSmartNews) kv_put_i64("lk_tn", now);
+  }
   if (!r.live) return r;
   if (r.skip != Skip::None) {
     r.offline = true;
@@ -511,6 +558,13 @@ Result refresh(Mode m, int64_t now) {
         case Mode::GitHub: ok = fetch_github(now); break;
         case Mode::Weather: ok = fetch_weather(); break;
         case Mode::News: ok = fetch_news(); break;
+        case Mode::Smart: {
+          const bool w = (smart & kSmartWeather) && fetch_weather();
+          sys::watchdog::feed();
+          const bool n = (smart & kSmartNews) && !cancelled() && fetch_news();
+          ok = w || n;
+          break;
+        }
         default: break;
       }
     }

@@ -15,14 +15,17 @@
 #include <vector>
 
 #include "apps/lockscreen.h"
+#include "apps/settings.h"
 #include "apps/shell.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
+#include "hal/host/display_seed_hooks.h"
 #include "hal/host/hooks.h"
 #include "hal/host/wake_hooks.h"
 #include "hal/kv.h"
 #include "hal/wake.h"
 #include "net/feeds.h"
+#include "net/ntfy.h"
 #include "net/openmeteo.h"
 #include "sys/alarm.h"
 #include "sys/focuslog.h"
@@ -252,6 +255,7 @@ static int shows() {
 
 // ---------------------------------------------------------------- setUp
 void setUp() {
+  net::ntfy::reset();
   sys::reminders::reset();
   sys::focuslog::todo_reset();
   sh::reset();
@@ -278,6 +282,7 @@ void setUp() {
   H::display_set_controller(hal::display::Ctl::SSD1677, 0x01);
 }
 void tearDown() {
+  net::ntfy::reset();
   sys::reminders::reset();
   sys::focuslog::todo_reset();
   sh::reset();
@@ -294,7 +299,7 @@ void tearDown() {
 void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL((int)Q::Mode::Ship, (int)Q::mode());  // default: the ship art
   Q::Mode m = Q::Mode::Ship;
-  const char* want[Q::kModes] = {"ship", "clock", "todo", "reminders", "github", "weather", "news", "book"};
+  const char* want[Q::kModes] = {"ship", "clock", "smart", "todo", "reminders", "github", "weather", "news", "book"};
   for (int i = 0; i < Q::kModes; i++) {
     TEST_ASSERT_EQUAL_STRING(want[i], Q::mode_key(m));
     Q::set_mode(m);
@@ -311,7 +316,15 @@ void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_TRUE(Q::is_timed(Q::Mode::Clock) && Q::is_timed(Q::Mode::News) && !Q::is_timed(Q::Mode::Ship));
   TEST_ASSERT_EQUAL_STRING("Clock", Q::mode_label(Q::Mode::Clock));
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Clock, (int)Q::next_mode(Q::Mode::Ship), "Clock comes right after Ship art");
-  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::Clock));
+  TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Smart, (int)Q::next_mode(Q::Mode::Clock), "Smart comes right after Clock");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::Smart));
+  TEST_ASSERT_EQUAL_STRING("Smart", Q::mode_label(Q::Mode::Smart));
+  TEST_ASSERT_EQUAL_STRING("smart", Q::mode_key(Q::Mode::Smart));
+  TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::Smart), "Smart is clock-like: only some wakes use the network");
+  TEST_ASSERT_TRUE(Q::is_timed(Q::Mode::Smart) && Q::is_clock_like(Q::Mode::Smart) && Q::is_clock_like(Q::Mode::Clock));
+  TEST_ASSERT_FALSE(Q::is_clock_like(Q::Mode::News));
+  sys::settings::set_str("lock.mode", "smart");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Smart, (int)Q::mode());
 }
 
 void test_intervals_defaults_and_settings() {
@@ -804,7 +817,7 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   sh::stack().key(Key::Ok, false);
   sh::loop_once();
   check_golden("lock_settings");
-  for (int i = 0; i < 2; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Todo list
+  for (int i = 0; i < 3; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Todo list
   TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::mode());
   sh::stack().key(Key::Next, false);
   sh::stack().key(Key::Ok, false);  // not a live page: the interval row ignores Ok
@@ -1070,6 +1083,234 @@ void test_clock_mode_in_the_settings_page() {
   TEST_ASSERT_EQUAL(Q::kEveryDefault, Q::every_setting());
   sh::loop_once();
   check_golden("lock_settings_clock");
+}
+
+
+// ================================================================ clock wake without a flash, paused page (Phase 9.5 C1)
+static int clean_shows() {
+  int n = 0;
+  for (const auto& c : H::display_calls())
+    if (c.kind == H::DisplayCall::Show && (c.mode == hal::display::Mode::Clean || c.mode == hal::display::Mode::Deep)) n++;
+  return n;
+}
+static std::string kvget(const char* key) {
+  char v[96] = "";
+  hal::kv::get("sw", key, v, sizeof v);
+  return v;
+}
+// The user presses Power: the sleep screen is drawn (Clean) and the device deep-sleeps.
+static void go_to_sleep() {
+  H::input_push(hal::input::Power, 8);
+  H::input_push(0, 5);
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+}
+// What the glass shows at deep sleep: the last frame that reached the panel (host prev buffer).
+static Bytes glass() { return Bytes(hal::display::prev(), hal::display::prev() + 48000); }
+// A deep-sleep reboot: RAM is lost (host display buffers go white), the next boot is a timer wake at `at`.
+static void power_cycle_to_timer_wake(int64_t at) {
+  H::display_reset();
+  sh::reset();
+  H::wake_reset();
+  H::wake_set_timer_wake(true);
+  hal::clock::set(at);
+  H::display_clear_calls();
+}
+
+void test_clock_second_wake_is_fast_and_only_the_hour_change_is_clean() {
+  setup_banks();
+  saved_wifi();
+  clock_mode(1);
+  sh::boot();
+  H::display_clear_calls();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the sleep-time draw is Clean");
+  TEST_ASSERT_TRUE_MESSAGE(!kvget("lk_base").empty(), "the inputs of the frame on the glass are saved");
+  const int64_t w1 = Q::next_wake();
+  TEST_ASSERT_EQUAL(T0 + 60, w1);
+  Bytes on_glass = glass();
+  // wake 1 (12:01): the first wake after a boot and a Clean sleep draw is Fast, not Clean
+  power_cycle_to_timer_wake(w1 - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL(1, H::display_seed_calls());
+  TEST_ASSERT_NOT_NULL(H::display_seeded_frame());
+  TEST_ASSERT_TRUE_MESSAGE(Bytes(H::display_seeded_frame(), H::display_seeded_frame() + 48000) == on_glass,
+                           "the re-rendered baseline is byte-equal to the frame drawn before sleep");
+  TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one refresh");
+  TEST_ASSERT_EQUAL_MESSAGE(0, clean_shows(), "no black/white flash on a minute update");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(0, clean_shows());
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "no Wi-Fi during clock wakes");
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_EQUAL(0, boot_try());
+  TEST_ASSERT_EQUAL(w1 + 60, Q::next_wake());
+  TEST_ASSERT_TRUE_MESSAGE(!kvget("lk_base").empty(), "the record is written again before the next sleep");
+  on_glass = glass();
+  // wake 2 (12:02): still Fast
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL(1, H::display_seed_calls());
+  TEST_ASSERT_TRUE(Bytes(H::display_seeded_frame(), H::display_seeded_frame() + 48000) == on_glass);
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(0, clean_shows());
+  TEST_ASSERT_EQUAL(1, shows());
+  // the wake that crosses 13:00 is Clean (once per local hour), seeded or not
+  hal::kv::set("sw", "lk_next", std::to_string((long long)(T0 + 3600)).c_str());
+  power_cycle_to_timer_wake(T0 + 3600 - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL(0, H::display_seed_calls());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the hour change is a Clean refresh");
+  TEST_ASSERT_EQUAL(1, shows());
+  TEST_ASSERT_FALSE_MESSAGE(Q::clock_clean_due(T0 + 3600 + 60), "marked");
+  // and the next minute is Fast again
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL(1, H::display_seed_calls());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(0, clean_shows());
+}
+
+static void sleep_with_clock_then_wake(int64_t* wake_at) {
+  setup_banks();
+  clock_mode(1);
+  sh::boot();
+  go_to_sleep();
+  *wake_at = Q::next_wake();
+  TEST_ASSERT_TRUE(!kvget("lk_base").empty());
+}
+static void wake_expect_clean(int64_t at) {
+  power_cycle_to_timer_wake(at - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL_MESSAGE(0, H::display_seed_calls(), "no baseline is trusted");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(1, clean_shows());
+  TEST_ASSERT_EQUAL(1, shows());
+  TEST_ASSERT_TRUE(H::ota_marked_valid());  // the self-test flow is the same
+}
+void test_clock_wake_without_a_baseline_record_is_clean() {
+  int64_t w;
+  sleep_with_clock_then_wake(&w);
+  hal::kv::del("sw", "lk_base");
+  wake_expect_clean(w);
+}
+void test_clock_wake_with_a_corrupt_baseline_record_is_clean() {
+  const char* bad[] = {"garbage", "", "1,29576190,87,0,0,0", "9,29576190,87,0,0,0,0,1", "1,-5,87,0,0,0,0,0", "FLIP", "TRAIL"};
+  for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    if (i) {
+      tearDown();
+      setUp();
+    }
+    int64_t w;
+    sleep_with_clock_then_wake(&w);
+    std::string v = kvget("lk_base");
+    if (!strcmp(bad[i], "FLIP")) v[2] = v[2] == '9' ? '8' : (char)(v[2] + 1);  // a digit of the minute: the checksum no longer fits
+    else if (!strcmp(bad[i], "TRAIL")) v += "x";
+    else v = bad[i];
+    hal::kv::set("sw", "lk_base", v.c_str());
+    wake_expect_clean(w);
+  }
+}
+void test_clock_wake_after_another_lock_mode_or_a_normal_boot_or_a_user_wake_is_clean() {
+  int64_t w;
+  sleep_with_clock_then_wake(&w);
+  TEST_ASSERT_TRUE(hal::fs::mount());  // the sleep sequence unmounted the card
+  use_mode(Q::Mode::Todo);  // the setting changed after the wake was armed: another page, Clean
+  wake_expect_clean(w);
+  tearDown();
+  setUp();
+  sleep_with_clock_then_wake(&w);
+  // a normal boot (the user woke the device): the record is gone at once, whatever happens next
+  H::display_reset();
+  sh::reset();
+  H::wake_reset();
+  sh::boot();
+  TEST_ASSERT_TRUE_MESSAGE(kvget("lk_base").empty(), "a normal boot repaints the panel: no baseline survives it");
+  tearDown();
+  setUp();
+  // the user woke the device, used it and slept again: the new sleep draw is Clean and carries a fresh record
+  sleep_with_clock_then_wake(&w);
+  H::display_reset();
+  sh::reset();
+  H::wake_reset();
+  sh::boot();
+  hal::clock::set(T0 + 7 * 60);
+  H::display_clear_calls();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL(1, clean_shows());
+  TEST_ASSERT_TRUE(!kvget("lk_base").empty());
+  TEST_ASSERT_TRUE_MESSAGE(Bytes(hal::display::prev(), hal::display::prev() + 48000) == glass(), "sanity");
+}
+void test_clock_wake_with_the_display_inverted_stays_clean() {
+  int64_t w;
+  sleep_with_clock_then_wake(&w);
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  sys::settings::set_bool("display.invert", true);
+  sys::settings::save();
+  wake_expect_clean(w);
+}
+
+static void sleep_clock_paused(int every, bool safe, int pct) {
+  setup_banks();
+  clock_mode(every);
+  sys::settings::set_bool("clock.24h", every != 0);  // 24 h for two pages, 12 h for the "on wake" one
+  sys::settings::save();
+  H::power_set_battery({true, (uint8_t)pct, 3500, false});
+  sh::boot();
+  hal::clock::set(T0 + 10 * 3600 + 42 * 60 + 5);  // 22:42
+  if (safe) sys::safemode::set_active(true);
+  go_to_sleep();
+}
+void test_clock_paused_page_low_battery() {
+  sleep_clock_paused(Q::kEveryDefault, false, 12);
+  TEST_ASSERT_FALSE_MESSAGE(H::wake_armed(), "no timer below 20 % and not charging");
+  TEST_ASSERT_EQUAL((int)Q::Pause::LowBattery, (int)Q::clock_pause());
+  check_golden("lock_clock_paused_lowbatt");
+  TEST_ASSERT_TRUE(!kvget("lk_base").empty());
+}
+void test_clock_paused_page_updates_on_wake() {
+  sleep_clock_paused(0, false, 87);
+  TEST_ASSERT_FALSE(H::wake_armed());
+  check_golden("lock_clock_paused_onwake");
+}
+void test_clock_paused_page_safe_mode() {
+  sleep_clock_paused(Q::kEveryDefault, true, 87);
+  TEST_ASSERT_FALSE(H::wake_armed());
+  check_golden("lock_clock_paused_safe");
+}
+void test_clock_not_paused_when_charging_or_battery_ok() {
+  setup_banks();
+  clock_mode(1);
+  H::power_set_battery({true, 12, 3900, true});  // charging: the wake is armed
+  TEST_ASSERT_EQUAL((int)Q::Pause::None, (int)Q::clock_pause());
+  H::power_set_battery({true, 87, 4012, false});
+  TEST_ASSERT_EQUAL((int)Q::Pause::None, (int)Q::clock_pause());
+  TEST_ASSERT_EQUAL_STRING("", Q::pause_text(Q::Pause::None));
+}
+void test_clock_baseline_matches_after_a_paused_sleep_too() {
+  sleep_clock_paused(Q::kEveryDefault, false, 12);
+  const Bytes shown = glass();
+  H::display_reset();
+  TEST_ASSERT_TRUE(ls::render_baseline());
+  TEST_ASSERT_TRUE_MESSAGE(Bytes(hal::display::fb(), hal::display::fb() + 48000) == shown, "same frame byte for byte");
+}
+void test_clock_wake_pauses_when_the_battery_falls_during_the_wake() {
+  setup_banks();
+  clock_mode(1);
+  H::power_set_battery({true, 25, 3600, false});
+  sh::boot();
+  go_to_sleep();
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  sh::boot();
+  H::power_set_battery({true, 10, 3400, false});  // under the limit before the wake finishes
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL_MESSAGE(2, shows(), "the live frame, then the paused one");
+  TEST_ASSERT_EQUAL_MESSAGE(0, clean_shows(), "both partial");
+  TEST_ASSERT_FALSE(H::wake_armed());
+  const Bytes shown = glass();
+  H::display_reset();
+  TEST_ASSERT_TRUE(ls::render_baseline());
+  TEST_ASSERT_TRUE(Bytes(hal::display::fb(), hal::display::fb() + 48000) == shown);
 }
 
 // ================================================================ the sleep sequence
@@ -1434,6 +1675,332 @@ void test_mode_changed_to_ship_before_the_wake_shows_the_sleep_screen() {
   TEST_ASSERT_EQUAL(0, Q::next_wake());
 }
 
+
+// ================================================================ the Smart page (Phase 9.5 S1)
+static void put_weather_cache(int64_t fetched, bool with_aq) {
+  net::openmeteo::Weather w;
+  snprintf(w.place.name, sizeof w.place.name, "Lisbon");
+  w.fetched = fetched;
+  w.us = false;
+  w.t = 17.4;
+  w.now_code = 2;
+  w.n = 3;
+  const char* days[3] = {"2026-11-13", "2026-11-14", "2026-11-15"};
+  for (int i = 0; i < 3; i++) {
+    snprintf(w.days[i].d, sizeof w.days[i].d, "%s", days[i]);
+    w.days[i].code = 2;
+    w.days[i].hi = 18 - i;
+    w.days[i].lo = 11 + i;
+  }
+  if (with_aq) {
+    w.aq.have = true;
+    w.aq.at = fetched;
+    w.aq.us = 62;
+    w.aq.eu = 41;
+    w.aq.pm25 = 19.5f;
+    w.aq.pm10 = 33.0f;
+  }
+  TEST_ASSERT_TRUE(net::openmeteo::save_weather(w));
+}
+static void put_place() {
+  net::openmeteo::Place pl;
+  snprintf(pl.name, sizeof pl.name, "Lisbon");
+  pl.lat = 38.7;
+  pl.lon = -9.1;
+  TEST_ASSERT_TRUE(net::openmeteo::save_place(pl));
+}
+static void put_headlines(int64_t fetched) {
+  using net::feeds::Headline;
+  Headline h[3];
+  const char* t[3] = {"Tall ships gather for the autumn regatta in the old harbour as hundreds of visitors line the quay",
+                      "Ferry timetable changes from Monday", "Library extends its opening hours"};
+  const int64_t at[3] = {T0 - 1800, T0 - 3 * 3600, T0 - 86400};
+  for (int i = 0; i < 3; i++) {
+    snprintf(h[i].title, sizeof h[i].title, "%s", t[i]);
+    snprintf(h[i].source, sizeof h[i].source, "Harbor Times");
+    snprintf(h[i].link, sizeof h[i].link, "https://news.example/%d", i);
+    h[i].time = at[i];
+  }
+  TEST_ASSERT_TRUE(net::feeds::save_news(h, 3, fetched));
+}
+static std::string pnline(const std::string& id, int64_t t, const std::string& msg) {
+  return "{\"id\":\"" + id + "\",\"time\":" + std::to_string((long long)t) + ",\"event\":\"message\",\"topic\":\"t\",\"message\":\"" + msg + "\"}\n";
+}
+static void put_notifications(int unread_pages, int due_reminders) {
+  std::string nd;
+  for (int i = 0; i < unread_pages; i++) nd += pnline("pg" + std::to_string(i), T0 - 600 * (i + 1), "Agent says hi");
+  if (!nd.empty()) net::ntfy::ingest(nd.data(), nd.size());
+  for (int i = 0; i < due_reminders; i++)
+    TEST_ASSERT_NOT_EQUAL(0, (int)sys::reminders::add("Take the pills", T0 - 120 * (i + 1), sys::reminders::Repeat::None));
+  net::ntfy::reset();
+  sys::reminders::reset();
+}
+static void smart_mode(int every = Q::kEveryDefault) {
+  use_mode(Q::Mode::Smart);
+  Q::set_every(every);
+  sys::settings::set_bool("clock.24h", false);
+  sys::settings::save();
+  Q::set_hooks({nullptr, clk_hook, nullptr});
+}
+static void smart_full(int unread_pages, int due_reminders) {
+  smart_mode();
+  put_place();
+  put_weather_cache(T0 - 1800, true);
+  put_headlines(T0 - 900);
+  put_notifications(unread_pages, due_reminders);
+}
+
+void test_smart_page_full_data_with_a_notification_count() {
+  smart_full(2, 1);
+  TEST_ASSERT_EQUAL(3, ls::notification_count(T0));
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_smart_full");
+}
+void test_smart_page_zero_notifications_shows_no_badge() {
+  smart_full(0, 0);
+  TEST_ASSERT_EQUAL(0, ls::notification_count(T0));
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_smart_zero");
+}
+void test_smart_page_no_data() {
+  smart_mode();  // no weather, no news, no inbox
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_smart_nodata");
+}
+void test_smart_page_big_count_and_24h_and_offline() {
+  smart_full(0, 0);
+  std::string nd;
+  for (int i = 0; i < 120; i++) nd += pnline("b" + std::to_string(i), T0 - 100 - i, "x");
+  net::ntfy::ingest(nd.data(), nd.size());
+  net::ntfy::reset();
+  sys::settings::set_bool("clock.24h", true);
+  sys::settings::set_str("weather.aqi", "in");
+  ls::draw({true}, T0 + 8 * 3600 + 5 * 60);  // 20:05, offline footer, Indian AQI scale
+  check_golden("lock_smart_99plus");
+}
+void test_smart_notification_count_rules() {
+  smart_mode();
+  TEST_ASSERT_EQUAL(0, ls::notification_count(T0));
+  put_notifications(2, 0);
+  TEST_ASSERT_EQUAL(2, ls::notification_count(T0));
+  net::ntfy::mark_read("pg0");
+  net::ntfy::reset();
+  TEST_ASSERT_EQUAL_MESSAGE(1, ls::notification_count(T0), "read pages do not count");
+  // reminders: due and not dismissed count; future and done ones do not
+  const uint32_t a = sys::reminders::add("due", T0 - 60, sys::reminders::Repeat::None);
+  sys::reminders::add("later", T0 + 3600, sys::reminders::Repeat::None);
+  const uint32_t c = sys::reminders::add("dismissed", T0 - 30, sys::reminders::Repeat::None);
+  sys::reminders::mark_done(c, T0, apps::shell::load_tz());
+  sys::reminders::reset();
+  TEST_ASSERT_EQUAL(2, ls::notification_count(T0));
+  (void)a;
+  TEST_ASSERT_FALSE_MESSAGE(net::ntfy::loaded(), "a store that was not loaded is released again");
+}
+void test_smart_headline_ellipsis() {
+  char lines[2][200];
+  const int n = ls::smart_headline_lines(
+      "Tall ships gather for the autumn regatta in the old harbour as hundreds of visitors line the quay to watch", 452, lines);
+  TEST_ASSERT_EQUAL_MESSAGE(2, n, "at most two lines");
+  TEST_ASSERT_TRUE_MESSAGE(strlen(lines[1]) > 3 && strcmp(lines[1] + strlen(lines[1]) - 3, "...") == 0, "the second line is ellipsized");
+  TEST_ASSERT_TRUE(strstr(lines[0], "...") == nullptr);
+  TEST_ASSERT_EQUAL(1, ls::smart_headline_lines("Ferry timetable changes", 452, lines));
+  TEST_ASSERT_TRUE(strstr(lines[0], "...") == nullptr);
+  TEST_ASSERT_EQUAL(0, ls::smart_headline_lines("", 452, lines));
+  // one very long word is cut too
+  TEST_ASSERT_EQUAL(1, ls::smart_headline_lines("Supercalifragilisticexpialidocious-Supercalifragilisticexpialidocious-Supercalifragilistic", 452, lines));
+  TEST_ASSERT_TRUE(strstr(lines[0], "...") != nullptr);
+}
+
+void test_smart_due_picks_the_parts_that_are_old_enough() {
+  smart_mode();
+  saved_wifi();
+  // No feeds.json: the News app's preset feeds apply, so news is due; no place: weather is not.
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartNews, Q::smart_due(T0), "no place: nothing to fetch for weather");
+  put_headlines(T0 - 60);
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "no place and fresh news: nothing to fetch");
+  put_place();
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartWeather, Q::smart_due(T0), "a place without a forecast: weather is due");
+  put_weather_cache(T0 - 3000, true);
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "a 50 minute old forecast is not due (hourly rule)");
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::smart_due(T0 + 11 * 60));
+  put_weather_cache(T0 - 7200, true);
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::smart_due(T0));
+  hal::kv::set("sw", "lk_tw", std::to_string((long long)(T0 - 60)).c_str());
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "a recent failed try waits a full period");
+  put_headlines(T0 - 25 * 60);
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "news 25 min old: not due");
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartNews, Q::smart_due(T0 + 6 * 60), "news follows the 30 minute rule");
+  put_headlines(T0 - 3600);
+  put_weather_cache(T0 - 7200, true);
+  hal::kv::del("sw", "lk_tw");
+  TEST_ASSERT_EQUAL(Q::kSmartWeather | Q::kSmartNews, Q::smart_due(T0));
+}
+void test_smart_due_obeys_the_skip_rules() {
+  smart_mode();
+  saved_wifi();
+  put_place();
+  put_headlines(T0 - 60);
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::smart_due(T0));
+  H::power_set_battery({true, 12, 3400, false});
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "low battery: clock-only");
+  H::power_set_battery({true, 87, 4012, false});
+  sys::safemode::set_active(true);
+  TEST_ASSERT_EQUAL(0, Q::smart_due(T0));
+  sys::safemode::set_active(false);
+  Q::set_quiet_hours(true);
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0 + 11 * 3600 + 20 * 60), "quiet hours (23:20): clock-only");
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::smart_due(T0));
+  Q::set_quiet_hours(false);
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartWeather | Q::kSmartNews, Q::smart_due(T0 + 11 * 3600 + 20 * 60), "quiet hours off: both are due");
+  sys::secrets::wifi_forget("HomeNet");
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "no saved Wi-Fi: clock-only");
+}
+void test_smart_arm_next_follows_the_clock_schedule() {
+  smart_mode(1);
+  put_place();  // a due weather part must not change the timer: the clock part decides when to wake
+  saved_wifi();
+  TEST_ASSERT_TRUE(Q::arm_next(T0 + 5));
+  TEST_ASSERT_EQUAL(T0 + 60, Q::next_wake());
+  smart_mode();
+  TEST_ASSERT_TRUE(Q::arm_next(T0 + 5));
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 15 * 60, Q::next_wake(), "default interval: 15 minute boundary");
+  TEST_ASSERT_EQUAL(15, Q::interval_min(Q::Mode::Smart));
+  TEST_ASSERT_EQUAL(1, Q::next_every(Q::Mode::Smart, Q::kEveryDefault));
+  TEST_ASSERT_EQUAL(5, Q::next_every(Q::Mode::Smart, 1));
+  TEST_ASSERT_EQUAL(0, Q::next_every(Q::Mode::Smart, 5));
+  smart_mode(0);
+  TEST_ASSERT_FALSE_MESSAGE(Q::arm_next(T0 + 5), "on wake: no timer");
+  H::power_set_battery({true, 10, 3400, false});
+  smart_mode(1);
+  TEST_ASSERT_FALSE_MESSAGE(Q::arm_next(T0 + 5), "low battery: no timer");
+  TEST_ASSERT_EQUAL((int)Q::Pause::LowBattery, (int)Q::clock_pause());
+}
+
+void test_smart_clock_only_wake_makes_no_network_call_and_is_fast() {
+  setup_banks();
+  saved_wifi();  // a network exists: a live page would join it
+  smart_full(1, 0);
+  Q::set_every(1);
+  sys::settings::save();
+  sh::boot();
+  H::display_clear_calls();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the sleep-time draw is Clean");
+  TEST_ASSERT_TRUE(!kvget("lk_base").empty());
+  const Bytes on_glass = glass();
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::smart_due(Q::next_wake()), "fresh caches: nothing due");
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL(1, H::display_seed_calls());
+  TEST_ASSERT_TRUE_MESSAGE(Bytes(H::display_seeded_frame(), H::display_seeded_frame() + 48000) == on_glass,
+                           "the re-rendered Smart baseline is byte-equal to the frame on the glass");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "a clock-only Smart wake makes no network call");
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+  TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one refresh");
+  TEST_ASSERT_EQUAL_MESSAGE(0, clean_shows(), "no flash on a minute update");
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_TRUE(H::wake_armed());
+  const std::string pl = slurp("/data/power.jsonl");
+  TEST_ASSERT_TRUE(pl.find("\"mode\":\"smart\"") != std::string::npos);
+  TEST_ASSERT_TRUE(pl.find("\"off\":0") != std::string::npos);
+}
+void test_smart_baseline_is_refused_when_a_cache_changed_since() {
+  setup_banks();
+  smart_full(1, 0);
+  Q::set_every(1);
+  sys::settings::save();
+  sh::boot();
+  go_to_sleep();
+  hal::fs::mount();
+  put_headlines(T0 - 100);  // the cache changed behind the frame on the glass
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL_MESSAGE(0, H::display_seed_calls(), "a stale baseline is not trusted");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(1, clean_shows());
+}
+void test_smart_network_wake_fetches_only_what_is_due() {
+  setup_banks();
+  saved_wifi();
+  smart_mode();
+  put_place();
+  put_weather_cache(T0 - 600, true);  // fresh: not fetched
+  setup_news();                       // feeds configured, no headlines yet: due
+  put_notifications(1, 0);
+  Q::set_every(5);
+  sys::settings::save();
+  arm_wake_now();
+  H::wake_set_timer_wake(true);
+  H::display_clear_calls();
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "S5: no network work while the boot is unconfirmed");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE_MESSAGE(exists("/data/news.json"), "the news was fetched");
+  bool weather_asked = false, news_asked = false;
+  for (const auto& c : H::net_calls()) {
+    if (c.url.find("open-meteo") != std::string::npos) weather_asked = true;
+    if (c.url.find("news.example") != std::string::npos) news_asked = true;
+  }
+  TEST_ASSERT_TRUE(news_asked);
+  TEST_ASSERT_FALSE_MESSAGE(weather_asked, "a fresh forecast is not fetched again");
+  TEST_ASSERT_FALSE(g_pending_at_sleep);
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_EQUAL_MESSAGE(0, sys::radio::wifi_refs(), "the radio is released");
+  TEST_ASSERT_EQUAL_MESSAGE(2, shows(), "the cached frame, then one more because the news changed");
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::smart_due((int64_t)hal::clock::now()), "the news is fresh now");
+  const std::string pl = slurp("/data/power.jsonl");
+  TEST_ASSERT_TRUE(pl.find("\"mode\":\"smart\"") != std::string::npos);
+  TEST_ASSERT_TRUE(pl.find("\"ok\":1") != std::string::npos);
+}
+void test_smart_failed_fetch_is_not_retried_every_minute() {
+  setup_banks();
+  saved_wifi();
+  smart_mode(1);
+  put_place();  // weather is due, no fixture: the fetch fails
+  put_weather_cache(T0 - 7200, true);
+  arm_wake_now();
+  H::wake_set_timer_wake(true);
+  H::display_clear_calls();
+  sh::boot();
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_FALSE(H::net_calls().empty());
+  TEST_ASSERT_TRUE_MESSAGE(Q::last_offline(), "the footer says offline");
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::smart_due((int64_t)hal::clock::now() + 120), "the next minute's wake is clock-only");
+  TEST_ASSERT_TRUE(H::wake_armed());
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+}
+void test_smart_page_in_the_settings_page() {
+  sh::boot();
+  sh::push(&sh::settings_screen);
+  sh::loop_once();
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Ok, false);
+  sh::loop_once();
+  sh::stack().key(Key::Ok, false);  // Ship art -> Clock
+  sh::stack().key(Key::Ok, false);  // -> Smart
+  TEST_ASSERT_EQUAL((int)Q::Mode::Smart, (int)Q::mode());
+  sh::stack().key(Key::Next, false);
+  sh::stack().key(Key::Ok, false);  // Default -> 1 min (the Clock choices)
+  TEST_ASSERT_EQUAL(1, Q::every_setting());
+  sh::loop_once();
+  check_golden("lock_settings_smart");
+}
+void test_smart_paused_page_low_battery() {
+  setup_banks();
+  smart_full(1, 0);
+  H::power_set_battery({true, 12, 3500, false});
+  sh::boot();
+  hal::clock::set(T0 + 10 * 3600 + 42 * 60 + 5);
+  go_to_sleep();
+  TEST_ASSERT_FALSE(H::wake_armed());
+  TEST_ASSERT_EQUAL((int)Q::Pause::LowBattery, (int)Q::clock_pause());
+  check_golden("lock_smart_paused");
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_modes_parse_cycle_and_unknown_is_ship);
@@ -1476,6 +2043,17 @@ int main() {
   RUN_TEST(test_sleep_with_a_live_page_draws_it_and_arms_the_wake);
   RUN_TEST(test_quiet_wake_fetches_news_and_sleeps_again_without_the_launcher);
   RUN_TEST(test_clock_wake_never_starts_wifi_and_is_one_quiet_refresh);
+  RUN_TEST(test_clock_second_wake_is_fast_and_only_the_hour_change_is_clean);
+  RUN_TEST(test_clock_wake_without_a_baseline_record_is_clean);
+  RUN_TEST(test_clock_wake_with_a_corrupt_baseline_record_is_clean);
+  RUN_TEST(test_clock_wake_after_another_lock_mode_or_a_normal_boot_or_a_user_wake_is_clean);
+  RUN_TEST(test_clock_wake_with_the_display_inverted_stays_clean);
+  RUN_TEST(test_clock_paused_page_low_battery);
+  RUN_TEST(test_clock_paused_page_updates_on_wake);
+  RUN_TEST(test_clock_paused_page_safe_mode);
+  RUN_TEST(test_clock_not_paused_when_charging_or_battery_ok);
+  RUN_TEST(test_clock_baseline_matches_after_a_paused_sleep_too);
+  RUN_TEST(test_clock_wake_pauses_when_the_battery_falls_during_the_wake);
   RUN_TEST(test_clock_wake_without_saved_wifi_or_in_quiet_hours_still_updates);
   RUN_TEST(test_quiet_wake_with_a_usb_host_stays_awake);
   RUN_TEST(test_quiet_wake_github_sends_the_token_to_the_listed_host_only);
@@ -1491,5 +2069,20 @@ int main() {
   RUN_TEST(test_an_alarm_due_during_the_wake_hands_over_to_the_normal_ui);
   RUN_TEST(test_an_alarm_wake_is_not_a_quiet_wake);
   RUN_TEST(test_mode_changed_to_ship_before_the_wake_shows_the_sleep_screen);
+  RUN_TEST(test_smart_page_full_data_with_a_notification_count);
+  RUN_TEST(test_smart_page_zero_notifications_shows_no_badge);
+  RUN_TEST(test_smart_page_no_data);
+  RUN_TEST(test_smart_page_big_count_and_24h_and_offline);
+  RUN_TEST(test_smart_notification_count_rules);
+  RUN_TEST(test_smart_headline_ellipsis);
+  RUN_TEST(test_smart_due_picks_the_parts_that_are_old_enough);
+  RUN_TEST(test_smart_due_obeys_the_skip_rules);
+  RUN_TEST(test_smart_arm_next_follows_the_clock_schedule);
+  RUN_TEST(test_smart_clock_only_wake_makes_no_network_call_and_is_fast);
+  RUN_TEST(test_smart_baseline_is_refused_when_a_cache_changed_since);
+  RUN_TEST(test_smart_network_wake_fetches_only_what_is_due);
+  RUN_TEST(test_smart_failed_fetch_is_not_retried_every_minute);
+  RUN_TEST(test_smart_page_in_the_settings_page);
+  RUN_TEST(test_smart_paused_page_low_battery);
   return UNITY_END();
 }

@@ -276,9 +276,10 @@ void quiet_cancel() {
 // rollback has already been decided before this point, the self-test completes in loop_once as for any boot).
 // S5: NO network work while the boot is unconfirmed (a hung join, TLS panic or brownout would otherwise count toward the
 // 3-failed-boots rollback). This frame shows the CACHED page; quiet_refresh() fetches once the self-test has confirmed
-// the boot and redraws only when the content changed. ponytail: that first refresh is Clean because Diagnostics::boot
-// always shows its first frame in Clean (a deep-sleep reboot loses the differential baseline, so Fast would ghost);
-// upgrade path: hal/display keeps the baseline in RTC memory and the boot passes Fast.
+// the boot and redraws only when the content changed. The first refresh is Clean, except for the Clock page, which seeds
+// the display with the frame saved at sleep and draws Fast (quiet_baseline, Phase 9.5 C1). Smart page too (its
+// baseline also checks the weather / news cache stamps). ponytail: live pages stay Clean (a deep-sleep reboot loses the
+// differential baseline); upgrade path: save their frame inputs the same way.
 bool g_qfetched_done = false;
 bool g_qfirst_offline = false;
 void quiet_draw() {
@@ -296,6 +297,28 @@ void quiet_draw() {
   if (g_qmode == Mode::Book) apps::lockscreen::prepare_for_sleep();
   g_qfirst_offline = g_qres.live && sys::quietwake::footer_offline_at_wake(g_qmode, now);
   apps::lockscreen::draw({g_qfirst_offline}, now);
+}
+
+// Clock page without a flash (Phase 9.5 C1). Diagnostics::boot() calls this before the first frame: when the clock page was
+// on the glass at the last sleep (saved inputs in NVS), re-render it into fb() so the display is seeded with it and the new
+// minute is a Fast refresh. Clean (false) once per local hour, and whenever the record is missing, invalid or not a clock.
+// The record is consumed here and written again by quiet_finish(), so an interrupted wake leaves none (next one is Clean).
+bool quiet_baseline() {
+  using sys::quietwake::Mode;
+  if (!sys::quietwake::is_clock_like(sys::quietwake::mode())) return false;
+  const int64_t now = utc_now();
+  if (now <= 0) return false;
+  const bool clean_due = sys::quietwake::clock_clean_due(sys::quietwake::clock_shown_time(now));
+  const bool ok = !clean_due && apps::lockscreen::render_baseline();
+  apps::lockscreen::clear_baseline();
+  return ok;
+}
+void quiet_first_done(hal::display::Mode shown, bool drawn) {
+  using sys::quietwake::Mode;
+  if (!drawn || !sys::quietwake::is_clock_like(sys::quietwake::mode())) return;
+  if (shown != hal::display::Mode::Clean && shown != hal::display::Mode::Deep) return;
+  const int64_t now = utc_now();
+  if (now > 0) sys::quietwake::clock_mark_clean(sys::quietwake::clock_shown_time(now));
 }
 
 // After the boot is confirmed: the fetch, then a second refresh only when there is news (or the offline footer changed).
@@ -317,6 +340,11 @@ bool quiet_refresh() {
 [[noreturn]] void quiet_finish() {
   const int64_t now = utc_now();
   sys::quietwake::record_wake(g_qmode, g_qres, now);
+  if (sys::quietwake::is_clock_like(g_qmode)) {
+    // The battery may have fallen under the limit during the wake: no further wake will come, so say so (partial refresh).
+    if (apps::lockscreen::redraw_if_paused(now)) g_policy.show(hal::display::Mode::Fast);
+    if (!g_policy.unresponsive()) apps::lockscreen::save_baseline();  // what the glass shows now
+  }
   sys::radio::force_all_off();
   sys::alarm::arm_for_sleep(hal::clock::now());
   sys::quietwake::arm_next(now);
@@ -526,6 +554,7 @@ uint32_t idle_timeout_min() {
   sys::tilt::service::shutdown();  // IMU to standby on idle timeout and power key
   const uint32_t id = screen_id(g_stack.top());
   sleepmgr::resume_save(id, id == kReader ? book_reader::resume_arg() : 0);
+  apps::lockscreen::clear_baseline();  // the clock baseline is only valid for the frame drawn below
   if (!(battery_flat && g_flat_drawn) && !apps::alarmui::active()) {
     if (!battery_flat && apps::lockscreen::custom()) {  // Settings > Lock screen (8L); Ship art is the screen below, unchanged
       apps::lockscreen::prepare_for_sleep();
@@ -534,7 +563,12 @@ uint32_t idle_timeout_min() {
       draw_sleep_screen(battery_flat ? SleepKind::Flat : g_sleep_kind);
     }
     g_policy.on_key();
-    g_policy.show(hal::display::Mode::Clean);
+    const bool clock_page = !battery_flat && apps::lockscreen::custom() && sys::quietwake::is_clock_like(sys::quietwake::mode());
+    const display::Result r = g_policy.show(hal::display::Mode::Clean);
+    if (clock_page && r == display::Result::Drawn && hal::clock::rtc_ok()) {
+      sys::quietwake::clock_mark_clean(sys::quietwake::clock_shown_time((int64_t)hal::clock::now()));  // the hourly Clean is done
+      apps::lockscreen::save_baseline();  // inputs of the frame on the glass; the quiet wake re-renders it (Fast, no flash)
+    }
   }
   if (!battery_flat) {
     sys::alarm::arm_for_sleep(hal::clock::now());
@@ -597,8 +631,16 @@ Flow boot() {
     // Diagnostics is never restored after a wake: with Back blocked it trapped the user (session 1).
     else if (id == kReader) reader_arg = arg;  // reopened below: the book needs the card, which boot mounts
   }
-  if (g_quiet) dg().embed(&g_policy, quiet_draw, load_config_quiet);
-  else dg().embed(&g_policy, boot_draw, load_config);
+  if (g_quiet) {
+    dg().embed(&g_policy, quiet_draw, load_config_quiet);
+    Diagnostics::FirstFrame ff;
+    ff.baseline = quiet_baseline;
+    ff.done = quiet_first_done;
+    dg().set_first_frame(ff);
+  } else {
+    apps::lockscreen::clear_baseline();  // a normal boot repaints the panel: no clock baseline survives it
+    dg().embed(&g_policy, boot_draw, load_config);
+  }
   if (dg().boot() == Flow::Restart) return Flow::Restart;
   apps::clock::set_reminder_source(&reminder_source);
   apps::alarmui::boot();

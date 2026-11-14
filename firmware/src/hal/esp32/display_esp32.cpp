@@ -20,6 +20,7 @@
 
 #include "board.h"
 #include "hal/display.h"
+#include "hal/display_seed.h"
 #include "hal/power.h"
 
 namespace {
@@ -130,6 +131,18 @@ bool begin(bool seamless) {
   g_asleep = false;
   // A seamless begin keeps the screen content: carry the host-held frame into the SDK buffers.
   if (seamless) reseed_sdk_buffers();
+  return true;
+}
+
+// Phase 9.5 C1: the frame on the glass (written into fb() by the caller) becomes the differential baseline after a
+// deep-sleep boot. Mirrors wake(): host prev buffer, both SDK buffers, UC8279 OLD plane; plus the seamless-begin flag.
+bool seed_baseline() {
+  if (!g_begun || !g_fb || !g_prev) return false;
+  memcpy(g_prev, g_fb, board::FB_BYTES);
+  g_sdk.skipInitialResync();  // begin(false) asked for a full clear on the next refresh; the glass content is known now
+  reseed_sdk_buffers();
+  if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::UC8279) g_sdk.cleanupGrayscaleBuffers(g_prev);
+  if (g_lut_set) g_sdk.setCustomLUT(true, g_lut);
   return true;
 }
 

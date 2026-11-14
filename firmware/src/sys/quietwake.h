@@ -24,19 +24,20 @@
 
 namespace sys::quietwake {
 
-enum class Mode : uint8_t { Ship, Clock, Todo, Reminders, GitHub, Weather, News, Book };
-constexpr int kModes = 8;
-const char* mode_key(Mode m);    // settings value: "ship", "clock", "todo", "reminders", "github", "weather", "news", "book"
-const char* mode_label(Mode m);  // "Ship art", "Clock", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
+enum class Mode : uint8_t { Ship, Clock, Smart, Todo, Reminders, GitHub, Weather, News, Book };
+constexpr int kModes = 9;
+const char* mode_key(Mode m);    // settings value: "ship", "clock", "smart", "todo", "reminders", "github", "weather", "news", "book"
+const char* mode_label(Mode m);  // "Ship art", "Clock", "Smart", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
 Mode mode();                     // lock.mode; absent or unknown = Ship
 void set_mode(Mode m);           // memory only; the caller saves
 Mode next_mode(Mode m);          // the Settings row cycles through the list
 bool is_live(Mode m);            // GitHub, Weather, News (fetch over Wi-Fi in a quiet wake)
-bool is_timed(Mode m);           // is_live() or Clock: the page has a timed quiet wake and an "Update every" row
+bool is_clock_like(Mode m);      // Clock or Smart: the page shows the time, so it follows the Clock schedule (minute boundaries)
+bool is_timed(Mode m);           // is_live() or is_clock_like(): the page has a timed quiet wake and an "Update every" row
 
 // ---- refresh interval ----
 constexpr int kEveryDefault = -1;  // setting absent
-constexpr int kClockDefaultMin = 15;  // Clock default: every wake is a Clean refresh (see "Hourly Clean" below), so not every minute
+constexpr int kClockDefaultMin = 15;  // Clock default: 15 min keeps the battery estimate low (the 1 min choice stays available)
 int every_setting();               // -1 (default), 0 (on wake), 1, 5, 10, 15, 30, 60 (which ones a mode honours: interval_min)
 void set_every(int v);             // memory only
 int next_every(int cur);           // live pages: default -> 10 -> 30 -> 60 -> on wake -> default
@@ -66,18 +67,15 @@ bool in_quiet_hours(int local_hour);      // in_quiet_window(local_hour * 60), k
 // before the radio step for a mode that is not live) and is skipped by none of the network skip rules.
 //  - Quiet hours: inside the window the clock only updates on 15 minute boundaries (an interval of 1 or 5 min drops to 15
 //    min); the footer says so (clock_quiet_fallback()). With an interval of 15 min or more nothing changes.
-//  - Panel refresh: a panel refresh after deep sleep has no differential baseline (display.h: begin(false)) and
-//    Diagnostics::boot() always draws the first frame of a wake Clean, so EVERY clock wake is a Clean refresh (a black and
-//    white flash). That is why the default is 15 min, not 1. clock_clean_due() / clock_mark_clean() are NOT called by the
-//    shell yet. ponytail: Clean on every wake; upgrade path: the shell uses them to draw Fast between hourly Cleans (needs a
-//    seamless/baseline-keeping first frame in Diagnostics::boot, or a HAL change request), then the default may drop to 1 min.
-// Battery cost per day (ESTIMATE, there is no measured current in this repo; on-device item in docs/ON-DEVICE-CHECKLIST.md):
-//  (the 1 min figures are for the explicit 1 min choice; the default is 15 min)
-//  awake per wake = boot + the S5 self-test's 5 s key window (selftest.h KEY_STUCK_MS) + one panel refresh (measured on the
-//  X4: Clean 1.34 s, partial 0.49 s, DEVLOG) = about 6.5 s at an assumed 40 mA average = 0.072 mAh; deep sleep ~0.02 mA
-//  (assumed). 1 min default, quiet hours 23:00-07:00 at 15 min: 960 + 32 = ~990 wakes = ~71 mAh/day plus ~0.5 mAh sleep
-//  = ~4.8 % of a 1500 mAh cell per day (about 20 days). 5 min: ~198 wakes = ~14 mAh = ~1 %/day. 15 min: ~96 wakes = ~7 mAh.
-//  The 5 s self-test window is the dominant term; a 0.49 s partial refresh is only ~0.005 mAh of the 0.072.
+//  - Panel refresh (Phase 9.5 C1): a boot after deep sleep has no differential baseline in RAM, but the glass still shows the page
+//    drawn before sleep. The page is deterministic from a few saved inputs (apps/lockscreen.h, NVS key sw.lk_base), so a clock
+//    quiet wake re-renders it, seeds the display with it (hal/display_seed.h) and draws the new minute as Fast (partial: no
+//    black/white flash). A Clean refresh is made once per local hour (clock_clean_due / clock_mark_clean, wired in the shell)
+//    and whenever the record is missing or invalid, after a normal boot, after any other lock mode or after the user woke the
+//    device (those paths clear the record, and their own sleep-time draw is Clean).
+//  - Paused (clock_pause): when arm_next() arms no timer for the Clock page (interval "On wake", safe mode, battery under
+//    kMinBatteryPct and not charging) the page drawn at sleep says why ("Clock paused: low battery", "Updates on wake",
+//    "Clock paused: safe mode") and labels the time as the one it went to sleep at, so a stale time is never read as current.
 constexpr int kClockMinDelayS = 10;   // a boundary closer than this (the wake just finished) waits for the next one
 constexpr int kClockEarlyMaxS = 20;   // the timer is armed at most this early (RC drift); the page shows the boundary time
 // The wake interval in minutes for the Clock page at the boundary `at` (UTC unix): the setting, or 15 inside quiet hours when
@@ -93,6 +91,31 @@ int64_t clock_shown_time(int64_t now);
 // True when the frame drawn at `now` should be a Clean refresh: the local hour differs from the one of the last Clean.
 bool clock_clean_due(int64_t now);
 void clock_mark_clean(int64_t now);  // record that a Clean refresh of the clock page was made at `now`
+// Why the Clock page has no timed wake after this sleep (the same rules as arm_next()); None when a wake is armed or the clock
+// is not set. Only meaningful in Clock mode.
+enum class Pause : uint8_t { None, LowBattery, OnWake, SafeMode };
+Pause clock_pause();
+const char* pause_text(Pause p);  // "Clock paused: low battery", "Updates on wake", "Clock paused: safe mode"; "" for None
+
+// ---- the Smart page (Phase 9.5 S1, user-approved extra) ----
+// Settings > Lock screen > Smart: clock, weather with AQI, the two newest headlines and a notification badge on one page.
+//  - The page is a Clock-like page: it uses the Clock schedule (same "Update every" choices: 15 min default, 1, 5, on wake;
+//    same quiet-hours fallback to 15 min, same pause rules, same Fast partial refresh from the saved baseline), so a minute
+//    update never needs Wi-Fi.
+//  - Network parts follow their own rules: weather (and the AQI that rides with it) is due when the last try or the cached
+//    forecast is at least kSmartWeatherEveryS old (the Weather page's hourly rule), news at least kSmartNewsEveryS old (the News
+//    page's 30 min rule). Only a wake where smart_due() is not 0 starts Wi-Fi. All skip rules of the live pages apply to those
+//    wakes (low battery, safe mode, quiet hours when enabled, no saved Wi-Fi, no clock): then the wake is clock-only.
+//  - Notifications are NOT fetched in a quiet wake: Pages auto-check (pages::background_tick) runs only while the device is
+//    awake, there is no quiet-wake poll path. The count is read from the stores on every draw (unread pages, which Messages
+//    and the Companion chat rows share, plus reminders due and not dismissed), so it is as fresh as the last time the device
+//    was awake or a reminder fell due.
+constexpr int64_t kSmartWeatherEveryS = 3600;
+constexpr int64_t kSmartNewsEveryS = 1800;
+constexpr uint8_t kSmartWeather = 1, kSmartNews = 2;  // bits of smart_due()
+// Which network parts a Smart wake at `now` must refresh (0 = none: a clock-only wake). A part is due when it is configured
+// (a place for weather, feeds for news), the skip rules allow a fetch and its data / last try is old enough.
+uint8_t smart_due(int64_t now);
 
 // ---- skip rules ----
 enum class Skip : uint8_t { None, LowBattery, SafeMode, QuietHours, NoWifi, NoClock };

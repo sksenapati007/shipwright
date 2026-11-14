@@ -421,7 +421,7 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 install dist/shipwr
 
 - [ ] Settings > Lock screen: choose News headlines (add a feed first) and a saved Wi-Fi network. Press Power. The lock page shows the footer "updated ... · NN%".
 - [ ] Wait one interval (use 10 min). The screen changes by itself with no launcher flash. `/data/power.jsonl` gains a line with `"wake":"lock"`.
-- [ ] Each timed wake uses a Clean refresh with no ghosting. (Fast is not allowed after a deep-sleep reboot.)
+- [ ] Each timed wake of a live page (News, GitHub, Weather) uses a Clean refresh with no ghosting. (Only the Clock page draws Fast after a deep-sleep reboot, see Phase 9.5.)
 - [ ] After several quiet wakes, press Power. Home opens. `sw.boot_try` is 0. Hold Back during a quiet wake. The other firmware boots.
 - [ ] Press Power during a quiet wake. Normal Home shows. The device does not sleep again at once.
 - [ ] Sleep with the reader open, let one quiet wake pass, press Power. The book reopens at the saved page.
@@ -526,4 +526,25 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 ## Phase 9.4 (lock-screen clock + Settings text size, user-approved extra phase; no plan table: the task notes below are the spec)
 
 - [ ] Settings > Reading > Text size: Ok cycles Small, Medium, Large, Extra large. Open a book and confirm the page uses the chosen size.
-- [ ] Settings > Lock screen > Clock: sleep the device and check the clock page shows the right time after each timer wake. Every clock wake is one Clean refresh (no Fast baseline survives deep sleep with the frozen display HAL); note the ghosting and the battery use over a day.
+- [ ] Settings > Lock screen > Clock: sleep the device and check the clock page shows the right time after each timer wake. (Superseded by Phase 9.5: minute updates are no longer Clean.)
+
+## Phase 9.5 (lock-screen clock without flash, low-battery pause, Smart lock page; user-approved extra phase; no plan table: the task notes below are the spec)
+
+C1 clock wake without a full flash and the paused page:
+
+- [ ] Settings > Lock screen > Clock, Update every 1 min. Sleep the device with Power. Watch the panel for 10 minutes: the minute digits change with NO black/white flash. The first update after pressing Power may flash (the sleep draw is Clean). There is one flash per local hour, at the hour change (watch 13:00, 14:00 and so on).
+- [ ] Look for ghosting on the clock page after 30 minutes of minute updates. Faint ghosts of old digits that the hourly Clean removes are acceptable. If they build up, note it (the hourly Clean can become every 30 minutes).
+- [ ] After a Power wake, use the device, and sleep again. The next clock wake is Fast again with no extra flash. After a normal reboot the same.
+- [ ] Change the lock screen mode to Todo list and back to Clock between two wakes. The first clock wake after the change may flash once. Later ones do not.
+- [ ] Update every "On wake": sleep. The page says "Updates on wake" and "Went to sleep at HH:MM". The time is not shown as large digits.
+- [ ] Battery under 20% and not charging: sleep. The page says "Clock paused: low battery" and "Went to sleep at HH:MM". No timer wake follows. Plug in the charger and sleep again: the clock page is live again and wakes resume.
+- [ ] Safe mode (hold Left+Right at boot, then sleep): the page says "Clock paused: safe mode".
+- [ ] No Wi-Fi during clock wakes: the power log lines for clock wakes show `"off":0` and the Wi-Fi LED or router never sees the device.
+- [ ] Battery over a day with 1 min updates and 23:00 to 07:00 quiet hours. Compare with the estimate in `sys/quietwake.h` (about 4.8% per day, now a little less because only one wake per hour is Clean). Note the real number. A cancelled wake (Power during the wake) must leave the normal UI and no stale clock page.
+
+S1 Smart lock page (Settings > Lock screen > Show on lock screen > Smart, after Clock):
+
+- [ ] Sleep with Smart selected and Update every 1 min. The page shows the big clock, weekday and date, weather with temperature, high/low and AQI, two headlines and (if any) a bell badge with a count. Nothing is clipped. With no data the page says "Weather: no data", "AQI: no data" and "News: no data".
+- [ ] Minute updates are Fast (no black/white flash), like the Clock page. A network wake (weather every 60 min, news every 30 min) ends with one Clean refresh of the page. The power log shows `"mode":"smart"`; `"ok":1` only on wakes that fetched. Clock-only wakes show `"off":0` and the router never sees the device.
+- [ ] Receive a Pages message while the device is awake, then sleep: the badge shows 1. Open it in Messages, sleep again: the badge is gone. Make a reminder due, sleep: the badge counts it until you mark it done. Note: the count changes only when the device is awake or at the next wake (no Wi-Fi poll in a quiet wake).
+- [ ] Battery under 20%: the clock part says "Clock paused: low battery" and weather/news stay as they were. Quiet hours: no fetches, the footer says "quiet hours".

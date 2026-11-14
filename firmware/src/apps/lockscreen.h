@@ -24,5 +24,28 @@ void draw(const View& v, int64_t now);
 // Footer text. updated <= 0: "not updated yet". Local pages pass updated = now ("updated just now").
 void footer_text(int64_t now, int64_t updated, bool offline, char* out, size_t cap);
 
+
+// ---- Clock page without a flash (Phase 9.5 C1) ----
+// The Clock frame is a pure function of a few inputs (minute shown in local time, battery percent, 12/24 h, paused reason,
+// footer flags). draw() remembers them; save_baseline() (just before deep sleep, after the frame was shown) stores them in
+// NVS sw.lk_base with a checksum; render_baseline() redraws that frame into the framebuffer byte for byte, so a quiet wake can
+// seed the display with what is on the glass and draw the new minute as a partial refresh. No big data is kept in RAM or NVS.
+void save_baseline();    // stores the last drawn Clock frame; deletes the record when the last draw was not a Clock frame
+void clear_baseline();   // deletes the record (normal boot, any other sleep screen)
+bool render_baseline();  // draws the saved frame into hal::display::fb(); false when the record is missing or invalid
+// Clock mode only: if the last drawn frame was a live one but no timed wake will follow any more (the battery fell under
+// the limit during the wake), redraw it as the paused page and return true (the caller shows it).
+bool redraw_if_paused(int64_t now);
+
+// ---- Smart page (Phase 9.5 S1) ----
+// Mode Smart draws clock + weather/AQI + two headlines + a notification badge (see sys/quietwake.h). It shares the Clock page's
+// baseline functions above (record version 2 also holds the notification count and the weather / news cache stamps; the
+// baseline is refused when a cache changed since). The headline text of one list entry: at most two lines of `width_px` in the
+// Smart headline font, the last one cut with "..."; returns the line count (0 for an empty title). Exposed for tests.
+int smart_headline_lines(const char* title, int width_px, char (*lines)[200]);
+// The notification count the Smart badge shows at `now`: unread pages (shared by Pages, Messages and the Companion's chat rows)
+// plus reminders due and not dismissed.
+int notification_count(int64_t now);
+
 }  // namespace lockscreen
 }  // namespace apps

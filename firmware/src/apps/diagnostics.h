@@ -32,6 +32,15 @@ class Diagnostics {
     boot_draw_ = boot_draw;
     cfg_fn_ = cfg;
   }
+  // Optional (Phase 9.5 C1, quiet clock wake): the first frame is drawn without a flash. `baseline` draws into fb() the frame
+  // that is on the glass and returns true when it is known; boot() then seeds the display with it (hal/display_seed.h)
+  // and shows the first frame as Fast. `done` is told which tier was shown. Without a baseline (or a first boot of this
+  // version, or an inverted display) the first frame stays Deep/Clean as before. Call after embed().
+  struct FirstFrame {
+    bool (*baseline)() = nullptr;
+    void (*done)(hal::display::Mode shown, bool drawn) = nullptr;
+  };
+  void set_first_frame(const FirstFrame& f) { ff_ = f; }
   bool selftest_pending() const { return st_ == SelfTest::Pending; }
   // The deferred self-test checks (key-stuck window, confirm). Restart = the other bank was selected.
   Flow selftest_step(uint8_t raw, uint32_t now);
@@ -66,6 +75,7 @@ class Diagnostics {
   display::Policy* pol_ = &own_policy_;
   void (*boot_draw_)() = nullptr;
   display::Config (*cfg_fn_)() = nullptr;
+  FirstFrame ff_;
   input::Keys keys_;
   sys::selftest::KeyWatch watch_;
   sys::selftest::Verdict verdict_{false, sys::selftest::Reason::None, "pending"};

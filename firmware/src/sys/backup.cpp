@@ -31,7 +31,7 @@ struct K {
 const char* const kFonts[] = {"mono", "serif", nullptr};
 const char* const kSpacing[] = {"normal", "roomy", nullptr};
 const char* const kOrients[] = {"portrait", "landscape", "landscape-flip", nullptr};
-const char* const kLockModes[] = {"ship", "clock", "todo", "reminders", "github", "weather", "news", "book", nullptr};
+const char* const kLockModes[] = {"ship", "clock", "smart", "todo", "reminders", "github", "weather", "news", "book", nullptr};
 const char* const kUnits[] = {"metric", "us", nullptr};
 const char* const kAqiScales[] = {"us", "in", "eu", nullptr};
 const char* const kLayouts[] = {"default", "swap_sides", "left_handed", nullptr};

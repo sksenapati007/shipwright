@@ -17,9 +17,11 @@
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
+#include "hal/kv.h"
 #include "hal/power.h"
 #include "net/feeds.h"
 #include "net/airquality.h"
+#include "net/ntfy.h"
 #include "net/openmeteo.h"
 #include "reader/pager.h"
 #include "reader/session.h"
@@ -62,11 +64,13 @@ int header(Painter& p, const char* title) {
   return y + kAfterRule;
 }
 
-// Word-wrapped text of at most `max_lines` lines in [x, x + w) (the last line is cut with "..."); returns the y below it.
-int wrap(Painter& p, int x, int y, int w, const char* text, Font f, int max_lines) {
-  const int step = p.line_h(f) + 2;
+// Word-wrapped text of at most `max_lines` (<= kMaxWrap) lines in [x, x + w) (the last line is cut with "..."); the lines go
+// to `out`, the count is returned.
+constexpr int kMaxWrap = 4;
+int wrap_lines(Painter& p, int w, const char* text, Font f, int max_lines, char (*out)[200]) {
   const char* r = text;
-  for (int ln = 0; ln < max_lines; ln++) {
+  int count = 0;
+  for (int ln = 0; ln < max_lines && ln < kMaxWrap; ln++) {
     while (*r == ' ') r++;
     if (!*r) break;
     const char* start = r;
@@ -87,11 +91,20 @@ int wrap(Painter& p, int x, int y, int w, const char* text, Font f, int max_line
       while (*q == ' ') q++;
     }
     r = start + ll;
-    char out[200];
-    if (*r && ln == max_lines - 1) p.fit(start, f, w, out, sizeof out);  // more text than lines: cut with "..."
-    else if (p.text_width(line, f) > w) p.fit(line, f, w, out, sizeof out);  // one word wider than the column
-    else snprintf(out, sizeof out, "%s", line);
-    p.text(x, y, out, f);
+    if (*r && ln == max_lines - 1) p.fit(start, f, w, out[count], 200);  // more text than lines: cut with "..."
+    else if (p.text_width(line, f) > w) p.fit(line, f, w, out[count], 200);  // one word wider than the column
+    else snprintf(out[count], 200, "%s", line);
+    count++;
+  }
+  return count;
+}
+
+int wrap(Painter& p, int x, int y, int w, const char* text, Font f, int max_lines) {
+  const int step = p.line_h(f) + 2;
+  char lines[kMaxWrap][200];
+  const int n = wrap_lines(p, w, text, f, max_lines, lines);
+  for (int i = 0; i < n; i++) {
+    p.text(x, y, lines[i], f);
     y += step;
   }
   return y;
@@ -359,50 +372,345 @@ const char* const kMonthNames[12] = {"January", "February", "March",     "April"
                                      "July",    "August",   "September", "October", "November", "December"};
 constexpr int kClockScale = 17;  // about 120 px tall, as the Clock app
 
-int64_t page_clock(Painter& p, int64_t now) {
-  if (now <= 0) {
-    const int y = header(p, "Clock");
-    empty_page(p, y, "Clock not set", "Set it in Settings > Time, or sync over Wi-Fi.");
-    return 0;
-  }
-  const timeutil::Civil cv = timeutil::civil_from_unix(timeutil::local_time(shell::load_tz(), Q::clock_shown_time(now)));
-  const bool h24 = sys::settings::get_bool("clock.24h");
+// Everything the Clock frame depends on, so the frame can be redrawn exactly as it was shown (Phase 9.5 C1): the page is a
+// pure function of this struct plus the fonts. The struct is what sw.lk_base stores across deep sleep.
+struct ClockFrame {
+  int64_t local_min = 0;  // local wall-clock minutes since 1970 (the minute shown; zone applied)
+  int pct = -1;           // battery percent shown, -1 = gauge did not answer
+  bool h24 = false;
+  uint8_t pause = 0;      // Q::Pause
+  bool quiet15 = false;   // footer says "quiet hours . every 15 min"
+  bool offline = false;   // footer says "offline"
+};
+// What the Smart frame needs besides the ClockFrame (Phase 9.5 S1). The weather and news come from their cache files, whose
+// fetch stamps are part of the saved record: a baseline is only trusted when the caches still carry the same stamps.
+struct SmartExtra {
+  int64_t at = 0;      // UTC seconds of the minute shown (for the footer age)
+  int notif = 0;       // notification count shown
+  int64_t wf = 0, nf = 0;  // weather and news cache stamps the frame was drawn from (0 = no data)
+};
+ClockFrame g_last_clock;
+SmartExtra g_last_extra;
+uint8_t g_last_kind = 0;  // what the last draw() produced: 0 other, 1 Clock frame, 2 Smart frame (clock was set)
+
+void render_clock(Painter& p, const ClockFrame& f) {
+  const timeutil::Civil cv = timeutil::civil_from_unix(f.local_min * 60);
   const bool pm = cv.hour >= 12;
-  int h = cv.hour;
-  if (!h24) h = h % 12 == 0 ? 12 : h % 12;
   char tm[8];
-  if (h24) snprintf(tm, sizeof tm, "%02d:%02d", h, cv.minute);
-  else snprintf(tm, sizeof tm, "%d:%02d", h, cv.minute);
-  int scale = kClockScale;
-  while (scale > 1 && gfx::digits::width(tm, scale) > L::CONTENT_W) scale--;
-  const int dw = gfx::digits::width(tm, scale);
-  const int y0 = 190;
-  gfx::digits::draw(p.target(), L::center_x(dw), y0, scale, tm);
-  int y = y0 + gfx::digits::height(scale) + 14;
-  if (!h24) {
-    p.text_right(L::center_x(dw) + dw, y, pm ? "PM" : "AM", Font::LargeBold);
-    y += p.line_h(Font::LargeBold) + 4;
+  char d[48];
+  int y;
+  int dw = 0;
+  if (f.pause == 0) {
+    int h = cv.hour;
+    if (!f.h24) h = h % 12 == 0 ? 12 : h % 12;
+    if (f.h24) snprintf(tm, sizeof tm, "%02d:%02d", h, cv.minute);
+    else snprintf(tm, sizeof tm, "%d:%02d", h, cv.minute);
+    int scale = kClockScale;
+    while (scale > 1 && gfx::digits::width(tm, scale) > L::CONTENT_W) scale--;
+    dw = gfx::digits::width(tm, scale);
+    const int y0 = 190;
+    gfx::digits::draw(p.target(), L::center_x(dw), y0, scale, tm);
+    y = y0 + gfx::digits::height(scale) + 14;
+    if (!f.h24) {
+      p.text_right(L::center_x(dw) + dw, y, pm ? "PM" : "AM", Font::LargeBold);
+      y += p.line_h(Font::LargeBold) + 4;
+    }
+  } else {
+    // Paused: no timed wake follows, so the digits would go stale. Say why, and label the time as the one at sleep.
+    y = 190 + 20;
+    char t[64];
+    p.fit(Q::pause_text((Q::Pause)f.pause), Font::LargeBold, L::CONTENT_W, t, sizeof t);
+    p.text_centered(L::SCREEN_W / 2, y, t, Font::LargeBold);
+    y += p.line_h(Font::LargeBold) + 14;
+    {
+      int h = cv.hour;
+      if (!f.h24) h = h % 12 == 0 ? 12 : h % 12;
+      if (f.h24) snprintf(tm, sizeof tm, "%02d:%02d", h, cv.minute);
+      else snprintf(tm, sizeof tm, "%d:%02d", h, cv.minute);
+    }
+    snprintf(d, sizeof d, "Went to sleep at %s%s", tm, f.h24 ? "" : pm ? " PM" : " AM");
+    p.text_centered(L::SCREEN_W / 2, y, d, Font::Body);
+    y += p.line_h(Font::Body) + 40;
   }
   y += 26;
   p.target().hline(L::MARGIN, y, L::CONTENT_W, 1);
   y += 22;
   p.text_centered(L::SCREEN_W / 2, y, kDayNames[cv.weekday % 7], Font::LargeBold);
   y += p.line_h(Font::LargeBold) + 6;
-  char d[48];
   snprintf(d, sizeof d, "%d %s %d", cv.day, kMonthNames[(cv.month - 1 + 12) % 12], cv.year);
   p.text_centered(L::SCREEN_W / 2, y, d, Font::Body);
   y += p.line_h(Font::Body) + 22;
-  const hal::power::Batt b = hal::power::battery();
-  if (b.ok) {
-    snprintf(d, sizeof d, "Battery %u%%", b.pct);
+  if (f.pct >= 0) {
+    snprintf(d, sizeof d, "Battery %d%%", f.pct);
     p.text_centered(L::SCREEN_W / 2, y, d, Font::BodyBold);
   }
-  return now;
+  // footer
+  char foot[96];
+  if (f.pause) {
+    if (f.pct >= 0) snprintf(foot, sizeof foot, "paused%s%d%%", kDot, f.pct);
+    else snprintf(foot, sizeof foot, "paused");
+  } else if (f.quiet15) {
+    snprintf(foot, sizeof foot, "quiet hours%severy 15 min", kDot);
+  } else {
+    char age[32];
+    timeutil::format_age(f.local_min * 60, f.local_min * 60, age, sizeof age);  // "just now": the page is built from the RTC
+    if (f.offline) snprintf(foot, sizeof foot, "updated %s%soffline", age, kDot);
+    else if (f.pct >= 0) snprintf(foot, sizeof foot, "updated %s%s%d%%", age, kDot, f.pct);
+    else snprintf(foot, sizeof foot, "updated %s", age);
+  }
+  const int fy = footer_y(p);
+  p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
+  char fit[96];
+  p.fit(foot, Font::Small, L::CONTENT_W, fit, sizeof fit);
+  p.text_centered(L::SCREEN_W / 2, fy, fit, Font::Small);
+  (void)dw;
+}
+
+// Inputs of a Clock frame drawn at `now` (> 0).
+ClockFrame gather_clock(int64_t now, bool offline) {
+  ClockFrame f;
+  f.local_min = timeutil::local_time(shell::load_tz(), Q::clock_shown_time(now)) / 60;
+  f.h24 = sys::settings::get_bool("clock.24h");
+  const hal::power::Batt b = hal::power::battery();
+  f.pct = b.ok ? (int)b.pct : -1;
+  f.pause = (uint8_t)Q::clock_pause();
+  f.quiet15 = Q::clock_quiet_fallback(now);
+  f.offline = offline;
+  return f;
+}
+
+
+// ---------------------------------------------------------------- smart (Phase 9.5 S1)
+// Clock, weather with AQI, the two newest headlines and a notification badge. Like the Clock frame it is a pure function of
+// a ClockFrame, a SmartExtra and the cache files (weather.json, news.json), so a quiet wake can re-render what is on the glass.
+constexpr int kSmartScale = 14;  // digits about 98 px tall
+
+// Unread pages (Pages, Messages and the Companion's chat rows read the same ntfy inbox, so they count once) plus reminders that
+// are due and not dismissed. A store that was not loaded before is released again, so a clock wake keeps no PSRAM block.
+// Left out: the Companion's calendar events and weather alerts (informational, not unread), Gmail (no unread notion cached).
+int count_notifications(int64_t now) {
+  int n = 0;
+  if (hal::fs::mounted()) {
+    const bool was = net::ntfy::loaded();
+    n += net::ntfy::unread();
+    if (!was) net::ntfy::reset();
+    const bool rl = sys::reminders::loaded();
+    if (sys::reminders::ensure_loaded() && now > 0) {
+      for (int i = 0; i < sys::reminders::count(); i++) {
+        const sys::reminders::Item* it = sys::reminders::at(i);
+        if (it && !it->done && sys::reminders::effective_due(*it) <= now) n++;
+      }
+    }
+    if (!rl) sys::reminders::reset();
+  }
+  return n;
+}
+
+// Bell and a black pill with the count, right edge at rx, top at y.
+void draw_badge(Painter& p, int rx, int y, int count) {
+  char t[8];
+  if (count > 99) snprintf(t, sizeof t, "99+");
+  else snprintf(t, sizeof t, "%d", count);
+  const int h = p.line_h(Font::BodyBold) + 6;
+  int w = p.text_width(t, Font::BodyBold) + 22;
+  if (w < h) w = h;
+  const int x = rx - w;
+  p.target().fill(x + 4, y, w - 8, h, gfx::Ink::Black);
+  p.target().fill(x, y + 4, w, h - 8, gfx::Ink::Black);
+  p.target().fill(x + 1, y + 1, w - 2, h - 2, gfx::Ink::Black);
+  p.text_centered(x + w / 2, y + 3, t, Font::BodyBold, gfx::Ink::White);
+  gfx::draw_icon(p.target(), x - 8 - L::ICON_PX, y + (h - L::ICON_PX) / 2, "bell", 1);
+}
+
+void section_label(Painter& p, int y, const char* l, const char* detail) {
+  char t[96], fit[96];
+  if (detail && detail[0]) snprintf(t, sizeof t, "%s%s%s", l, kDot, detail);
+  else snprintf(t, sizeof t, "%s", l);
+  p.fit(t, Font::SmallBold, L::CONTENT_W, fit, sizeof fit);
+  p.text(L::MARGIN, y, fit, Font::SmallBold);
+}
+
+void render_smart(Painter& p, const ClockFrame& f, SmartExtra* ex) {
+  const timeutil::Civil cv = timeutil::civil_from_unix(f.local_min * 60);
+  const bool pm = cv.hour >= 12;
+  char tm[8], d[96];
+  int h12 = cv.hour;
+  if (!f.h24) h12 = h12 % 12 == 0 ? 12 : h12 % 12;
+  if (f.h24) snprintf(tm, sizeof tm, "%02d:%02d", h12, cv.minute);
+  else snprintf(tm, sizeof tm, "%d:%02d", h12, cv.minute);
+  int y = 26;
+  const int block_h = gfx::digits::height(kSmartScale);
+  if (f.pause == 0) {
+    int scale = kSmartScale;
+    const int room = L::CONTENT_W - (f.h24 ? 0 : 84);  // 12 h: the AM / PM label sits right of the digits
+    while (scale > 1 && gfx::digits::width(tm, scale) > room) scale--;
+    const int dw = gfx::digits::width(tm, scale);
+    gfx::digits::draw(p.target(), L::MARGIN, y + (block_h - gfx::digits::height(scale)) / 2, scale, tm);
+    if (!f.h24) p.text(L::MARGIN + dw + 14, y + (block_h - gfx::digits::height(scale)) / 2 + 6, pm ? "PM" : "AM", Font::LargeBold);
+  } else {
+    char t[64];
+    p.fit(Q::pause_text((Q::Pause)f.pause), Font::LargeBold, L::CONTENT_W, t, sizeof t);
+    p.text(L::MARGIN, y + 8, t, Font::LargeBold);
+    snprintf(d, sizeof d, "Went to sleep at %s%s", tm, f.h24 ? "" : pm ? " PM" : " AM");
+    p.text(L::MARGIN, y + 8 + p.line_h(Font::LargeBold) + 8, d, Font::Body);
+  }
+  y += block_h + 14;
+  // weekday, date and the notification badge (nothing at all for a count of 0)
+  {
+    const int avail = L::CONTENT_W - (ex->notif > 0 ? 130 : 0);
+    const int mi = (cv.month - 1 + 12) % 12;
+    snprintf(d, sizeof d, "%s, %d %s", kDayNames[cv.weekday % 7], cv.day, kMonthNames[mi]);
+    if (p.text_width(d, Font::LargeBold) > avail) snprintf(d, sizeof d, "%s, %d %s", kDayNames[cv.weekday % 7], cv.day, kMonths[mi]);
+    if (p.text_width(d, Font::LargeBold) > avail) snprintf(d, sizeof d, "%s %d %s", kDays[cv.weekday % 7], cv.day, kMonths[mi]);
+    char fit[96];
+    p.fit(d, Font::LargeBold, avail, fit, sizeof fit);
+    p.text(L::MARGIN, y, fit, Font::LargeBold);
+    if (ex->notif > 0) draw_badge(p, L::RIGHT_X, y + (p.line_h(Font::LargeBold) - p.line_h(Font::BodyBold) - 6) / 2, ex->notif);
+  }
+  y += p.line_h(Font::LargeBold) + 16;
+  p.target().hline(L::MARGIN, y, L::CONTENT_W, 2);
+  y += 18;
+
+  // weather and AQI
+  net::openmeteo::Weather w;
+  const bool have_w = net::openmeteo::load_weather(w);
+  ex->wf = have_w ? (w.fetched > 0 ? w.fetched : 1) : 0;
+  section_label(p, y, "Weather", have_w ? w.place.name : "");
+  y += p.line_h(Font::SmallBold) + 10;
+  if (have_w) {
+    char u[8];
+    sys::settings::get_str("weather.units", u, sizeof u);
+    w = net::openmeteo::convert(w, !strcmp(u, "us"));
+    gfx::draw_icon(p.target(), L::MARGIN, y + 4, net::openmeteo::wmo_icon(w.now_code), 2);
+    const int tx = L::MARGIN + 48 + 18;
+    char t[24];
+    snprintf(t, sizeof t, "%d\xC2\xB0%s", (int)(w.t + (w.t < 0 ? -0.5 : 0.5)), w.us ? "F" : "C");
+    p.text(tx, y, t, Font::LargeBold);
+    char lbl[40];
+    p.fit(net::openmeteo::wmo_label(w.now_code), Font::Body, L::RIGHT_X - tx - 150, lbl, sizeof lbl);
+    p.text(tx, y + p.line_h(Font::LargeBold), lbl, Font::Body);
+    if (w.n > 0) {
+      char hl[40];
+      snprintf(hl, sizeof hl, "High %d\xC2\xB0", w.days[0].hi);
+      p.text_right(L::RIGHT_X, y + 2, hl, Font::BodyBold);
+      snprintf(hl, sizeof hl, "Low %d\xC2\xB0", w.days[0].lo);
+      p.text_right(L::RIGHT_X, y + 2 + p.line_h(Font::BodyBold) + 2, hl, Font::BodyBold);
+    }
+    const int blk = p.line_h(Font::LargeBold) + p.line_h(Font::Body);
+    y += (blk > 56 ? blk : 56) + 14;
+    char key[8], aq[96], fit[96];
+    sys::settings::get_str("weather.aqi", key, sizeof key);
+    const net::airquality::Scale sc = net::airquality::scale_from_key(key);
+    if (w.aq.have && net::airquality::value(w.aq, sc) >= 0) net::airquality::format_line(w.aq, sc, aq, sizeof aq);
+    else snprintf(aq, sizeof aq, "AQI: no data");
+    p.fit(aq, Font::BodyBold, L::CONTENT_W, fit, sizeof fit);
+    p.text(L::MARGIN, y, fit, Font::BodyBold);
+  } else {
+    p.text(L::MARGIN, y, "Weather: no data", Font::BodyBold);
+    y += p.line_h(Font::BodyBold) + 8;
+    p.text(L::MARGIN, y, "AQI: no data", Font::BodyBold);
+  }
+  y += p.line_h(Font::BodyBold) + 18;
+  p.target().hline(L::MARGIN, y, L::CONTENT_W, 2);
+  y += 18;
+
+  // the two newest headlines
+  using net::feeds::Headline;
+  Headline hd[2];
+  int n = 0;
+  int64_t nf = 0;
+  const bool have_n = net::feeds::load_news(hd, 2, &n, &nf) && n > 0;
+  ex->nf = have_n ? (nf > 0 ? nf : 1) : 0;
+  section_label(p, y, "News", "");
+  y += p.line_h(Font::SmallBold) + 10;
+  const int bottom = content_bottom(p);
+  if (!have_n) {
+    p.text(L::MARGIN, y, "News: no data", Font::BodyBold);
+  } else {
+    for (int i = 0; i < n && i < 2; i++) {
+      if (y + 2 * p.line_h(Font::LargeBold) + p.line_h(Font::Small) > bottom) break;
+      y = wrap(p, L::MARGIN, y, L::CONTENT_W, hd[i].title, Font::LargeBold, 2);
+      char src[96], age[32];
+      if (hd[i].time > 0 && ex->at > 0) {
+        timeutil::format_age(ex->at, hd[i].time, age, sizeof age);
+        snprintf(src, sizeof src, "%s%s%s", hd[i].source, kDot, age);
+      } else {
+        snprintf(src, sizeof src, "%s", hd[i].source);
+      }
+      char fit[96];
+      p.fit(src, Font::Small, L::CONTENT_W, fit, sizeof fit);
+      p.text(L::MARGIN, y, fit, Font::Small);
+      y += p.line_h(Font::Small) + 22;
+    }
+  }
+
+  // footer
+  char foot[96];
+  const int64_t newest = ex->wf > ex->nf ? ex->wf : ex->nf;
+  if (f.pause) {
+    if (f.pct >= 0) snprintf(foot, sizeof foot, "paused%s%d%%", kDot, f.pct);
+    else snprintf(foot, sizeof foot, "paused");
+  } else if (f.quiet15) {
+    snprintf(foot, sizeof foot, "quiet hours%severy 15 min", kDot);
+  } else {
+    char age[48];
+    if (newest <= 1) snprintf(age, sizeof age, "not updated yet");
+    else {
+      char a[32];
+      timeutil::format_age(ex->at, newest, a, sizeof a);
+      snprintf(age, sizeof age, "updated %s", a);
+    }
+    if (f.offline) snprintf(foot, sizeof foot, "%s%soffline", age, kDot);
+    else if (f.pct >= 0) snprintf(foot, sizeof foot, "%s%s%d%%", age, kDot, f.pct);
+    else snprintf(foot, sizeof foot, "%s", age);
+  }
+  const int fy = footer_y(p);
+  p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
+  char fit[96];
+  p.fit(foot, Font::Small, L::CONTENT_W, fit, sizeof fit);
+  p.text_centered(L::SCREEN_W / 2, fy, fit, Font::Small);
+}
+
+SmartExtra gather_smart(int64_t now) {
+  SmartExtra e;
+  e.at = Q::clock_shown_time(now);
+  e.notif = count_notifications(now);
+  return e;
+}
+
+int64_t page_clock_unset(Painter& p) {
+  const int y = header(p, "Clock");
+  empty_page(p, y, "Clock not set", "Set it in Settings > Time, or sync over Wi-Fi.");
+  return 0;
+}
+
+// ---- the saved record in NVS sw.lk_base, with a 16 bit checksum of the body:
+//   Clock: "1,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<check>"
+//   Smart: "2,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<utc_at>,<notif>,<weather_stamp>,<news_stamp>,<check>"
+constexpr const char* kBaseKey = "lk_base";
+uint32_t base_check(const char* body) {
+  uint32_t h = 2166136261u;  // FNV-1a
+  for (; *body; body++) h = (h ^ (uint8_t)*body) * 16777619u;
+  return h & 0xFFFFu;
+}
+void base_body(const ClockFrame& f, char* out, size_t cap) {
+  snprintf(out, cap, "1,%lld,%d,%d,%u,%d,%d", (long long)f.local_min, f.pct, f.h24 ? 1 : 0, (unsigned)f.pause, f.quiet15 ? 1 : 0,
+           f.offline ? 1 : 0);
+}
+void smart_body(const ClockFrame& f, const SmartExtra& e, char* out, size_t cap) {
+  snprintf(out, cap, "2,%lld,%d,%d,%u,%d,%d,%lld,%d,%lld,%lld", (long long)f.local_min, f.pct, f.h24 ? 1 : 0, (unsigned)f.pause,
+           f.quiet15 ? 1 : 0, f.offline ? 1 : 0, (long long)e.at, e.notif, (long long)e.wf, (long long)e.nf);
 }
 
 }  // namespace
 
 bool custom() { return Q::mode() != Q::Mode::Ship; }
+
+int smart_headline_lines(const char* title, int width_px, char (*lines)[200]) {
+  Painter p(hal::display::fb());
+  return wrap_lines(p, width_px, title, Font::LargeBold, 2, lines);
+}
+int notification_count(int64_t now) { return count_notifications(now); }
 
 void prepare_for_sleep() {
   if (Q::mode() != Q::Mode::Book || !hal::fs::mounted()) return;
@@ -425,12 +733,104 @@ void footer_text(int64_t now, int64_t updated, bool offline, char* out, size_t c
   else snprintf(out, cap, "%s", age);
 }
 
+void save_baseline() {
+  const Q::Mode m = Q::mode();
+  if (!((g_last_kind == 1 && m == Q::Mode::Clock) || (g_last_kind == 2 && m == Q::Mode::Smart))) {
+    clear_baseline();
+    return;
+  }
+  char body[160], rec[200];
+  if (g_last_kind == 1) base_body(g_last_clock, body, sizeof body);
+  else smart_body(g_last_clock, g_last_extra, body, sizeof body);
+  snprintf(rec, sizeof rec, "%s,%u", body, (unsigned)base_check(body));
+  hal::kv::set("sw", kBaseKey, rec);
+}
+
+void clear_baseline() { hal::kv::del("sw", kBaseKey); }
+
+bool render_baseline() {
+  char rec[200];
+  if (!hal::kv::get("sw", kBaseKey, rec, sizeof rec)) return false;
+  int ver = 0;
+  if (sscanf(rec, "%d,", &ver) != 1) return false;
+  int pct = 0, h24 = 0, pause = 0, q15 = 0, off = 0, notif = 0;
+  long long lm = 0, at = 0, wf = 0, nf = 0;
+  unsigned chk = 0;
+  if (ver == 1) {
+    if (Q::mode() != Q::Mode::Clock) return false;
+    if (sscanf(rec, "%d,%lld,%d,%d,%d,%d,%d,%u", &ver, &lm, &pct, &h24, &pause, &q15, &off, &chk) != 8) return false;
+  } else if (ver == 2) {
+    if (Q::mode() != Q::Mode::Smart) return false;
+    if (sscanf(rec, "%d,%lld,%d,%d,%d,%d,%d,%lld,%d,%lld,%lld,%u", &ver, &lm, &pct, &h24, &pause, &q15, &off, &at, &notif, &wf, &nf,
+               &chk) != 12)
+      return false;
+    if (at <= 0 || notif < 0 || notif > 100000 || wf < 0 || nf < 0) return false;
+  } else {
+    return false;
+  }
+  if (lm <= 0 || pct < -1 || pct > 100 || (h24 != 0 && h24 != 1) || pause < 0 || pause > 3 || (q15 != 0 && q15 != 1) ||
+      (off != 0 && off != 1))
+    return false;
+  ClockFrame f;
+  f.local_min = lm;
+  f.pct = pct;
+  f.h24 = h24 != 0;
+  f.pause = (uint8_t)pause;
+  f.quiet15 = q15 != 0;
+  f.offline = off != 0;
+  SmartExtra e;
+  e.at = at;
+  e.notif = notif;
+  e.wf = wf;
+  e.nf = nf;
+  char body[160];
+  if (ver == 1) base_body(f, body, sizeof body);
+  else smart_body(f, e, body, sizeof body);
+  if (base_check(body) != chk) return false;
+  char again[200];
+  snprintf(again, sizeof again, "%s,%u", body, chk);
+  if (strcmp(again, rec) != 0) return false;  // trailing garbage or a non-canonical number
+  Painter p(hal::display::fb());
+  p.target().clear();
+  if (ver == 1) {
+    render_clock(p, f);
+    return true;
+  }
+  render_smart(p, f, &e);
+  // The caches must still be the ones the frame on the glass was drawn from (a fetch or the user may have changed them).
+  return e.wf == wf && e.nf == nf;
+}
+
+bool redraw_if_paused(int64_t now) {
+  const Q::Mode m = Q::mode();
+  if (!((g_last_kind == 1 && m == Q::Mode::Clock) || (g_last_kind == 2 && m == Q::Mode::Smart)) || g_last_clock.pause != 0 ||
+      Q::clock_pause() == Q::Pause::None)
+    return false;
+  draw({g_last_clock.offline}, now);
+  return true;
+}
+
 void draw(const View& v, int64_t now) {
   Painter p(hal::display::fb());
   p.target().clear();
+  g_last_kind = 0;
+  if (Q::mode() == Q::Mode::Clock && now > 0) {
+    g_last_clock = gather_clock(now, v.offline);
+    g_last_kind = 1;
+    render_clock(p, g_last_clock);
+    return;
+  }
+  if (Q::mode() == Q::Mode::Smart && now > 0) {
+    g_last_clock = gather_clock(now, v.offline);
+    g_last_extra = gather_smart(now);
+    g_last_kind = 2;
+    render_smart(p, g_last_clock, &g_last_extra);
+    return;
+  }
   int64_t updated = now;
   switch (Q::mode()) {
-    case Q::Mode::Clock: updated = page_clock(p, now); break;
+    case Q::Mode::Clock:
+    case Q::Mode::Smart: updated = page_clock_unset(p); break;
     case Q::Mode::Todo: updated = page_todo(p, now); break;
     case Q::Mode::Reminders: updated = page_reminders(p, now); break;
     case Q::Mode::GitHub: updated = page_github(p, now); break;
@@ -441,10 +841,6 @@ void draw(const View& v, int64_t now) {
   }
   char f[96];
   footer_text(now, updated, v.offline, f, sizeof f);
-  if (Q::mode() == Q::Mode::Clock && now > 0 && Q::clock_quiet_fallback(now)) {
-    // Quiet hours: the clock only updates every 15 minutes; say so where the other pages say how fresh they are.
-    snprintf(f, sizeof f, "quiet hours%severy 15 min", kDot);
-  }
   const int fy = footer_y(p);
   p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
   char fit[96];

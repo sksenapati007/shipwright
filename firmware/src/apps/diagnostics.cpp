@@ -18,6 +18,7 @@
 #include "hal/kv.h"
 #include "hal/ota.h"
 #include "hal/power.h"
+#include "hal/display_seed.h"
 #include "sys/bootcommit.h"
 #include "sys/perf.h"
 #include "sys/powerlog.h"
@@ -157,12 +158,19 @@ Flow Diagnostics::boot() {
   char shown[16] = "";
   const bool first = !(hal::kv::get("sw", "shown_ver", shown, sizeof shown) && !strcmp(shown, version::VERSION));
   if (panel_ok_) {
+    // Phase 9.5 C1: a caller that knows the frame on the glass seeds the display with it and gets a Fast first frame.
+    bool seeded = false;
+    if (ff_.baseline && !first && !pol_->config().invert && !pol_->unresponsive() && ff_.baseline())
+      seeded = hal::display::seed_baseline();
     if (boot_draw_) boot_draw_();
     else draw();
-    const display::Result r = pol_->show(first ? Mode::Deep : Mode::Clean);
-    first_refresh_ok_ = r == display::Result::Drawn;
-    logf("display: first refresh %s (%s), %lu faults", first_refresh_ok_ ? "ok" : "FAIL", first ? "Deep" : "Clean",
-         (unsigned long)pol_->faults());
+    const Mode want = seeded ? Mode::Fast : first ? Mode::Deep : Mode::Clean;
+    const display::Result r = pol_->show(want);
+    // NoChange (Fast with a frame equal to the one on the glass): nothing was driven, nothing can have hung.
+    first_refresh_ok_ = r == display::Result::Drawn || (seeded && r == display::Result::NoChange);
+    if (ff_.done) ff_.done(pol_->last_mode(), r == display::Result::Drawn);
+    logf("display: first refresh %s (%s), %lu faults", first_refresh_ok_ ? "ok" : "FAIL",
+         seeded ? "Fast" : first ? "Deep" : "Clean", (unsigned long)pol_->faults());
     if (first_refresh_ok_ && first) hal::kv::set("sw", "shown_ver", version::VERSION);
   }
 

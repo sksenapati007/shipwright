@@ -177,6 +177,8 @@ void test_lock_screen_keys_validate() {
   TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(ok, strlen(ok), &p)));
   const char* bad = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"hologram\"}}";
   TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(bad, strlen(bad), &p))) != 0);
+  const char* smart = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"smart\"}}";
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(smart, strlen(smart), &p)));
 }
 
 void test_build_saves_whitelisted_settings_and_no_secrets() {

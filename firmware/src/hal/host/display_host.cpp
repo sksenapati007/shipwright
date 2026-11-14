@@ -3,12 +3,16 @@
 
 #include <deque>
 
+#include "hal/display_seed.h"
+#include "hal/host/display_seed_hooks.h"
 #include "hal/host/hooks.h"
 
 namespace {
 constexpr int kW = 800, kH = 480, kRow = kW / 8, kSize = kRow * kH;
 uint8_t g_fb[kSize], g_prev[kSize];
 bool g_init = false, g_asleep = true, g_fault = false;
+int g_seeds = 0;
+uint8_t g_seeded[kSize];
 hal::display::Ctl g_ctl = hal::display::Ctl::SSD1677;
 uint8_t g_ver = 0;
 std::vector<hal::host::DisplayCall> g_calls;
@@ -46,6 +50,7 @@ void display_reset() {
   g_init = false;
   g_asleep = true;
   g_fault = false;
+  g_seeds = 0;
   g_ctl = display::Ctl::SSD1677;
   g_ver = 0;
   g_calls.clear();
@@ -60,6 +65,8 @@ void display_set_controller(display::Ctl ctl, uint8_t ver_id) {
 void display_script_busy(uint32_t busy_ms, bool ok) { g_script.push_back({busy_ms, ok}); }
 void display_set_fault_latched(bool v) { g_fault = v; }
 bool display_is_asleep() { return g_asleep; }
+int display_seed_calls() { return g_seeds; }
+const uint8_t* display_seeded_frame() { return g_seeds ? g_seeded : nullptr; }
 }  // namespace hal::host
 
 namespace hal::display {
@@ -108,6 +115,13 @@ bool apply_tuning(const uint8_t* blob, size_t n) {
   bool ok = blob != nullptr && n == 112 && g_ctl == Ctl::SSD1677;
   g_calls.push_back({hal::host::DisplayCall::Tuning, Mode::Fast, 0, 0, 0, 0, 0, ok});
   return ok;
+}
+bool seed_baseline() {
+  ensure();
+  memcpy(g_prev, g_fb, kSize);
+  memcpy(g_seeded, g_fb, kSize);
+  g_seeds++;
+  return true;
 }
 bool fault_latched() { return g_fault; }
 }  // namespace hal::display
