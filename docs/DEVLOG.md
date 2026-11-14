@@ -170,9 +170,14 @@ Port: `/dev/cu.usbmodem101` (another USB socket than the docs' `1101`). Nothing 
 | 2 | `backup --verify-existing backup/x4s3-backup-1.bin` | **Passed** in 2 min 16 s. Every region except nvs matches. Kept as the original backup (sha256 978295b0..., in `shipwright/backups/98-c3-77-be-8c-b4/`, git-ignored). |
 | 3 | Manual download mode (GPIO0) | **Not reproducible.** First try: "off" in CrossPoint is deep sleep, so pressing Power with the key held only woke CrossPoint (the held key cycled the Home menu). Second try: key held, esptool USB hard reset, then a probe with `--before no-reset`: no download mode, CrossPoint started. The ESP32-S3 reads GPIO0 only at a full chip reset (power-on, brown-out). RECOVERY.md step 4 changed back to UNVERIFIED. |
 | — | Automatic USB download | **Verified** five times (check, backup, the reset test). This is the recovery path of RECOVERY.md step 2. |
-| 4 | Install the bring-up image | Not done yet. Waiting for the owner's OK. |
+| 4 | `install` bring-up image (`dist/shipwright-x4c-bringup.bin`, sha256 65fd6e07...) | **Written to app1** with the owner's OK. app0 (CrossPoint) not touched. |
+| 5 | First boot of app1 | **Rolled back.** I opened the serial port to capture the log during the 5 s self-test. On macOS this caused a USB chip reset, the bootloader marked seq 6 ABORTED and started CrossPoint. The rollback worked as designed. Log before the reset: UC8279 VER id 0x68, full refresh about 1338 ms, partial about 487 ms, RTC set. |
+| 6 | `select app1` (owner's OK), no serial port open | **Passed.** Diagnostics: firmware 0.0.1 board x4c, app1 running, UC8279 id 0x68 ok, battery 100 % 4357 mV charging, RTC 2026-11-14 14:54 UTC ok, SD mounted 14709 MB free, heap free 290 KB (largest 231 KB), PSRAM free 7953 KB, NVS 413 free entries, self-test PASS. All keys work. |
+| 7 | Key response | **Slow** (owner report). Cause below. |
 
 Lessons:
+- Do not open the serial port while a new image is in its 5 s self-test. On macOS the port open resets the chip, and the bootloader rolls back.
+- Slow keys on the bring-up Diagnostics screen. Each key press gives two panel refreshes: one on key-down (the pressed box is drawn), one on key-up (the short press is delivered on release). Each refresh is about 0.5 s on the UC8279, and every 8th refresh is a Clean refresh of about 1.3 s. Key polling stops while the panel refreshes. The full image has one refresh for each press, but it also delivers the short press on release.
 - When the port is absent, the device is asleep. Press Power and retry (RECOVERY.md step 3).
 - The owner's earlier recovery from SnailOS most likely used the automatic USB method, not the GPIO0 key.
 
