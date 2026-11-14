@@ -209,28 +209,30 @@ def test_stocks_configured_copy_lints_clean(configured):
     lint_clean(configured)
 
 
-def test_stocks_unset_source_message(tmp_path):
-    golden("stocks_unset", ST, "", tmp_path)
+def test_stocks_default_source_is_yahoo_no_key():
+    src = open(ST).read()
+    assert 'DEFAULT_SOURCE = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=5m&range=1d"' in src
+    assert 'local SOURCE = ""' in src
 
 
 def test_stocks_chart_golden(configured, tmp_path):
-    got = golden("stocks_chart", configured, "ok,wait:300", tmp_path, "--fixtures", FIXTURES)
+    got = golden("stocks_chart", configured, "ok,wait:300,ok", tmp_path, "--fixtures", FIXTURES)
     assert got[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 def test_stocks_second_page_golden(configured, tmp_path):
-    golden("stocks_page2", configured, "ok,wait:300,right,ok,wait:300", tmp_path, "--fixtures", FIXTURES)
+    golden("stocks_page2", configured, "ok,wait:300,ok,right", tmp_path, "--fixtures", FIXTURES)
 
 
 def test_stocks_paging_changes_symbol(configured, tmp_path):
-    a = shot(configured, str(tmp_path / "a.png"), "ok,wait:300", "--fixtures", FIXTURES)
-    b = shot(configured, str(tmp_path / "b.png"), "ok,wait:300,right", "--fixtures", FIXTURES)
+    a = shot(configured, str(tmp_path / "a.png"), "ok,wait:300,ok", "--fixtures", FIXTURES)
+    b = shot(configured, str(tmp_path / "b.png"), "ok,wait:300,ok,right", "--fixtures", FIXTURES)
     assert digest(a) != digest(b)
 
 
 def test_stocks_offline_shows_error_not_chart(configured, tmp_path):
-    chart = shot(configured, str(tmp_path / "a.png"), "ok,wait:300", "--fixtures", FIXTURES)
-    off = shot(configured, str(tmp_path / "b.png"), "ok,wait:300")  # no fixtures: every fetch is offline
+    chart = shot(configured, str(tmp_path / "a.png"), "ok,wait:300,ok", "--fixtures", FIXTURES)
+    off = shot(configured, str(tmp_path / "b.png"), "ok,wait:300,ok")  # no fixtures: every fetch is offline
     assert digest(chart) != digest(off)
 
 
