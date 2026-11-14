@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sys/log.h"
+
 namespace reader {
 
 bool FsBookSource::open(const char* path) {
@@ -82,11 +84,22 @@ int32_t FsCacheStorage::readAt(const char* name, uint32_t offset, void* dst, uin
     char p[160];
     if (!path_of(name, "", p, sizeof p)) return -1;
     rf_ = hal::fs::open(p, "r");
-    if (!rf_) return -1;
+    if (!rf_) {
+      SW_LOG("reader: cache open %s failed", p);
+      return -1;
+    }
     strcpy(rname_, name);
   }
-  if (!hal::fs::seek(rf_, offset)) return -1;
-  return (int32_t)hal::fs::read(rf_, dst, len);
+  if (!hal::fs::seek(rf_, offset)) {
+    SW_LOG("reader: cache seek %s @%lu failed (size %lu)", name, (unsigned long)offset,
+           (unsigned long)hal::fs::size(rf_));
+    return -1;
+  }
+  const int32_t got = (int32_t)hal::fs::read(rf_, dst, len);
+  if (got != (int32_t)len)
+    SW_LOG("reader: cache read %s @%lu: %ld of %lu bytes (size %lu)", name, (unsigned long)offset, (long)got,
+           (unsigned long)len, (unsigned long)hal::fs::size(rf_));
+  return got;
 }
 
 void FsCacheStorage::abort_write() {

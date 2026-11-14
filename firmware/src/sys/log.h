@@ -13,13 +13,21 @@ namespace sys {
 constexpr uint32_t LOG_MAX_BYTES = 256 * 1024;
 constexpr uint32_t LOG_KEEP_BYTES = 128 * 1024;
 
+// Optional live copy of every log line (the device sets it to the serial log; tests may set their own).
+using LogSink = void (*)(const char* line);
+inline LogSink& log_sink() {
+  static LogSink s = nullptr;
+  return s;
+}
+
 inline void log_line(const char* fmt, ...) {
-  if (!hal::fs::mounted()) return;
   char msg[200];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(msg, sizeof msg, fmt, ap);
   va_end(ap);
+  if (log_sink()) log_sink()(msg);
+  if (!hal::fs::mounted()) return;
   char line[240];
   snprintf(line, sizeof line, "%lu %s\n", (unsigned long)hal::clock::millis(), msg);
   hal::fs::File* f = hal::fs::open("/log.txt", "a");

@@ -50,6 +50,7 @@
 #include "sys/reset.h"
 #include "sys/safemode.h"
 #include "sys/settings.h"
+#include "sys/log.h"
 #include "sys/perf.h"
 #include "sys/sleep.h"
 #include "sys/timeutil.h"
@@ -436,6 +437,7 @@ void request_clean() {
 bool has_card() { return hal::fs::mounted(); }
 void set_log(Diagnostics::LogFn f) {
   g_log = f;
+  sys::log_sink() = f;  // SW_LOG lines (also kept in /log.txt) reach the serial log too
   dg().set_log(f);
 }
 

@@ -6,6 +6,7 @@
 
 #include "hal/power.h"
 #include "sys/fsutil.h"
+#include "sys/log.h"
 #include "sys/perf.h"
 #include "sys/settings.h"
 #include "sys/watchdog.h"
@@ -478,7 +479,10 @@ Err Session::build_chapter(uint16_t spine, const char* name, uint32_t gen) {
   index_.reset();
   scratch_.reset();
   writer_ = PageCacheWriter();
-  if (!writer_.begin(cache_, name, gen, index_)) return Err::Io;
+  if (!writer_.begin(cache_, name, gen, index_)) {
+    SW_LOG("reader: cache write begin %s/%s failed", cache_.dir(), name);
+    return Err::Io;
+  }
   LayoutParams params;
   layout_params(&params);
   uint32_t pages = 0, chars = 0;
@@ -496,15 +500,19 @@ Err Session::build_chapter(uint16_t spine, const char* name, uint32_t gen) {
   }
   scratch_.reset();
   if (st != BookStatus::Ok) {
+    SW_LOG("reader: chapter %u layout: %s (%lu pages)", (unsigned)spine, freeink::book::bookStatusName(st),
+           (unsigned long)pages);
     cache_.abort_write();
     return map_status(st);
   }
   if (writer_.failed()) {
+    SW_LOG("reader: cache write %s failed after %lu pages", name, (unsigned long)pages);
     cache_.abort_write();
     return Err::Io;
   }
   writer_.setTotalChars(chars);
   if (!writer_.finish()) {
+    SW_LOG("reader: cache finish %s failed", name);
     cache_.abort_write();
     return Err::Io;
   }
@@ -523,6 +531,8 @@ Err Session::enter_chapter(uint16_t spine) {
   reader_ = PageCacheReader();
   strcpy(cache_name_, name);
   BookStatus st = reader_.open(cache_, cache_name_, gen, index_);
+  if (st != BookStatus::Ok && st != BookStatus::NotFound)
+    SW_LOG("reader: cache %s open: %s, rebuilding", cache_name_, freeink::book::bookStatusName(st));
   if (st != BookStatus::Ok || reader_.isPartial()) {
     // Missing, stale (wrong generation) or damaged: rebuild. The app paints "Working..." first, but only for a
     // chapter big enough that its layout takes a noticeable time: a small chapter lays out faster than the extra
@@ -531,6 +541,7 @@ Err Session::enter_chapter(uint16_t spine) {
     if (build_hook_ && big) build_hook_(build_hook_ctx_);
     Err e = build_chapter(spine, cache_name_, gen);
     if (e != Err::Ok) {
+      SW_LOG("reader: chapter %u build failed: %s", (unsigned)spine, err_text(e));
       cache_name_[0] = 0;
       return e;
     }
@@ -538,6 +549,7 @@ Err Session::enter_chapter(uint16_t spine) {
     reader_ = PageCacheReader();
     st = reader_.open(cache_, cache_name_, gen, index_);
     if (st != BookStatus::Ok) {
+      SW_LOG("reader: cache %s reopen after build: %s", cache_name_, freeink::book::bookStatusName(st));
       cache_name_[0] = 0;
       return st == BookStatus::OutOfMemory ? Err::NoMemory : Err::Io;
     }
@@ -558,6 +570,9 @@ Err Session::page(PagePos at, freeink::book::Page* out) {
   if (at.page >= reader_.pageCount()) return Err::Range;
   scratch_.reset();
   BookStatus st = reader_.readPage(at.page, scratch_, out);
+  if (st != BookStatus::Ok)
+    SW_LOG("reader: page %u/%u of chapter %u (%s): %s", (unsigned)at.page, (unsigned)reader_.pageCount(),
+           (unsigned)at.spine, cache_name_, freeink::book::bookStatusName(st));
   return st == BookStatus::Ok ? Err::Ok : (st == BookStatus::OutOfMemory ? Err::NoMemory : Err::Io);
 }
 
