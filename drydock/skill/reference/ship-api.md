@@ -158,6 +158,8 @@ end
 | `ship.refresh("fast" or "clean")` | Waveform hint for the next paint |
 | `ship.now()` | Unix seconds |
 | `ship.random(n)` | Integer from 1 to `n` (1..2147483647, anything else raises), every value equally likely. Backed by the hardware random number generator on the device and by a seeded generator in Drydock, so `--seed N` repeats a run exactly. Call it from `press`, `pulse` or `later`, never from `render` (D040) |
+| `ship.tilt_enable(on)` | `true` asks the OS to power the tilt sensor (IMU) for this ship, `false` releases it. Returns whether the ship now holds it: `false` on a board without a sensor. The OS also releases it when the ship exits, on sleep and on error. Leave it off unless the ship steers by tilt: the sensor drains the battery |
+| `ship.tilt()` | `x, y`, each from -1 to 1: `x` is the roll left (-1) to right (1), `y` the pitch, back to forward. A small dead zone around the pose you held when you enabled it reads 0, and full scale is about 30 degrees. Returns `nil, nil` when the ship has not enabled tilt or the board has no sensor, so always test for `nil`. Poll it from `pulse` (250 ms floor), not from `render` |
 | `ship.date([t])` | `{year, month, day, hour, min, sec, wday}` in local time; `wday` is 1..7 with Sunday = 1 |
 | `ship.log(...)` | Serial log on the device, stderr in Drydock. `print` does the same |
 | `ship.exit()` | Leave the ship (calls `ship.dock` first) |
@@ -301,7 +303,9 @@ drydock run   ship.lua --keys "..." --out frames/ [--fixtures dir] [--time unix]
 drydock art   in.(jpg|png) out.sbm [--width 480]
 ```
 
-Keys: `up down left right ok back power`, `hold:KEY`, `wait:MS`, comma separated. `shot` and `run` are
+Keys: `up down left right ok back power`, `hold:KEY`, `wait:MS`, `tilt:ROLL[/PITCH]`, comma separated. `tilt:` sets the
+scripted device pose in degrees (`tilt:30` rolls right, `tilt:-30` left, `tilt:0/30` pitches) and waits 600 ms for the
+filter; a ship sees it through `ship.tilt()` once it called `ship.tilt_enable(true)`. `shot` and `run` are
 deterministic for a given `--seed` and `--time`.
 
 Lint rules (errors exit 1):

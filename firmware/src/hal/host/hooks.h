@@ -102,6 +102,13 @@ void ota_set_running(int bank);
 void ota_fail_next_otadata_readback(bool v);  // next otadata_write reports a readback mismatch
 bool ota_marked_valid();
 
+// ---- imu: constant scripted acceleration in g; read() answers only while the sensor is awake (hal/imu.h) ----
+void imu_set_present(bool v);
+void imu_set_accel(float ax, float ay, float az);
+bool imu_is_awake();
+int imu_start_count();  // wake transitions since reset
+int imu_stop_count();   // sleep transitions since reset
+
 // ---- usb ----
 void usb_set_state(usb::Msc s);
 void usb_set_host_suspended(bool v);

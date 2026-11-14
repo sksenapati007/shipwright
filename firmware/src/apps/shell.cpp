@@ -53,6 +53,7 @@
 #include "sys/log.h"
 #include "sys/perf.h"
 #include "sys/sleep.h"
+#include "sys/tilt.h"
 #include "sys/timeutil.h"
 #include "ui/chrome.h"
 #include "ui/widgets.h"
@@ -80,7 +81,7 @@ Diagnostics* g_diag = nullptr;
 Calibration g_cal;
 input::Keys g_keys;
 static bool g_clean_hint = false;  // the next draw is Clean (request_clean, lock-screen and flat-screen exits)
-uint32_t g_boot_ms = 0, g_last_activity = 0;
+uint32_t g_boot_ms = 0, g_last_activity = 0, g_tilt_seq = 0;
 const ui::Screen* g_last_top = nullptr;
 bool g_flat = false, g_flat_drawn = false, g_sleep_req = false;
 Diagnostics::LogFn g_log = nullptr;
@@ -449,6 +450,7 @@ void reset() {
   g_cal = Calibration();
   g_keys = input::Keys();
   g_boot_ms = g_last_activity = 0;
+  g_tilt_seq = sys::tilt::service::activity_seq();
   g_last_top = nullptr;
   g_flat = g_flat_drawn = g_sleep_req = false;
   g_sleep_kind = SleepKind::Power;
@@ -518,6 +520,7 @@ uint32_t idle_timeout_min() {
 [[noreturn]] void sleep_now(bool battery_flat) {
   harbor_stop();  // close the Server's .part file and release BLE before the card is unmounted
   lua::ship_screen::dock_for_sleep();  // a deep sleep ends the VM: ship.dock() is the last chance to ship.save
+  sys::tilt::service::shutdown();  // IMU to standby on idle timeout and power key
   const uint32_t id = screen_id(g_stack.top());
   sleepmgr::resume_save(id, id == kReader ? book_reader::resume_arg() : 0);
   if (!(battery_flat && g_flat_drawn) && !apps::alarmui::active()) {
@@ -699,6 +702,14 @@ Flow loop_once() {
   if (g_sleep_req && dg().self_test() != SelfTest::Pending) sleep_now();
   g_stack.tick();
   harbor_background_tick();
+  sys::tilt::service::tick();  // no-op unless the reader option or a ship holds the IMU
+  {  // a tilt gesture (or a steered game's tilt) is user activity: it keeps the idle sleep away
+    const uint32_t q = sys::tilt::service::activity_seq();
+    if (q != g_tilt_seq) {
+      g_tilt_seq = q;
+      g_last_activity = now;
+    }
+  }
   if (!usb_drive_active() && !wifi_transfer_active()) apps::pages::background_tick();
 
   sleepmgr::IdleIn in;

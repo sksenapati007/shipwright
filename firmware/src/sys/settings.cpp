@@ -35,6 +35,7 @@ const Def DEFS[] = {
     {"clock.24h", 0, nullptr},
     {"display.invert", 0, nullptr},
     {"keys.layout", 0, "default"},
+    {"reader.tilt", 0, nullptr},
 };
 
 struct Item {

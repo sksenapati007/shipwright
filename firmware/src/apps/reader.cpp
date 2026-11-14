@@ -30,6 +30,7 @@
 #include "sys/radio.h"
 #include "sys/readstats.h"
 #include "sys/settings.h"
+#include "sys/tilt.h"
 #include "sys/timeutil.h"
 #include "ui/chrome.h"
 #include "ui/layout.h"
@@ -395,7 +396,7 @@ void delete_mark(int i) {
 
 // ---------------------------------------------------------------------------------------------- menu
 
-enum Act : uint8_t { kResume, kChapters, kSearch, kAddMark, kMarks, kSize, kJustify, kClose, kEntry = 100 };
+enum Act : uint8_t { kResume, kChapters, kSearch, kAddMark, kMarks, kSize, kJustify, kTilt, kClose, kEntry = 100 };
 uint8_t g_acts[16 + MAX_MENU_ENTRIES];  // an Act, or kEntry + index into g_entries
 int g_nacts = 0;
 
@@ -409,10 +410,42 @@ void build_acts() {
   for (int i = 0; i < g_nentries; i++) g_acts[g_nacts++] = (uint8_t)(kEntry + i);
   g_acts[g_nacts++] = kSize;
   g_acts[g_nacts++] = kJustify;
+  g_acts[g_nacts++] = kTilt;
   g_acts[g_nacts++] = kClose;
 }
 
 const char* const kSizeNames[::reader::NUM_TEXT_SIZES] = {"Small", "Medium", "Large", "Extra large"};
+
+// Tilt to turn (phase 9.3): the reader holds the IMU only while the option is on and a page is on screen.
+bool g_tilt_on = false;
+namespace tilt = ::sys::tilt;
+void tilt_sync() {
+  // ponytail: roll about the long axis only, so portrait only, upgrade path: remap the axis for landscape.
+  const bool want = g_tilt_on && g_mode == Mode::Page && g_s.is_open() && !::reader::is_landscape(g_s.orientation());
+  if (want == tilt::service::held(tilt::service::Holder::Reader)) return;
+  if (want) {
+    tilt::service::hold(tilt::service::Holder::Reader);
+    (void)tilt::service::take_gesture();  // a gesture from before the page came back is stale
+  } else {
+    tilt::service::release(tilt::service::Holder::Reader);
+  }
+}
+void tilt_toggle() {
+  if (!tilt::service::available()) {
+    snprintf(g_note, sizeof g_note, "No tilt sensor");
+    shell::mark_dirty();
+    return;
+  }
+  if (::reader::is_landscape(g_s.orientation())) {
+    snprintf(g_note, sizeof g_note, "Tilt: portrait only");
+    shell::mark_dirty();
+    return;
+  }
+  g_tilt_on = !g_tilt_on;
+  sys::settings::set_bool("reader.tilt", g_tilt_on);
+  sys::settings::save();
+  shell::mark_dirty();
+}
 
 void open_menu() {
   build_acts();
@@ -526,6 +559,7 @@ void activate_menu() {
       break;
     case kSize: change_layout((g_s.size_index() + 1) % ::reader::NUM_TEXT_SIZES, g_s.justify()); return;
     case kJustify: change_layout(g_s.size_index(), !g_s.justify()); return;
+    case kTilt: tilt_toggle(); return;
     case kClose: shell::pop(); return;
     default: break;
   }
@@ -682,6 +716,10 @@ void menu_row(int i, sysui::Row* r, char*, size_t) {
       r->label = "Justify text";
       r->trail = g_s.justify() ? "on" : "off";
       break;
+    case kTilt:
+      r->label = "Tilt to turn";
+      r->trail = !tilt::service::available() ? "no sensor" : ::reader::is_landscape(g_s.orientation()) ? "portrait" : g_tilt_on ? "on" : "off";
+      break;
     case kClose: r->label = "Back to library"; break;
     default: break;
   }
@@ -776,6 +814,7 @@ void draw_error() {
 // ---------------------------------------------------------------------------------------------- screen
 
 void release_all() {
+  tilt::service::release(tilt::service::Holder::Reader);
   rn::close();
   g_selector.end();
   g_search.release();
@@ -839,6 +878,7 @@ void enter() {
     set_error(::reader::err_text(e));
     return;
   }
+  g_tilt_on = sys::settings::get_bool("reader.tilt");
   rn::open(g_s.id8(), g_s.title());  // overlay hook is only active while a store is open
   load_state();
   sys::readstats::set_tz(shell::load_tz());
@@ -859,9 +899,19 @@ void enter() {
   g_mode = Mode::Page;
   const bool located = relocate();
   g_cover_up = false;
+  tilt_sync();
   if (!located) return;
   save_state();
   shell::mark_dirty();
+}
+
+void tick() {
+  tilt_sync();
+  if (g_mode != Mode::Page) return;
+  const tilt::Gesture g = tilt::service::take_gesture();
+  if (g == tilt::Gesture::Next) turn(true);
+  else if (g == tilt::Gesture::Prev) turn(false);
+  tilt_sync();  // a turn can end in the error screen
 }
 
 void leave() {
@@ -872,7 +922,12 @@ void leave() {
   g_mode = Mode::Error;
 }
 
+void key_inner(input::Key k, bool held);
 void key(input::Key k, bool held) {
+  key_inner(k, held);
+  tilt_sync();
+}
+void key_inner(input::Key k, bool held) {
   switch (g_mode) {
     case Mode::Page:
       if (held) return;
@@ -1009,7 +1064,7 @@ void fill_top_bar(ui::chrome::TopBar* tb) {
   tb->show_clock = hal::clock::rtc_ok();
 }
 
-const ui::Screen reader_screen = {enter, key, nullptr, draw, leave};
+const ui::Screen reader_screen = {enter, key, tick, draw, leave};
 
 int32_t resume_arg() {
   if (!g_s.is_open()) return 0;

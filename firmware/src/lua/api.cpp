@@ -28,6 +28,7 @@ extern "C" {
 #include "sys/log.h"
 #include "sys/radio.h"
 #include "sys/secrets.h"
+#include "sys/tilt.h"
 
 // Lua errors are longjmps: no C++ object with a destructor may be alive across a call that can raise one (any
 // lua_push*/lua_new*/luaL_* that allocates). Each service below does its C++ work in a helper that returns before the
@@ -1267,6 +1268,29 @@ int ship_every(lua_State* L) {
   return 0;
 }
 
+// ship.tilt_enable(on): the ship asks the OS to power the IMU. No chip: stays off. Released in close() and on error.
+int ship_tilt_enable(lua_State* L) {
+  luaL_checktype(L, 1, LUA_TBOOLEAN);
+  if (lua_toboolean(L, 1)) sys::tilt::service::hold(sys::tilt::service::Holder::Ship);
+  else sys::tilt::service::release(sys::tilt::service::Holder::Ship);
+  lua_pushboolean(L, sys::tilt::service::held(sys::tilt::service::Holder::Ship) ? 1 : 0);
+  return 1;
+}
+
+// ship.tilt(): x (left/right roll) and y (forward/back pitch) in -1..1 with the dead zone applied, or nil, nil when the
+// ship has not enabled the IMU (or the board has none).
+int ship_tilt(lua_State* L) {
+  if (!sys::tilt::service::held(sys::tilt::service::Holder::Ship)) {
+    lua_pushnil(L);
+    lua_pushnil(L);
+    return 2;
+  }
+  sys::tilt::service::tick();  // 25 Hz rate-limited: current even if the shell loop has not sampled yet
+  lua_pushnumber(L, (lua_Number)sys::tilt::service::x());
+  lua_pushnumber(L, (lua_Number)sys::tilt::service::y());
+  return 2;
+}
+
 int ship_later(lua_State* L) {
   luaL_checktype(L, 1, LUA_TFUNCTION);
   if (g_later_n >= LATER_MAX) return luaL_error(L, "too many pending ship.later calls (%d)", LATER_MAX);
@@ -1341,7 +1365,7 @@ const luaL_Reg ship_funcs[] = {{"save", ship_save},       {"restore", ship_resto
                                {"every", ship_every},     {"later", ship_later},     {"fetch", ship_fetch},
                                {"account", ship_account}, {"link", ship_link},       {"refresh", ship_refresh},
                                {"now", ship_now},         {"date", ship_date},       {"exit", ship_exit},
-                               {"random", ship_random},
+                               {"random", ship_random},   {"tilt", ship_tilt},       {"tilt_enable", ship_tilt_enable},
                                {nullptr, nullptr}};
 
 void register_api(lua_State* L) {
@@ -1378,6 +1402,7 @@ void make_id(const char* path) {
 
 void fail_now() {
   g_failed = true;
+  sys::tilt::service::release(sys::tilt::service::Holder::Ship);
   snprintf(g_err, sizeof g_err, "%s", g_vm.err[0] ? g_vm.err : "unknown error");
 }
 
@@ -1500,6 +1525,7 @@ bool open(const char* path) {
 }
 
 void close() {
+  sys::tilt::service::release(sys::tilt::service::Holder::Ship);
   vm::close(g_vm);
   g_open = false;
   g_dl = nullptr;

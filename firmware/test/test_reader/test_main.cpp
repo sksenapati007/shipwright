@@ -2,6 +2,7 @@
 // Open gives cover then page 1; next/prev across a chapter boundary; menu to chapters jumps; bookmarks add, list,
 // jump, delete; size and justify keep the position; relaunch resumes at {spine, char}; Clean every clean_every pages;
 // progress written atomically on every page turn. Goldens: test/golden/reader_*.png (UPDATE_GOLDEN=1 rewrites).
+#include <math.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@
 #include "sys/settings.h"
 #include "sys/otadata.h"
 #include "sys/sleep.h"
+#include "sys/tilt.h"
 #include "version.h"
 
 extern "C" {
@@ -750,6 +752,137 @@ void test_missing_card_reports_cannot_open() {
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
 }
 
+// ---- tilt to turn (phase 9.3) ----
+namespace T = sys::tilt;
+static void set_lat(float lat) {
+  const float r = lat * 3.14159265f / 180.0f, p = 30 * 3.14159265f / 180.0f;
+  H::imu_set_accel(sinf(r), cosf(r) * sinf(p), cosf(r) * cosf(p));
+}
+static void tilt_menu_on() {  // menu > Tilt to turn (after Justify), then back to the page
+  tap(OK);
+  tap(PREV);  // wraps to the last row (Back to library)
+  tap(PREV);  // Tilt to turn
+  tap(OK);
+  tap(BACK);
+}
+void test_tilt_off_by_default_and_imu_not_held() {
+  boot_shell();
+  open_book("cover_book.epub");
+  TEST_ASSERT_FALSE(sys::settings::get_bool("reader.tilt"));
+  TEST_ASSERT_FALSE(T::service::held(T::service::Holder::Reader));
+  TEST_ASSERT_FALSE(H::imu_is_awake());
+}
+void test_tilt_switch_on_holds_and_a_tilt_turns_one_page() {
+  boot_shell();
+  open_book("cover_book.epub");
+  tilt_menu_on();
+  TEST_ASSERT_EQUAL((int)br::Mode::Page, (int)br::mode());
+  TEST_ASSERT_TRUE(sys::settings::get_bool("reader.tilt"));
+  TEST_ASSERT_TRUE(T::service::held(T::service::Holder::Reader));
+  TEST_ASSERT_TRUE(H::imu_is_awake());
+  tap(OK);
+  check_golden("reader_tilt_menu_on");
+  tap(BACK);
+  set_lat(0);
+  step(60);
+  const std::string w0 = first_word();
+  const uint32_t pg0 = br::page_at().page;
+  set_lat(40);
+  step(60);
+  TEST_ASSERT_EQUAL_UINT32(pg0 + 1, br::page_at().page);
+  TEST_ASSERT_TRUE(first_word() != w0);
+  step(200);  // the tilt is held: still one page
+  TEST_ASSERT_EQUAL_UINT32(pg0 + 1, br::page_at().page);
+  set_lat(0);
+  step(100);
+  set_lat(-40);
+  step(60);
+  TEST_ASSERT_EQUAL_UINT32(pg0, br::page_at().page);
+}
+void test_tilt_in_the_menu_does_nothing_and_releases() {
+  boot_shell();
+  open_book("cover_book.epub");
+  tilt_menu_on();
+  set_lat(0);
+  step(60);
+  tap(OK);  // menu
+  TEST_ASSERT_FALSE(T::service::held(T::service::Holder::Reader));
+  TEST_ASSERT_FALSE(H::imu_is_awake());
+  const uint32_t pg0 = br::page_at().page;
+  set_lat(40);
+  step(100);
+  TEST_ASSERT_EQUAL_UINT32(pg0, br::page_at().page);
+  TEST_ASSERT_EQUAL((int)br::Mode::Menu, (int)br::mode());
+  tap(BACK);
+  TEST_ASSERT_TRUE(T::service::held(T::service::Holder::Reader));
+}
+void test_tilt_switch_off_releases_and_leaving_releases() {
+  boot_shell();
+  open_book("cover_book.epub");
+  tilt_menu_on();
+  TEST_ASSERT_TRUE(H::imu_is_awake());
+  tilt_menu_on();  // second toggle: off
+  TEST_ASSERT_FALSE(sys::settings::get_bool("reader.tilt"));
+  TEST_ASSERT_FALSE(T::service::held(T::service::Holder::Reader));
+  TEST_ASSERT_FALSE(H::imu_is_awake());
+  set_lat(0);
+  step(60);
+  const uint32_t pg0 = br::page_at().page;
+  set_lat(40);
+  step(60);
+  TEST_ASSERT_EQUAL_UINT32(pg0, br::page_at().page);
+  tilt_menu_on();  // on again, then leave the book
+  TEST_ASSERT_TRUE(H::imu_is_awake());
+  tap(BACK);
+  TEST_ASSERT_FALSE(T::service::held(T::service::Holder::Reader));
+  TEST_ASSERT_FALSE(H::imu_is_awake());
+}
+void test_tilt_setting_persists_across_close_and_reopen() {
+  boot_shell();
+  open_book("cover_book.epub");
+  tilt_menu_on();
+  tap(BACK);
+  sys::settings::reset();
+  TEST_ASSERT_TRUE(sys::settings::load());
+  TEST_ASSERT_TRUE(sys::settings::get_bool("reader.tilt"));
+  open_book("cover_book.epub");
+  TEST_ASSERT_TRUE(T::service::held(T::service::Holder::Reader));
+  TEST_ASSERT_TRUE(H::imu_is_awake());
+}
+void test_tilt_without_a_sensor_says_so() {
+  boot_shell();
+  H::imu_set_present(false);
+  open_book("cover_book.epub");
+  tilt_menu_on();
+  TEST_ASSERT_FALSE(sys::settings::get_bool("reader.tilt"));
+  TEST_ASSERT_FALSE(T::service::held(T::service::Holder::Reader));
+}
+
+void test_tilt_page_turns_keep_the_device_awake_and_no_gesture_sleeps() {
+  boot_shell();
+  open_book("cover_book.epub");
+  tilt_menu_on();
+  step(3);
+  H::advance_ms(40000);  // past the boot guard
+  step(3);
+  for (int i = 0; i < 6; i++) {  // 6 turns, 90 s apart: 540 s, well over the 300 s idle timeout, no key at all
+    set_lat(0);
+    step(60);
+    H::advance_ms(90000);
+    set_lat(0);
+    step(60);
+    const uint32_t pg = br::page_at().page;
+    set_lat(40);
+    step(60);
+    TEST_ASSERT_TRUE_MESSAGE(br::page_at().page != pg || br::page_at().spine != 0, "tilt turned a page");
+    TEST_ASSERT_FALSE_MESSAGE(run_until_sleep(3), "tilt page turns are activity: no idle sleep");
+  }
+  set_lat(0);
+  step(60);
+  H::advance_ms(310000);  // no gesture for longer than the timeout: it sleeps
+  TEST_ASSERT_TRUE(run_until_sleep(3));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_open_gives_cover_then_page_one);
@@ -775,5 +908,12 @@ int main(int, char**) {
   RUN_TEST(test_txt_book_opens_and_pages);
   RUN_TEST(test_corrupt_state_file_reads_as_never_opened);
   RUN_TEST(test_missing_card_reports_cannot_open);
+  RUN_TEST(test_tilt_off_by_default_and_imu_not_held);
+  RUN_TEST(test_tilt_switch_on_holds_and_a_tilt_turns_one_page);
+  RUN_TEST(test_tilt_in_the_menu_does_nothing_and_releases);
+  RUN_TEST(test_tilt_switch_off_releases_and_leaving_releases);
+  RUN_TEST(test_tilt_setting_persists_across_close_and_reopen);
+  RUN_TEST(test_tilt_without_a_sensor_says_so);
+  RUN_TEST(test_tilt_page_turns_keep_the_device_awake_and_no_gesture_sleeps);
   return UNITY_END();
 }

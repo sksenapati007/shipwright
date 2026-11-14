@@ -37,6 +37,7 @@ const RULES: Record<string, Rule> = {
   'keys.layout': { t: 'enum', values: ['default', 'swap_sides', 'left_handed'] },
   'reader.font': { t: 'enum', values: ['mono', 'serif'] },
   'reader.spacing': { t: 'enum', values: ['normal', 'roomy'] },
+  'reader.tilt': { t: 'bool' },
   dock_url: { t: 'str', max: 200, url: true },
   'home.pins': { t: 'str', max: 200 },
   'browser.search': { t: 'str', max: 200 },

@@ -20,6 +20,7 @@
 #include "ui/dl.h"
 #include "ui/dl_render.h"
 #include "input/keys.h"
+#include "sys/tilt.h"
 
 namespace lua::ship_screen {
 namespace {
@@ -190,6 +191,7 @@ void key(input::Key k, bool held) {
 
 void tick() {
   if (!g_live || api::failed()) return;
+  sys::tilt::service::tick();  // idempotent with the shell loop's own call
   bool changed = false;
   if (g_painted && api::has_later()) {
     g_painted = false;

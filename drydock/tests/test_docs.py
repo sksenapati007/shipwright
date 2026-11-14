@@ -192,7 +192,7 @@ def test_reference_documents_every_ui_and_ship_call():
     for name in ("ui.heading", "ui.para", "ui.note", "ui.item", "ui.divider", "ui.space", "ui.picture", "ui.qr",
                  "ui.align", "ui.grid", "ui.hand", "ui.status", "ui.footer", "ui.hints", "ship.save", "ship.restore",
                  "ship.stash", "ship.every", "ship.later", "ship.fetch", "ship.account", "ship.link",
-                 "ship.refresh", "ship.now", "ship.date", "ship.random", "ship.log", "ship.exit", "ship.launch", "ship.press",
+                 "ship.refresh", "ship.now", "ship.date", "ship.random", "ship.tilt", "ship.tilt_enable", "ship.log", "ship.exit", "ship.launch", "ship.press",
                  "ship.pulse", "ship.render", "ship.dock"):
         assert name in text, "ship-api.md does not document %s" % name
 

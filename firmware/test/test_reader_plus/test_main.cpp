@@ -32,6 +32,7 @@
 #include "sys/settings.h"
 #include "sys/otadata.h"
 #include "sys/sleep.h"
+#include "sys/tilt.h"
 #include "version.h"
 
 extern "C" {
@@ -470,6 +471,25 @@ void test_highlight_survives_a_reopen_and_the_menu_shows_the_count() {
 
 // ---------------------------------------------------------------------------------------------- landscape
 
+// Tilt to turn reads the roll about the long axis, so it is portrait only (like Look up): landscape releases the IMU.
+void test_tilt_to_turn_is_portrait_only() {
+  boot_shell();
+  sys::settings::set_bool("reader.tilt", true);
+  open_book("epub3_nav.epub");
+  namespace T = sys::tilt::service;
+  TEST_ASSERT_TRUE(T::held(T::Holder::Reader));
+  menu_choose(M_LANDSCAPE);
+  step(3);
+  TEST_ASSERT_TRUE(reader::is_landscape(br::session().orientation()));
+  TEST_ASSERT_FALSE(T::held(T::Holder::Reader));
+  TEST_ASSERT_FALSE(H::imu_is_awake());
+  menu_choose(M_LANDSCAPE);  // back to portrait
+  step(3);
+  TEST_ASSERT_FALSE(reader::is_landscape(br::session().orientation()));
+  TEST_ASSERT_TRUE(T::held(T::Holder::Reader));
+  TEST_ASSERT_TRUE(H::imu_is_awake());
+}
+
 void test_menu_landscape_keeps_the_character_and_returns_to_the_same_page() {
   boot_shell();
   open_book("epub3_nav.epub");
@@ -534,14 +554,14 @@ void test_look_up_is_refused_in_landscape_and_the_menu_says_portrait() {
   tap(BACK);
 }
 
-// The full menu (12 rows with a TOC): stepping to the last row ("Back to library") scrolls it wholly above the
+// The full menu (13 rows with a TOC): stepping to the last row ("Back to library") scrolls it wholly above the
 // status/hint band; the golden shows the row whole (reviewed by eye).
 static void test_full_menu_last_row_is_not_clipped() {
   boot_shell();
   open_book("epub3_nav.epub");
   tap(OK);
   TEST_ASSERT_EQUAL((int)br::Mode::Menu, (int)br::mode());
-  for (int i = 0; i < 11; i++) tap(NEXT);
+  for (int i = 0; i < 12; i++) tap(NEXT);
   step(3);
   check_golden("reader_plus_menu_last_row");
   tap(BACK);
@@ -640,6 +660,7 @@ int main() {
   RUN_TEST(test_highlight_from_the_reader_is_stored_listed_and_jumpable);
   RUN_TEST(test_export_from_the_reader_menu_keeps_the_chapter_heading);
   RUN_TEST(test_highlight_survives_a_reopen_and_the_menu_shows_the_count);
+  RUN_TEST(test_tilt_to_turn_is_portrait_only);
   RUN_TEST(test_menu_landscape_keeps_the_character_and_returns_to_the_same_page);
   RUN_TEST(test_landscape_setting_applies_at_open);
   RUN_TEST(test_look_up_is_refused_in_landscape_and_the_menu_says_portrait);

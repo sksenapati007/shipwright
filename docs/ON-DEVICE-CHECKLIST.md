@@ -496,3 +496,25 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 - [ ] With USB connected, confirm a lock-screen timer (quiet) wake does not deep-sleep within seconds.
 - [ ] Optionally provoke one display timeout then reboot: the image should stay on Shipwright, with "latched fault ... ignored" in the serial log.
 - [ ] Confirm the on-device update erases sector by sector without a watchdog reset, and that a forced USB Drive start failure returns to the serial port.
+
+## Phase 9.3 (tilt input, T1 core)
+
+- [ ] IMU present: QMI8658 answers WHO_AM_I 0x05 at 0x6B on the shared I2C bus (SDA 39 / SCL 38). RTC (0x51) and battery gauge (0x63) still read correctly while the IMU is held and after it is released.
+- [ ] IMU sleeps when unheld: compare battery drain over an hour of reading with tilt off against the baseline; expect no change. Release on idle timeout and on the power key (deep sleep) puts it back in standby.
+- [ ] Deep-sleep current: measure it with tilt never used since boot, and after a reset (watchdog or restart) while tilt reading was on. Both must match the baseline: shutdown puts the IMU in standby on every deep sleep.
+- [ ] Calibrate axes: log the rest pose (lateral and pitch angle) when tilt is enabled, and the lateral angle at each fired gesture. Check that tilting the right edge down fires TiltNext; if the direction is reversed, flip Config.lateral_sign (and pitch_sign for games). Check the mount (imuSwapXY / imuFlipX) gives roll about the long axis on the lateral reading.
+- [ ] Calibrate thresholds on the real device: threshold 27 deg, rearm 12 deg, cooldown 600 ms, dead zone 6 deg, full scale 30 deg. Tune so one deliberate wrist tilt gives exactly one page, and a double-turn or a missed tilt is rare.
+- [ ] False triggers: walk with the device in hand, ride a bus/train, lie down reading on the side: no stray page turns (or note the posture that fails).
+- [ ] Rest re-capture: after a gesture, keep the new posture for 3 s (more than 12 deg but less than 27 deg from the old rest); confirm it becomes the new rest and the next tilt works from there. Holding the full tilt (27 deg or more) does not re-capture.
+- [ ] Read-rate: the SDK driver sets the output data rate; confirm 25 Hz polling from the main loop does not starve the UI or the watchdog during e-paper refreshes.
+
+## Phase 9.3 (tilt input, T2 reader and T3 Blockfall)
+
+- [ ] Reader: in the book menu, turn Tilt to turn on. Tilt the device to the right about 30 degrees. It must turn one page forward. Tilt it to the left. It must turn one page back. If the directions are reversed, flip lateral_sign in the tilt config.
+- [ ] Reader: turn Tilt to turn on and read with the device held normally. Check that a sleeping hand or a steady posture change does not turn pages by itself.
+- [ ] Reader: open the menu, then go back to the page. Tilt must do nothing in the menu and must work again on the page.
+- [ ] Reader: turn Tilt to turn on, close the book, and open it again. The option must still be on. Then turn it off and check that the IMU stops (battery drain check).
+- [ ] Blockfall: press Up on the start screen to switch tilt ON, press Ok to start, and roll the device left and right. The piece must move toward the roll, one column per step, faster with more angle. If the direction is wrong, the cause is the lateral_sign calibration from T1.
+- [ ] Blockfall: check the pause screen shows 'UP TILT ON/OFF'. Check that the sensor sleeps on pause, on game over and on exit.
+- [ ] Blockfall: check that gravity still feels like the normal level speed with tilt on, since the pulse is 250 ms.
+- [ ] Blockfall: check battery drain with tilt on.

@@ -11,6 +11,7 @@ void net_reset();
 void ble_reset();
 void ota_reset();
 void usb_reset();
+void imu_reset();
 
 void reset_all() {
   display_reset();
@@ -23,5 +24,6 @@ void reset_all() {
   ble_reset();
   ota_reset();
   usb_reset();
+  imu_reset();
 }
 }  // namespace hal::host

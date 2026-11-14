@@ -51,6 +51,7 @@ const K kKeys[] = {
     {"reader.font", T::Str, 0, 0, kFonts, false},
     {"reader.spacing", T::Str, 0, 0, kSpacing, false},
     {"reader.orientation", T::Str, 0, 0, kOrients, false},
+    {"reader.tilt", T::Bool, 0, 1, nullptr, false},
     {"dock_url", T::Str, 0, 200, nullptr, true},
     {"home.pins", T::Str, 0, 200, nullptr, false},
     {"browser.search", T::Str, 0, 200, nullptr, false},

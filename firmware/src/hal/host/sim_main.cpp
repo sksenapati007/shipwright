@@ -12,6 +12,7 @@
 //   --kv-limit N --ota-dir DIR. Without --sd the card is a fresh temp directory holding /ships/<ship>.lua and the
 //   art (*.sbm) next to it. Defaults are fixed (time 1700000000, seed 1) so output is byte-identical across runs.
 // Keys: up down left right ok back power, hold:KEY, wait:MS, comma separated. Exit: 0 ok, 1 ship error, 2 usage.
+#include <math.h>
 #include <climits>
 #include <filesystem>
 #include <stdio.h>
@@ -56,9 +57,10 @@ int usage() {
 }
 
 struct Token {
-  enum Kind { Press, Hold, Wait } kind;
+  enum Kind { Press, Hold, Wait, Tilt } kind;
   uint8_t mask;
   uint32_t ms;
+  float roll = 0, pitch = 0;
 };
 
 bool key_mask(const std::string& n, uint8_t* m) {
@@ -81,12 +83,22 @@ bool parse_keys(const std::string& s, std::vector<Token>* out) {
     std::string t = s.substr(i, j - i);
     i = j + 1;
     if (t.empty()) continue;
-    Token tk{Token::Press, 0, 0};
+    Token tk{Token::Press, 0, 0, 0, 0};
     if (t.compare(0, 5, "wait:") == 0) {
       char* e = nullptr;
       long v = strtol(t.c_str() + 5, &e, 10);
       if (*e || v < 0 || v > 3600000) return false;
-      tk = {Token::Wait, 0, (uint32_t)v};
+      tk = {Token::Wait, 0, (uint32_t)v, 0, 0};
+    } else if (t.compare(0, 5, "tilt:") == 0) {
+      // tilt:ROLL[,PITCH] in degrees: the scripted device pose. The commas split tokens, so the pitch is given as
+      // tilt:ROLL/PITCH.
+      char* e = nullptr;
+      float roll = strtof(t.c_str() + 5, &e), pitch = 0;
+      if (*e == '/') pitch = strtof(e + 1, &e);
+      if (*e || roll < -90 || roll > 90 || pitch < -90 || pitch > 90) return false;
+      tk = {Token::Tilt, 0, 0, 0, 0};
+      tk.roll = roll;
+      tk.pitch = pitch;
     } else if (t.compare(0, 5, "hold:") == 0) {
       if (!key_mask(t.substr(5), &tk.mask)) return false;
       tk.kind = Token::Hold;
@@ -145,6 +157,12 @@ void apply_token(const Token& t) {
     case Token::Wait:
       step((int)((t.ms + 9) / 10));
       break;
+    case Token::Tilt: {
+      const float r = t.roll * 0.0174532925f, p = t.pitch * 0.0174532925f;
+      hal::host::imu_set_accel(sinf(r), cosf(r) * sinf(p), cosf(r) * cosf(p));
+      step(60);  // 600 ms: the 25 Hz low-pass settles
+      break;
+    }
   }
   step(8);  // settle: the redraw after the key
 }
@@ -290,7 +308,7 @@ int main(int argc, char** argv) {
 
   std::vector<Token> toks;
   if (!parse_keys(keys, &toks)) {
-    fprintf(stderr, "sim: bad --keys \"%s\" (up down left right ok back power, hold:KEY, wait:MS)\n", keys.c_str());
+    fprintf(stderr, "sim: bad --keys \"%s\" (up down left right ok back power, hold:KEY, wait:MS, tilt:ROLL[/PITCH])\n", keys.c_str());
     return 2;
   }
   if (cmd == "shot" && out_path.empty()) out_path = fs::path(ship).stem().string() + ".png";

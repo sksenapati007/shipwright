@@ -1,6 +1,7 @@
 // test_shipapi (Phase 4, task 4B): the ship.* / ui.* API against the real VM and the host HAL, plus the ship screen.
 // Golden: test/golden/ship_error.png (byte-compared; mismatch writes <name>.actual.png; UPDATE_GOLDEN=1 rewrites).
 #include <climits>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@ extern "C" {
 #include "hal/rng_dev.h"
 #include "lua/api.h"
 #include "lua/ship_screen.h"
+#include "sys/tilt.h"
 #include "ui/chrome.h"
 #include "ui/dl.h"
 
@@ -654,6 +656,99 @@ void test_random_rejects_bad_arguments() {
   }
 }
 
+// ---------------- ship.tilt ----------------
+static void settle(int n = 30) {
+  for (int i = 0; i < n; i++) {
+    hal::host::advance_ms(40);
+    sys::tilt::service::tick();
+  }
+}
+
+void test_tilt_is_nil_unless_enabled() {
+  TEST_ASSERT_TRUE(open_ship("function ship.render(ui) end\nA, B = ship.tilt()"));
+  lua_getglobal(api::vm().L, "A");
+  TEST_ASSERT_TRUE(lua_isnil(api::vm().L, -1));
+  lua_pop(api::vm().L, 1);
+  TEST_ASSERT_FALSE(sys::tilt::service::held(sys::tilt::service::Holder::Ship));
+  TEST_ASSERT_FALSE(hal::host::imu_is_awake());
+}
+
+void test_tilt_nil_without_imu() {
+  hal::host::imu_set_present(false);
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  EN = ship.tilt_enable(true)
+  A, B = ship.tilt()
+end)"));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_FALSE(g_bool("EN"));
+  lua_getglobal(api::vm().L, "A");
+  TEST_ASSERT_TRUE(lua_isnil(api::vm().L, -1));
+  lua_pop(api::vm().L, 1);
+  TEST_ASSERT_FALSE(hal::host::imu_is_awake());
+}
+
+void test_tilt_returns_scripted_values_and_enable_toggles_the_hold() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press(k)
+  if k == "up" then EN = ship.tilt_enable(true) end
+  if k == "down" then EN = ship.tilt_enable(false) end
+  A, B = ship.tilt()
+end)"));
+  TEST_ASSERT_TRUE(api::press("up", false));
+  TEST_ASSERT_TRUE(g_bool("EN"));
+  TEST_ASSERT_TRUE(hal::host::imu_is_awake());
+  TEST_ASSERT_TRUE(sys::tilt::service::held(sys::tilt::service::Holder::Ship));
+  settle(5);  // rest pose: flat
+  hal::host::imu_set_accel(0.5f, 0.0f, 0.866f);  // 30 degrees roll: full scale
+  settle();
+  TEST_ASSERT_TRUE(api::press("left", false));
+  lua_getglobal(api::vm().L, "A");
+  TEST_ASSERT_TRUE(lua_isnumber(api::vm().L, -1));
+  const double x = lua_tonumber(api::vm().L, -1);
+  lua_pop(api::vm().L, 1);
+  TEST_ASSERT_TRUE_MESSAGE(x > 0.9 && x <= 1.0, "roll of 30 deg is about +1");
+  lua_getglobal(api::vm().L, "B");
+  TEST_ASSERT_TRUE(fabs(lua_tonumber(api::vm().L, -1)) < 0.05);
+  lua_pop(api::vm().L, 1);
+  TEST_ASSERT_TRUE(api::press("down", false));  // disable: releases, values nil again
+  TEST_ASSERT_FALSE(hal::host::imu_is_awake());
+  lua_getglobal(api::vm().L, "A");
+  TEST_ASSERT_TRUE(lua_isnil(api::vm().L, -1));
+  lua_pop(api::vm().L, 1);
+}
+
+void test_tilt_released_on_close_and_on_error() {
+  TEST_ASSERT_TRUE(open_ship("function ship.render(ui) end\nship.tilt_enable(true)"));
+  TEST_ASSERT_TRUE(hal::host::imu_is_awake());
+  api::close();
+  TEST_ASSERT_FALSE(hal::host::imu_is_awake());
+  TEST_ASSERT_FALSE(sys::tilt::service::held(sys::tilt::service::Holder::Ship));
+
+  TEST_ASSERT_TRUE(open_ship("function ship.render(ui) end\nfunction ship.press() error('boom') end\nship.tilt_enable(true)"));
+  TEST_ASSERT_TRUE(hal::host::imu_is_awake());
+  TEST_ASSERT_FALSE(api::press("ok", false));
+  TEST_ASSERT_TRUE(api::failed());
+  TEST_ASSERT_FALSE(hal::host::imu_is_awake());
+}
+
+void test_tilt_released_when_the_screen_leaves() {
+  put("/ships/t.lua", "function ship.render(ui) ui.heading('t') end\nship.tilt_enable(true)");
+  lua::ship_screen::set_ship("/ships/t.lua");
+  sh::push(&lua::ship_screen::screen);
+  for (int i = 0; i < 5; i++) sh::loop_once();
+  TEST_ASSERT_TRUE(hal::host::imu_is_awake());
+  lua::ship_screen::dock_for_sleep();
+  TEST_ASSERT_FALSE(hal::host::imu_is_awake());
+}
+
+void test_tilt_enable_rejects_non_boolean() {
+  TEST_ASSERT_TRUE(open_ship("function ship.render(ui) end\nfunction ship.press() ship.tilt_enable(1) end"));
+  TEST_ASSERT_FALSE(api::press("ok", false));
+}
+
 void test_random_is_repeatable_under_a_seed() {
   const char* src = R"(
 function ship.render(ui) end
@@ -907,6 +1002,12 @@ int main() {
   RUN_TEST(test_random_rejects_bad_arguments);
   RUN_TEST(test_random_is_repeatable_under_a_seed);
   RUN_TEST(test_rng_hal_seed_is_deterministic);
+  RUN_TEST(test_tilt_is_nil_unless_enabled);
+  RUN_TEST(test_tilt_nil_without_imu);
+  RUN_TEST(test_tilt_returns_scripted_values_and_enable_toggles_the_hold);
+  RUN_TEST(test_tilt_released_on_close_and_on_error);
+  RUN_TEST(test_tilt_released_when_the_screen_leaves);
+  RUN_TEST(test_tilt_enable_rejects_non_boolean);
   RUN_TEST(test_screen_error_golden_and_leave);
   RUN_TEST(test_screen_launch_error_shows_error_screen);
   RUN_TEST(test_screen_list_with_status_stays_inside_content_rect);
