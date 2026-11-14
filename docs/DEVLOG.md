@@ -162,6 +162,7 @@ default I used so work could continue. Change any default and I will apply it.
 - 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
   on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
 - 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14: Sunrise and sunset times follow the 12/24-hour clock setting; AQI is fetched at most once an hour and clamped to 0-999 (Phase 9.1 review, applied in 9.2).
 - 2026-11-14: Phase 8 agents 8A, 8B, 8D, 8G, 8L and 8X wrote some code before their tests (test-first order not followed). The tests exist and are not weakened.
 - 2026-11-14: In-book search gets a Back-to-cancel key, and the file manager asks twice before it deletes a
   top-level folder such as /books or /ships (Phase 8 fixes from the 7.5 review).
@@ -200,4 +201,5 @@ default I used so work could continue. Change any default and I will apply it.
 | 8 | Connections, GitHub ship, Pages over ntfy, Messages, Companion, 7 lock screen options with quiet wake, RSS/News, Gmail/Drive snapshots, Analytics; DRAM freed (127.2 KB). Image 3.24 MB | (this commit) |
 | 8.5 | Now Reading + Reading Stats redesign, Coin ship (built in), Pages AES-256-GCM end-to-end, hosting on sksenapati007.github.io, Serif default, NSE/BSE symbols, verified preset feeds, guides, Home Connect folder, masked password, quiet hours page, DRAM gate 130 KB (122.6 KB used). Image 3.31 MB | (this commit) |
 | 9 | On-device update with CrossPoint warning, docs (INSTALL/RECOVERY/README/checklist), release.sh, Hindi (HarfBuzz tiny), IRAM trace (core BLE, nothing to move), real-backup dry run passed. Image 3.83 MB, DRAM 125.4/130 KB | (this commit) |
-| 9.1 | Safety audit (Opus), fixes, sunrise/sunset + AQI, OTA erase watchdog fix | running |
+| 9.1 | Sunrise/sunset + AQI (US default; Indian CPCB estimate and European in Settings) on Weather and the weather lock screen; README rewritten | (this commit) |
+| 9.2 | (running) Fixes for the Opus safety audit (no CRITICAL; F1 preflight always refuses on a real device; F2-F4 MEDIUM; F5-F11 LOW), clean rebuild with recorded hashes | queued |

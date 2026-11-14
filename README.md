@@ -1,26 +1,58 @@
 # Shipwright OS
 
-Shipwright is custom firmware for the Xteink X4 Classic e-reader (ESP32-S3, 480x800 e-paper, 16 MB flash, 8 MB PSRAM).
-It installs next to the original firmware. You can go back at any time.
+Shipwright is custom firmware for the Xteink X4 Classic e-reader (ESP32-S3, 480x800 1-bit e-paper, 16 MB flash,
+8 MB PSRAM). It installs next to the original firmware in the second OTA bank. You can go back at any time.
 
-It comes with host tools, a simulator, a Lua app runtime and a web app (Harbor).
-Harbor runs at https://sksenapati007.github.io/shipwright/. Open it in Chrome or Edge to sync with your device.
+The project also contains host tools, a simulator, a Lua app runtime and a companion web app (Harbor).
+Harbor will run at https://sksenapati007.github.io/shipwright/. Open it in Chrome or Edge to sync with the device
+over Bluetooth.
+
+## Status
+
+| Item | State |
+|---|---|
+| Phases 0-9 of the v1 plan | Done. Every phase passed an independent review and the full test suite. |
+| Independent safety audit (Opus) | Done. No critical finding. Fixes for its findings are in progress (Phase 9.2). |
+| On-device testing | Not started. Nothing has run on the real device yet. |
+
+**Do not install yet.** Wait until Phase 9.2 (the safety audit fixes) is committed. Until then, the preflight
+`check` refuses on a real device (audit finding F1), so the installer cannot write anything.
+
+The build log, open questions and decisions are in [docs/DEVLOG.md](docs/DEVLOG.md).
 
 ## What you get
 
-- **Reader.** EPUB and TXT. Four text sizes, Serif or Mono, justify, bookmarks, chapter jump, in-book search, StarDict dictionary, highlights and notes with export, reading stats, landscape mode. Devanagari text is supported.
-- **Library and Files.** Fast scan, filter by title or author, a file manager for the SD card.
-- **Ships.** Small Lua apps. Built in: Snake, Blackjack, Blockfall and Coin. More in the Dock catalogue. Write your own with Drydock, the CLI and linter.
-- **Dock.** A catalogue of ships and books. The device installs them over Wi-Fi with a sha256 check.
-- **Wi-Fi and Browser.** Join networks, read text sites over HTTPS, bookmarks, cached pages.
-- **Transfer.** Wi-Fi transfer page (PIN protected), USB drive mode, and Bluetooth sync from Harbor.
-- **Harbor.** A web app for your phone or PC. It sends books and ships, sets the time zone, backs up settings, and pushes calendar, weather, news and account data over Bluetooth.
-- **Clock, Calendar, Weather, Timer, Reminders, Focus.** Timers and reminders wake the device from deep sleep.
-- **Connections.** Pages (end-to-end encrypted messages over ntfy), Messages, Companion, News (RSS), Gmail and Drive snapshots, GitHub.
-- **Lock screen.** Ship art, a news page, weather, current book or GitHub issues. Quiet hours are on by default.
-- **Safety.** Backup before any write. The installer writes only the spare OTA bank and otadata. Boot self-test, automatic rollback, safe mode, crash reports, and an on-device update with sha256 and image checks.
+- **Now Reading.** The home of your current book: the cover, reading time, time left, progress, daily average,
+  pages per minute, start and estimated finish dates, your reading streak and your reader type (morning, afternoon,
+  evening or night).
+- **Reader.** EPUB and TXT. Four text sizes, Serif (default) or Mono, Normal or Roomy spacing, justify,
+  bookmarks, chapter jump, in-book search, StarDict dictionary, highlights and notes with Markdown export,
+  landscape reading. Latin and Devanagari (Hindi) text.
+- **Reading stats.** Sessions, reading time, pages per minute, streak, books read, time of day and day of week.
+- **Library and Files.** Fast scan, search by title or author, and a file manager for the SD card.
+- **Ships.** Small Lua apps. Built in: Coin, Snake, Blackjack and Blockfall. In the Dock catalogue: Stocks,
+  Analytics, GitHub and more. Write your own with Drydock.
+- **Dock.** A catalogue of ships. The device installs them over Wi-Fi with a SHA-256 check.
+- **Wi-Fi and Browser.** Join networks, read text sites over HTTPS, bookmarks, pages kept on the card.
+- **Transfer.** A Wi-Fi transfer page with a PIN, USB drive mode, and Bluetooth sync from Harbor.
+- **Harbor.** A web app for your phone or computer. It sends books and ships, sets the time, backs up settings,
+  and sends calendar, weather, news, Gmail and Drive snapshots and account data over Bluetooth.
+- **Clock, Calendar, Weather.** Three clock faces, a month calendar, a 6-day forecast with sunrise, sunset and
+  air quality (US AQI by default; Indian CPCB and European in Settings). Time zones by city with automatic
+  daylight saving time.
+- **Timer, Reminders, Focus.** Timers, reminders and Pomodoro sessions (25/5 and 50/10) wake the device from deep
+  sleep and show a dialog. The device has no speaker or vibration motor.
+- **Connect.** Pages and Messages (end-to-end encrypted over ntfy), Companion inbox, News (RSS), Gmail and Drive
+  snapshots, GitHub.
+- **Lock screen.** Ship art with a quote (default), to-do list, reminders, GitHub issues, weather, news or the
+  current book. Live pages refresh in deep sleep. Quiet hours are on by default (23:00-07:00).
+- **Power and memory.** CPU at 80 MHz with a boost to 240 MHz for heavy work, light sleep between key presses,
+  radios off when idle, leak tests for every screen, and fixed RAM limits checked at build time.
+- **Safety.** Backup before any write. The installer writes only the spare OTA bank and otadata. Boot self-test,
+  automatic rollback, safe mode, read-only crash reports, and an on-device update with SHA-256 and image checks.
 
-The UI is 1-bit and built for e-paper: a status bar on top, a four-label hint bar above the front keys, a grouped Home list, and a ship-art sleep screen with a quote.
+The UI is 1-bit and built for e-paper: a status bar on top (title, Wi-Fi, battery percent, clock), a four-label
+hint bar above the front keys, and a grouped Home list (Reading, Tools, Connect, System, then ships).
 
 ## Safety in short
 
@@ -28,36 +60,93 @@ The UI is 1-bit and built for e-paper: a status bar on top, a four-label hint ba
 - It never touches eFuses, secure boot or flash encryption.
 - It makes a verified backup before any write. No flag skips it.
 - Hold Back while waking to boot the other firmware.
+- If the device does not respond, hold the upper side key during a reset to enter download mode. The owner has
+  verified this method on this unit.
 
 Read [docs/RECOVERY.md](docs/RECOVERY.md) before you install.
 
 ## Install
 
-Follow [docs/INSTALL.md](docs/INSTALL.md). Then work through [docs/ON-DEVICE-CHECKLIST.md](docs/ON-DEVICE-CHECKLIST.md).
+1. Wait for the Phase 9.2 commit (see Status).
+2. Follow [docs/INSTALL.md](docs/INSTALL.md).
+3. Work through [docs/ON-DEVICE-CHECKLIST.md](docs/ON-DEVICE-CHECKLIST.md), one session at a time.
+
+## Project layout
+
+| Folder | Content |
+|---|---|
+| `firmware/` | Device firmware (PlatformIO). Envs: `x4c` (device), `native` (tests), `sim` (simulator) |
+| `firmware/vendor/freeink-sdk` | FreeInk SDK, pinned submodule. Never edited. |
+| `tools/` | Installer (`shipwright_flash.py`), preflight, backup, otadata and partition tools, with tests |
+| `drydock/` | Ship simulator CLI, linter, Pages CLI, and the ship-writing skill |
+| `dock/` | Ship catalogue, ships and art |
+| `harbor/` | Companion web app (Vite 5, Preact, PWA) |
+| `scripts/` | `check.sh`, `safety_gate.sh`, `size_gate.py`, `release.sh` and generators |
+| `docs/` | Plan, install, recovery, checklist, build facts, protocols, guides, dev log |
 
 ## Build setup (macOS, Apple Silicon)
 
-Requires Python 3.12 (`brew install python@3.12`). Do not use the default
-`python3` if it is newer; PlatformIO needs 3.12.
+Requires Python 3.12 (`brew install python@3.12`). Do not use the default `python3` if it is newer. PlatformIO
+needs 3.12. Harbor needs Node 18 or newer.
 
 ```bash
+git clone --recurse-submodules <repo-url> shipwright   # or: git submodule update --init
+cd shipwright
 /opt/homebrew/bin/python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt     # platformio, esptool, pyserial, pytest, jsonschema, pillow
+pip install -r requirements-dev.txt     # platformio, esptool, pyserial, pytest, jsonschema, pillow, fonttools
 pio --version
 python -m esptool version
 ```
 
-Installer-only users need just `pip install -r tools/requirements.txt`.
+Installer-only users need only `pip install -r tools/requirements.txt`.
 
-The first `pio pkg install -d firmware -e x4c` downloads the platform and
-toolchain (over 1 GB). The cache lives in `~/.platformio`.
+The first `pio pkg install -d firmware -e x4c` downloads the platform and toolchain (over 1 GB). The cache is in
+`~/.platformio`.
 
-Clone with submodules: `git clone --recurse-submodules ...`
-(or `git submodule update --init`).
+The setup above is host-only. Anything that touches the device is in `docs/ON-DEVICE-CHECKLIST.md`.
 
-Setup above is host-only. Anything that touches the device is in `docs/ON-DEVICE-CHECKLIST.md`.
+## Test and release
+
+```bash
+scripts/check.sh firmware                 # device build, native tests, safety and size gates
+scripts/check.sh tools                    # installer tests
+scripts/check.sh drydock                  # simulator and linter tests
+scripts/check.sh dock                     # catalogue tests
+scripts/check.sh harbor                   # Harbor unit, end-to-end and contract tests
+scripts/release.sh --dry-run              # build everything into dist/ and check it
+```
+
+`size_gate.py` checks the image size (5.77 MB limit), internal DRAM (130,000 bytes) and IRAM (120,000 bytes).
+
+## Write your own ships
+
+Ships are single Lua files. Describe an app to a coding agent, review the generated file, and copy it to `/ships`
+on the card (or send it with Harbor).
+
+```bash
+drydock/bin/drydock install-skill --claude    # or --codex
+drydock/bin/drydock lint my_ship.lua
+drydock/bin/drydock shot my_ship.lua -o my_ship.png
+```
+
+The API is in `drydock/skill/reference/ship-api.md`.
 
 ## More docs
 
-Publishing Harbor and the Dock catalogue: [docs/PUBLISH.md](docs/PUBLISH.md). Step-by-step guides: [docs/guides/](docs/guides/).
+- Publishing Harbor and the Dock catalogue: [docs/PUBLISH.md](docs/PUBLISH.md)
+- Guides (Google client ID, stock data providers): [docs/guides/](docs/guides/)
+- Build facts and memory limits: [docs/BUILD-FACTS.md](docs/BUILD-FACTS.md)
+- Dev log, questions and decisions: [docs/DEVLOG.md](docs/DEVLOG.md)
+
+## Licences and credits
+
+Shipwright is MIT licensed (see `LICENSE`). Third-party parts and their licences are listed in `NOTICE`:
+
+- FreeInk SDK (MIT) and small excerpts from CrossPoint Reader (MIT)
+- Lua 5.4 (MIT), HarfBuzz (MIT), qrcodegen (MIT), a public-domain SHA-256
+- Noto Serif, Noto Serif Devanagari, Noto Sans and JetBrains Mono fonts (SIL OFL 1.1, subset)
+- pixelarticons icons (MIT)
+- IANA time zone data (public domain)
+
+The coin art and the lock-screen ship art are original works made for Shipwright.

@@ -8,6 +8,7 @@
 
 #include "apps/nowreading.h"
 #include "apps/settings.h"
+#include "apps/suninfo.h"
 #include "budget.h"
 #include "gfx/icons.h"
 #include "gfx/sbm.h"
@@ -17,6 +18,7 @@
 #include "hal/fs.h"
 #include "hal/power.h"
 #include "net/feeds.h"
+#include "net/airquality.h"
 #include "net/openmeteo.h"
 #include "reader/pager.h"
 #include "reader/session.h"
@@ -253,7 +255,21 @@ int64_t page_weather(Painter& p, int64_t now) {
   snprintf(t, sizeof t, "%d\xC2\xB0%s", (int)(w.t + (w.t < 0 ? -0.5 : 0.5)), w.us ? "F" : "C");
   p.text(L::MARGIN + 48 + 20, y, t, Font::LargeBold);
   p.text(L::MARGIN + 48 + 20, y + p.line_h(Font::LargeBold), net::openmeteo::wmo_label(w.now_code), Font::Body);
-  y += 48 + 28;
+  {
+    const int blk = p.line_h(Font::LargeBold) + p.line_h(Font::Body);
+    y += (blk > 48 ? blk : 48) + 10;
+  }
+  // Sunrise / sunset and air quality (settings key weather.aqi); "-" when the file has no such data.
+  apps::suninfo::draw_line(p, L::MARGIN, y, w.days[0], Font::Small, 18);
+  y += p.line_h(Font::Small) + 4;
+  {
+    char key[8], aq[96], fit[96];
+    sys::settings::get_str("weather.aqi", key, sizeof key);
+    net::airquality::format_line(w.aq, net::airquality::scale_from_key(key), aq, sizeof aq);
+    p.fit(aq, Font::Small, L::CONTENT_W, fit, sizeof fit);
+    p.text(L::MARGIN, y, fit, Font::Small);
+    y += p.line_h(Font::Small) + 14;
+  }
   p.target().hline(L::MARGIN, y, L::CONTENT_W, 1);
   y += 12;
   const int bottom = content_bottom(p);

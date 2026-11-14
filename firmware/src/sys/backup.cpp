@@ -33,6 +33,7 @@ const char* const kSpacing[] = {"normal", "roomy", nullptr};
 const char* const kOrients[] = {"portrait", "landscape", "landscape-flip", nullptr};
 const char* const kLockModes[] = {"ship", "todo", "reminders", "github", "weather", "news", "book", nullptr};
 const char* const kUnits[] = {"metric", "us", nullptr};
+const char* const kAqiScales[] = {"us", "in", "eu", nullptr};
 const char* const kLayouts[] = {"default", "swap_sides", "left_handed", nullptr};
 // harbor.keep is device-local too: a restore or patch file must not switch the BLE link on or off.
 // Device-specific values (clock.drift_ppm, clock.last_sync, disp.faults) and every secret are deliberately absent.
@@ -54,6 +55,7 @@ const K kKeys[] = {
     {"home.pins", T::Str, 0, 200, nullptr, false},
     {"browser.search", T::Str, 0, 200, nullptr, false},
     {"weather.units", T::Str, 0, 0, kUnits, false},
+    {"weather.aqi", T::Str, 0, 0, kAqiScales, false},
     {"weather.city", T::Str, 0, 60, nullptr, false},
     {"lock.mode", T::Str, 0, 0, kLockModes, false},
     {"lock.every", T::Int, -1, 60, nullptr, false},  // -1 = the mode default, 0 = on wake only (ponytail: any value 0..60 accepted, quietwake maps others to default)

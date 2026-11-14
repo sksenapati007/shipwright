@@ -3,13 +3,15 @@
 // here or a Harbor push), so it works with Wi-Fi off. OK refreshes over Wi-Fi: it looks the city up first when the
 // settings key weather.city names one that /data/place.json does not (Open-Meteo, no API key). Past 12 h the forecast
 // gets a banner. Units come from settings key weather.units ("metric" default, or "us"); numbers stored in the other
-// units are converted for display. Status line: "days 1-4 of 6 - updated N min ago". Portable.
+// units are converted for display. Today also shows sunrise / sunset and air quality (settings key weather.aqi: us | in | eu); each day
+// row shows its sunrise / sunset. Missing data (older weather.json) shows "-". Status line: "days 1-4 of 6 - updated N min ago". Portable.
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "budget.h"
 #include "apps/shell.h"
+#include "apps/suninfo.h"
 #include "apps/sysui.h"
 #include "apps/wifi.h"
 #include "gfx/digits.h"
@@ -18,6 +20,7 @@
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/net.h"
+#include "net/airquality.h"
 #include "net/openmeteo.h"
 #include "sys/radio.h"
 #include "sys/settings.h"
@@ -42,6 +45,8 @@ void weather_reset();
 namespace {
 
 namespace om = net::openmeteo;
+namespace aqm = net::airquality;
+namespace sun = apps::suninfo;
 using ui::chrome::Font;
 using ui::chrome::Painter;
 namespace L = ui::layout;
@@ -208,7 +213,16 @@ int draw_today(Painter& pt, int y, const om::Weather& w) {
   const om::Day& d = w.days[0];
   snprintf(buf, sizeof buf, "High %d\xC2\xB0  Low %d\xC2\xB0  Rain %d%%  Wind %d %s", d.hi, d.lo, d.pop, d.wind, w.us ? "mph" : "km/h");
   pt.text(L::MARGIN, y, buf, Font::Small);
-  return y + pt.line_h(Font::Small) + 18;
+  y += pt.line_h(Font::Small) + 6;
+  // Sunrise / sunset, then air quality on the chosen scale (settings key weather.aqi: us | in | eu; default us).
+  sun::draw_line(pt, L::MARGIN, y, d, Font::Small, 18);
+  y += pt.line_h(Font::Small) + 4;
+  char aq[96], key[8];
+  sys::settings::get_str("weather.aqi", key, sizeof key);
+  aqm::format_line(w.aq, aqm::scale_from_key(key), aq, sizeof aq);
+  pt.fit(aq, Font::Small, L::CONTENT_W, buf, sizeof buf);
+  pt.text(L::MARGIN, y, buf, Font::Small);
+  return y + pt.line_h(Font::Small) + 12;
 }
 
 void draw_day_row(Painter& pt, int y, const om::Day& d, bool us) {
@@ -225,7 +239,24 @@ void draw_day_row(Painter& pt, int y, const om::Day& d, bool us) {
   pt.fit(sub, Font::Small, tr - tx, buf, sizeof buf);
   pt.text(tx, y + L::center(kDayH, tw) + pt.line_h(Font::BodyBold) + 2, buf, Font::Small);
   snprintf(buf, sizeof buf, "%d/%d", d.hi, d.lo);
-  pt.text_right(L::RIGHT_X, y + L::center(kDayH, hl), buf, Font::LargeBold);
+  // High / low, with the compact sunrise / sunset line beneath it.
+  pt.text_right(L::RIGHT_X, y + 6, buf, Font::LargeBold);
+  {
+    char a[8], b[8];
+    sun::hm(d.sunrise, a, sizeof a);
+    sun::hm(d.sunset, b, sizeof b);
+    const int gl = 12, sh = pt.line_h(Font::Small);
+    const int w = gl + 2 + pt.text_width(a, Font::Small) + 8 + gl + 2 + pt.text_width(b, Font::Small);
+    int cx = L::RIGHT_X - w;
+    const int sy = y + 6 + hl + 2, gy = sy + (sh - gl) / 2;
+    sun::draw_glyph(pt.target(), cx, gy, true, gl);
+    cx += gl + 2;
+    pt.text(cx, sy, a, Font::Small);
+    cx += pt.text_width(a, Font::Small) + 8;
+    sun::draw_glyph(pt.target(), cx, gy, false, gl);
+    cx += gl + 2;
+    pt.text(cx, sy, b, Font::Small);
+  }
   (void)us;
   pt.target().fill(L::MARGIN, y + kDayH - L::RULE_H, L::CONTENT_W, L::RULE_H, gfx::Ink::Black);
 }

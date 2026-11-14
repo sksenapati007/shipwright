@@ -479,3 +479,11 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 status
 - [ ] Select a Hindi word (notes and highlight): underline under the word; Notes export contains real Hindi text.
 - [ ] Search the Hindi book for a Latin word (for example Tulsidas): the hit page opens at the right place.
 - [ ] Switch to the Mono face and back, change size and justification, close and reopen: identical pages, no PSRAM leak.
+
+## Phase 9.1
+
+- [ ] Weather and lock page: sunrise/sunset glyphs and the "AQI N · Category · Pollutant" line render legibly on the e-paper (Weather app today block, each day row, lock page).
+- [ ] Real Wi-Fi refresh stores sr/ss/aq in /data/weather.json and shows live AQI and sun times; with the air-quality host blocked or slow, the weather still shows and AQI shows "-".
+- [ ] Settings > Time > Air quality scale cycles US, Indian (est.) and European, and the display follows.
+- [ ] Harbor "Sync weather" pushes sr/ss/aq over BLE with Wi-Fi off and the device shows them.
+- [ ] Check free heap after a weather refresh (AQI adds one small transient string).

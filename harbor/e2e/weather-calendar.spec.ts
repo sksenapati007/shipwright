@@ -35,6 +35,7 @@ test('Sync weather: search a city, then weather.json and place.json are PUT', as
     urls.push(r.request().url());
     return r.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ results: [{ name: 'Lisbon', latitude: 38.7167, longitude: -9.1333, admin1: 'Lisbon', country: 'Portugal' }] }) });
   });
+  await page.route('https://air-quality-api.open-meteo.com/**', (r) => r.abort());
   await page.route('https://api.open-meteo.com/**', (r) => {
     urls.push(r.request().url());
     return r.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify(FORECAST) });

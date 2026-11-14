@@ -492,11 +492,11 @@ void test_screen_refresh_by_city_search_then_forecast() {
   TEST_ASSERT_TRUE(sh::weather_loaded());
   TEST_ASSERT_TRUE(exists("/data/place.json"));
   TEST_ASSERT_TRUE(exists("/data/weather.json"));
-  TEST_ASSERT_EQUAL(2, (int)hal::host::net_calls().size());  // search, forecast
+  TEST_ASSERT_EQUAL(3, (int)hal::host::net_calls().size());  // search, forecast, air quality (unserved here: optional)
   // Second refresh: the place matches the city, so only the forecast is fetched
   press(Key::Ok);
   settle();
-  TEST_ASSERT_EQUAL(3, (int)hal::host::net_calls().size());
+  TEST_ASSERT_EQUAL(5, (int)hal::host::net_calls().size());  // + forecast, air quality
 }
 
 void test_screen_refresh_error_keeps_saved_forecast() {

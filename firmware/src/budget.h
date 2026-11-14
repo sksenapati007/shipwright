@@ -61,6 +61,7 @@ constexpr size_t READER_TEXT_SCRATCH = 384 * KiB;     // reader/pager.cpp: Gray8
 constexpr uint32_t TRANSFER_IDLE_STOP_MS = 10 * 60 * 1000;  // Wi-Fi transfer stops its server after this long with no request
 constexpr size_t WORST_SIMULTANEOUS_PSRAM = 4 * MiB;  // ship + fetch + BLE + Wi-Fi, reader closed (about 4.0 MB)
 constexpr size_t OPENMETEO_MAX_DOC = 64 * KiB;        // net/openmeteo kMaxDoc: forecast / geocoding response and weather.json
+constexpr size_t AIRQUALITY_MAX_DOC = 8 * KiB;         // net/airquality kMaxDoc: one air-quality "current" response (stack-free, heap string)
 constexpr int CALSTORE_MAX_EVENTS = 2000;             // sys/calstore MAX_EVENTS: 24-byte index entries, 48 KB
 constexpr size_t CALSTORE_LINE_CAP = 4096;            // sys/calstore LINE_CAP: longest calendar line kept (buffer is cap + 1)
 constexpr size_t CALSTORE_CHUNK = 512;                // sys/calstore CHUNK: card read size

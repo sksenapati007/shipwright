@@ -31,6 +31,7 @@ const RULES: Record<string, Rule> = {
   'cal.week_start': { t: 'int', lo: 0, hi: 6 },
   'clock.24h': { t: 'bool' },
   'weather.units': { t: 'enum', values: ['metric', 'us'] },
+  'weather.aqi': { t: 'enum', values: ['us', 'in', 'eu'] },
   'weather.city': { t: 'str', max: 60 },
   'display.invert': { t: 'bool' },
   'keys.layout': { t: 'enum', values: ['default', 'swap_sides', 'left_handed'] },

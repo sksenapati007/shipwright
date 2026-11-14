@@ -84,7 +84,7 @@ namespace {
 // ---- Time page (Settings > Time): time zone by city, 12/24-hour, set the clock over Wi-Fi, week start, weather units ----
 // Keys written here for other apps: cal.week_start (int 0 = Sunday, 1 = Monday, 6 = Saturday; default Sunday) and
 // weather.units ("metric" | "us"; absent = metric).
-enum TimeRow { kTimeTz, kTimeFmt, kTimeSync, kTimeWeek, kTimeUnits, kTimeRows };
+enum TimeRow { kTimeTz, kTimeFmt, kTimeSync, kTimeWeek, kTimeUnits, kTimeAqi, kTimeRows };
 char g_tvals[1][64];  // one slot: a row is formatted and drawn at once (DRAM, N6)
 char g_sync_msg[40];  // result of the last "Set from internet" this visit
 ui::ListView g_tlist;
@@ -137,8 +137,15 @@ bool units_us() {
   return !strcmp(u, "us");
 }
 
+// weather.aqi: "us" (default) | "in" (Indian CPCB, estimated from pollutant levels) | "eu"; 0 / 1 / 2 here.
+int aqi_scale() {
+  char u[8];
+  sys::settings::get_str("weather.aqi", u, sizeof u);
+  return !strcmp(u, "in") ? 1 : !strcmp(u, "eu") ? 2 : 0;
+}
+
 void time_row(int i, ui::ListView::Row* out) {
-  static const char* const labels[kTimeRows] = {"Time zone", "Clock format", "Set from internet", "Week starts on", "Weather units"};
+  static const char* const labels[kTimeRows] = {"Time zone", "Clock format", "Set from internet", "Week starts on", "Weather units", "Air quality scale"};
   out->label = labels[i];
   char* v = g_tvals[0];
   v[0] = 0;
@@ -148,6 +155,7 @@ void time_row(int i, ui::ListView::Row* out) {
     case kTimeSync: snprintf(v, sizeof g_tvals[0], "%s", g_sync_msg[0] ? g_sync_msg : "Needs Wi-Fi"); break;
     case kTimeWeek: snprintf(v, sizeof g_tvals[0], "%s", week_start() == 1 ? "Monday" : week_start() == 6 ? "Saturday" : "Sunday"); break;
     case kTimeUnits: snprintf(v, sizeof g_tvals[0], "%s", units_us() ? "US (F, mph)" : "Metric (C, km/h)"); break;
+    case kTimeAqi: snprintf(v, sizeof g_tvals[0], "%s", aqi_scale() == 1 ? "Indian (est.)" : aqi_scale() == 2 ? "European" : "US"); break;
     default: break;
   }
   out->value = v;
@@ -172,6 +180,7 @@ void time_key(input::Key k, bool held) {
     case kTimeSync: sync_now(); break;
     case kTimeWeek: sys::settings::set_int("cal.week_start", week_start() == 0 ? 1 : week_start() == 1 ? 6 : 0); break;
     case kTimeUnits: sys::settings::set_str("weather.units", units_us() ? "metric" : "us"); break;
+    case kTimeAqi: sys::settings::set_str("weather.aqi", aqi_scale() == 0 ? "in" : aqi_scale() == 1 ? "eu" : "us"); break;
     default: return;
   }
   sys::settings::save();
@@ -179,7 +188,7 @@ void time_key(input::Key k, bool held) {
 }
 void time_draw() {
   using ui::chrome::Painter;
-  static const char* const kIcons[kTimeRows] = {"globe", "clock", "wifi", "calendar", "cloud-sun"};
+  static const char* const kIcons[kTimeRows] = {"globe", "clock", "wifi", "calendar", "cloud-sun", "cloud"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Time");

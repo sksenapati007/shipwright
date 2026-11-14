@@ -221,6 +221,21 @@ void copy_utf8(char* out, size_t cap, const std::string& s) {
   memcpy(out, s.data(), n);
   out[n] = 0;
 }
+// "2026-11-13T06:58" or "06:58" to minutes since midnight; -1 when it is not one.
+int hm_minutes(const std::string& s) {
+  const size_t t = s.find('T');
+  const char* p = s.c_str() + (t == std::string::npos ? 0 : t + 1);
+  if (strlen(p) < 5 || p[2] != ':') return -1;
+  for (int i : {0, 1, 3, 4})
+    if (p[i] < '0' || p[i] > '9') return -1;
+  const int h = (p[0] - '0') * 10 + (p[1] - '0'), m = (p[3] - '0') * 10 + (p[4] - '0');
+  return h < 24 && m < 60 ? h * 60 + m : -1;
+}
+int hm_at(const J* arr, size_t i) {
+  if (!arr || arr->t != J::Arr || i >= arr->a.size() || arr->a[i].t != J::Str) return -1;
+  return hm_minutes(arr->a[i].s);
+}
+void hm_text(int m, char* out, size_t cap) { snprintf(out, cap, "%02d:%02d", m / 60, m % 60); }
 bool date_ok(const std::string& s) {
   if (s.size() != 10) return false;
   for (int i = 0; i < 10; i++) {
@@ -383,10 +398,10 @@ Weather convert(const Weather& w, bool us) {
 }
 
 std::string forecast_url(const Place& p, bool us) {
-  char b[400];
+  char b[440];
   snprintf(b, sizeof b,
            "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,weather_code"
-           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max"
+           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max,sunrise,sunset"
            "&forecast_days=%d&timezone=auto%s",
            p.lat, p.lon, kDays, us ? "&temperature_unit=fahrenheit&wind_speed_unit=mph" : "");
   return b;
@@ -414,6 +429,8 @@ bool parse_forecast(const char* json, size_t n, const Place& place, bool us, int
   const J* lo = daily->get("temperature_2m_min");
   const J* pop = daily->get("precipitation_probability_max");
   const J* wind = daily->get("wind_speed_10m_max");
+  const J* sunrise = daily->get("sunrise");
+  const J* sunset = daily->get("sunset");
   for (size_t i = 0; i < time->a.size() && w.n < kDays; i++) {
     if (time->a[i].t != J::Str || !date_ok(time->a[i].s)) return false;
     double h, l;
@@ -426,6 +443,8 @@ bool parse_forecast(const char* json, size_t n, const Place& place, bool us, int
     d.lo = rnd(l);
     d.pop = rnd(at_or(pop, i, 0));
     d.wind = rnd(at_or(wind, i, 0));
+    d.sunrise = (int16_t)hm_at(sunrise, i);
+    d.sunset = (int16_t)hm_at(sunset, i);
   }
   const J* cur = root.get("current");
   double t;
@@ -497,6 +516,24 @@ bool parse_weather_json(const char* json, size_t n, Weather& out) {
     o.lo = rnd(lo);
     o.pop = num_of(d.get("pop"), &c) ? rnd(c) : 0;
     o.wind = num_of(d.get("wind"), &c) ? rnd(c) : 0;
+    const J* sr = d.get("sr");
+    const J* ss = d.get("ss");
+    o.sunrise = (int16_t)(sr && sr->t == J::Str ? hm_minutes(sr->s) : -1);
+    o.sunset = (int16_t)(ss && ss->t == J::Str ? hm_minutes(ss->s) : -1);
+  }
+  const J* aq = root.get("aq");
+  if (aq && aq->t == J::Obj) {
+    airquality::Reading& r = w.aq;
+    double v;
+    r.us = num_of(aq->get("us"), &v) ? (int16_t)rnd(v) : -1;
+    r.eu = num_of(aq->get("eu"), &v) ? (int16_t)rnd(v) : -1;
+    r.pm25 = num_of(aq->get("pm25"), &v) ? (float)v : -1;
+    r.pm10 = num_of(aq->get("pm10"), &v) ? (float)v : -1;
+    r.o3 = num_of(aq->get("o3"), &v) ? (float)v : -1;
+    r.no2 = num_of(aq->get("no2"), &v) ? (float)v : -1;
+    r.so2 = num_of(aq->get("so2"), &v) ? (float)v : -1;
+    r.co = num_of(aq->get("co"), &v) ? (float)v : -1;
+    r.have = r.us >= 0 || r.eu >= 0 || r.pm25 >= 0 || r.pm10 >= 0 || r.o3 >= 0 || r.no2 >= 0 || r.so2 >= 0 || r.co >= 0;
   }
   out = w;
   return true;
@@ -530,8 +567,38 @@ std::string weather_json(const Weather& w) {
     snprintf(b, sizeof b, "%s{\"d\":\"%s\",\"code\":%d,\"hi\":%d,\"lo\":%d,\"pop\":%d,\"wind\":%d}", i ? "," : "", d.d, d.code,
              d.hi, d.lo, d.pop, d.wind);
     o += b;
+    if (d.sunrise >= 0 || d.sunset >= 0) {
+      o.pop_back();  // the closing brace
+      char hm[8];
+      if (d.sunrise >= 0) hm_text(d.sunrise, hm, sizeof hm), o += std::string(",\"sr\":\"") + hm + "\"";
+      if (d.sunset >= 0) hm_text(d.sunset, hm, sizeof hm), o += std::string(",\"ss\":\"") + hm + "\"";
+      o += "}";
+    }
   }
-  o += "]}\n";
+  o += "]";
+  if (w.aq.have) {
+    const airquality::Reading& r = w.aq;
+    o += ",\"aq\":{";
+    bool first = true;
+    auto add = [&](const char* k, double v, bool isint) {
+      if (v < 0) return;
+      snprintf(b, sizeof b, "%s\"%s\":", first ? "" : ",", k);
+      o += b;
+      snprintf(b, sizeof b, isint ? "%.0f" : "%.1f", v);
+      o += b;
+      first = false;
+    };
+    add("us", r.us, true);
+    add("eu", r.eu, true);
+    add("pm25", r.pm25, false);
+    add("pm10", r.pm10, false);
+    add("o3", r.o3, false);
+    add("no2", r.no2, false);
+    add("so2", r.so2, false);
+    add("co", r.co, false);
+    o += "}";
+  }
+  o += "}\n";
   return o;
 }
 
@@ -590,6 +657,8 @@ Err refresh(const Place& place, bool us, Weather& out, int* http_status) {
   const int64_t now = hal::clock::rtc_ok() ? hal::clock::now() : 0;
   Weather w;
   if (!parse_forecast(body.data(), body.size(), place, us, now, w)) return Err::BadJson;
+  // Air quality rides the same refresh; it is optional: any failure leaves aq.have false ("AQI -").
+  airquality::fetch(place.lat, place.lon, w.aq);
   if (!save_weather(w)) return Err::Io;
   out = w;
   return Err::Ok;

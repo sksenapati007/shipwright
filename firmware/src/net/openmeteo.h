@@ -6,12 +6,16 @@
 //  - /data/place.json {"v":1,"name":"Lisbon","lat":38.72,"lon":-9.14,"q":"lisbon"}: the chosen place. Harbor writes
 //    name/lat/lon (the key "place" is accepted for "name"); "q" is the city text a search was made for.
 //  - All JSON parsing holds a sys::perf::Boost (CPU 240 MHz while it runs).
+//  - Newer files also carry per-day "sr"/"ss" ("06:58" local) and an "aq" block (airquality.h); older files without
+//    them still load and show "-".
 //  - Units: "metric" (C, km/h) or "us" (F, mph). The file records the units it was fetched in; the app converts
 //    for display when the setting changed since.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+
+#include "net/airquality.h"
 
 namespace net {
 namespace openmeteo {
@@ -32,6 +36,7 @@ struct Day {
   char d[11] = {0};  // "YYYY-MM-DD"
   int code = 0;      // WMO
   int hi = 0, lo = 0, pop = 0, wind = 0;
+  int16_t sunrise = -1, sunset = -1;  // local minutes since midnight; -1 = not known (older file, or not reported)
 };
 
 struct Weather {
@@ -42,6 +47,7 @@ struct Weather {
   int now_code = 0;
   int n = 0;
   Day days[kDays];
+  airquality::Reading aq;  // aq.have == false: not known ("AQI -")
 };
 
 enum class Err : uint8_t { Ok, Offline, Http, BadJson, TooLarge, NotFound, NoPlace, Io };
