@@ -4,6 +4,8 @@
 #include <unordered_map>
 
 #include "hal/host/hooks.h"
+#include "sys/perf.h"
+#include "sys/powerlog.h"
 
 namespace {
 hal::power::Batt g_batt = {true, 80, 3900, false};
@@ -13,6 +15,8 @@ uint32_t g_heap_free = 300 * 1024, g_heap_largest = 150 * 1024;
 uint32_t g_psram_total = 8u * 1024 * 1024;
 uint32_t g_psram_used = 0;
 uint32_t g_idle_total = 0;
+uint32_t g_light_total = 0;
+int g_light_count = 0;
 int g_restarts = 0;
 std::unordered_map<void*, size_t> g_blocks;
 void (*g_ds_hook)() = nullptr;
@@ -30,7 +34,11 @@ void power_reset() {
   g_blocks.clear();
   g_psram_used = 0;
   g_idle_total = 0;
+  g_light_total = 0;
+  g_light_count = 0;
   g_restarts = 0;
+  sys::perf::reset();
+  sys::powerlog::reset();
   g_ds_hook = nullptr;
 }
 void power_set_battery(const power::Batt& b) { g_batt = b; }
@@ -43,6 +51,8 @@ void power_set_heap(uint32_t f, uint32_t l) {
 void power_set_deep_sleep_hook(void (*fn)()) { g_ds_hook = fn; }
 void power_set_psram_total(uint32_t bytes) { g_psram_total = bytes; }
 uint32_t power_idle_total_ms() { return g_idle_total; }
+uint32_t power_light_sleep_total_ms() { return g_light_total; }
+int power_light_sleep_count() { return g_light_count; }
 int power_restart_count() { return g_restarts; }
 }  // namespace hal::host
 
@@ -51,9 +61,17 @@ Batt battery() { return g_batt; }
 bool usb_host() { return g_usb; }
 void idle(uint32_t ms) {
   g_idle_total += ms;
+  // The same rule the device uses (sys::powerlog::light_sleep_allowed): the host only counts what would be slept.
+  if (ms > 0 && sys::powerlog::light_sleep_allowed_now()) {
+    g_light_total += ms;
+    g_light_count++;
+    sys::powerlog::note_light_sleep(ms);
+  }
   hal::host::advance_ms(ms);
+  sys::powerlog::poll();
 }
 [[noreturn]] void deep_sleep() {
+  sys::powerlog::before_deep_sleep();
   if (g_ds_hook) g_ds_hook();
   fprintf(stderr, "[host] deep_sleep\n");
   exit(0);

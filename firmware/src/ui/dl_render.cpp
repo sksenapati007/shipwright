@@ -247,7 +247,7 @@ void draw_item(gfx::Target& t, const DisplayList& dl, const Entry& e, int y, con
     fit_text(t, buf, sizeof buf, value, Font::Small, 200);
     t.text(x + w - 12 - t.text_width(buf, Font::Small), y + (h - t.line_h(Font::Small)) / 2, buf, Font::Small, fg);
   }
-  if (!sel) t.fill(x + 8, y + h, w - 16, 1, Ink::Gray);  // hairline between rows
+  if (!sel) t.fill(x + 8, y + h, w - 16, 1, Ink::Black);  // hairline between rows (solid 1-bit: no dither on the panel)
 }
 
 }  // namespace
@@ -371,7 +371,7 @@ RenderInfo render(const DisplayList& dl, uint8_t* fb, int scroll, const Band* ba
   // Scroll indicator inside the band.
   if (info.content_h > info.view_h) {
     const int track_x = gfx::W - 6;
-    t.fill(track_x, info.view_top, 3, info.view_h, Ink::Gray);
+    t.fill(track_x + 1, info.view_top, 1, info.view_h, Ink::Black);  // 1 px solid track; the thumb is 3 px wide
     int th = info.view_h * info.view_h / info.content_h;
     if (th < 12) th = 12;
     const int ty = info.view_top + (info.view_h - th) * scroll / max_scroll;

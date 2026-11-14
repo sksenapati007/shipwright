@@ -190,6 +190,10 @@ void draw_note(Painter& p, const ui::chrome::Rect& c, const char* icon, const ch
     if (l && l[0]) y = draw_para(p, L::MARGIN, y, L::CONTENT_W, l, Font::Body) + L::NOTE_LINE_GAP;
 }
 
+void draw_card_state(Painter& p, const ui::chrome::Rect& c, sys::cardcheck::State s) {
+  draw_note(p, c, "folder", sys::cardcheck::title(s), sys::cardcheck::hint(s));
+}
+
 int draw_para(Painter& p, int x, int y, int w, const char* text, Font f, bool centred) {
   const int lh = p.line_h(f) + L::PARA_LEAD;
   char line[96];

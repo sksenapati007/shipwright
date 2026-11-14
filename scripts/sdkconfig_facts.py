@@ -244,6 +244,19 @@ def self_test():
     return 0 if ok else 1
 
 
+def keep_static_ram_block(path, text):
+    """The static-RAM block is owned by size_gate.py --record-facts; carry it over from the old file."""
+    begin, end = "<!-- static-ram:begin", "<!-- static-ram:end -->"
+    try:
+        old = open(path).read()
+    except OSError:
+        return text
+    i, j = old.find(begin), old.find(end)
+    if i < 0 or j < i or begin in text:
+        return text
+    return text.rstrip("\n") + "\n\n" + old[i:j + len(end)] + "\n"
+
+
 def main(argv):
     if argv == ["--self-test"]:
         return self_test()
@@ -264,6 +277,7 @@ def main(argv):
         print(text)
         return 0
     os.makedirs(os.path.dirname(out), exist_ok=True)
+    text = keep_static_ram_block(out, text)
     with open(out, "w") as f:
         f.write(text)
     print("sdkconfig_facts: wrote %s" % out)

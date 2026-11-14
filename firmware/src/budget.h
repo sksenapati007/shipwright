@@ -43,6 +43,12 @@ constexpr size_t NIMBLE_HOST_POOLS = 22 * KiB;
 constexpr size_t WIFI_LWIP_PSRAM = 150 * KiB;
 constexpr size_t TRANSFER_IO_BUFFER = 64 * KiB;       // sync / transfer / update, each
 constexpr size_t DOCK_CATALOG_DOC = 1 * MiB;
+constexpr size_t JSON_ROW_MAX = 64 * KiB;             // net::jsonfilter: one (picked) row
+constexpr size_t DOCK_ASSET_MAX = 256 * KiB;          // Dock: one .sbm asset
+constexpr size_t DOCK_INSTALL_FREE_MARGIN = 64 * KiB; // card space kept free after a Dock install
+constexpr size_t TRANSFER_CHUNK = 16 * KiB;           // Wi-Fi transfer download chunk (part of TRANSFER_IO_BUFFER)
+constexpr size_t READER_TEXT_SCRATCH = 384 * KiB;     // reader/pager.cpp: Gray8 text frame (800x480), thresholded to 1 bpp
+constexpr uint32_t TRANSFER_IDLE_STOP_MS = 10 * 60 * 1000;  // Wi-Fi transfer stops its server after this long with no request
 constexpr size_t WORST_SIMULTANEOUS_PSRAM = 4 * MiB;  // ship + fetch + BLE + Wi-Fi, reader closed (about 4.0 MB)
 constexpr size_t PSRAM_FREE_FLOOR = 1 * MiB;          // checked before a fetch
 

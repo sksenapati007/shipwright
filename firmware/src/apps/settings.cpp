@@ -14,9 +14,14 @@
 #include "input/keys.h"
 #include "hal/clock.h"
 #include "hal/display.h"
+#include "hal/fs.h"
 #include "hal/net.h"
 #include "apps/wifi.h"
+#include "sys/cardcheck.h"
+#include "sys/crash.h"
 #include "sys/radio.h"
+#include "sys/reset.h"
+#include "sys/safemode.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
 #include "ui/widgets.h"
@@ -164,12 +169,256 @@ void time_draw() {
 }
 const ui::Screen time_screen = {time_enter, time_key, nullptr, time_draw, nullptr};
 
+// ---- Check card (Settings > System): size, free space, file system, read/write test; the unified card states ----
+struct CardPage {
+  sys::cardcheck::State st = sys::cardcheck::State::Ok;
+  sys::cardcheck::Info info{};
+  bool info_ok = false;
+  uint64_t free = 0;
+  bool test_ok = false;
+  const char* why = "";
+  char vals[4][48];
+} g_card;
+
+void size_text(uint64_t b, char* out, size_t n) {
+  if (b >= (1ull << 30)) snprintf(out, n, "%.1f GB", (double)b / (double)(1ull << 30));
+  else snprintf(out, n, "%lu MB", (unsigned long)(b >> 20));
+}
+void card_run() {
+  using namespace sys::cardcheck;
+  g_card = CardPage();
+  if (!hal::fs::mounted()) hal::fs::mount();  // a card inserted since boot gets one more chance
+  g_card.st = state();
+  if (g_card.st == State::NoCard || g_card.st == State::Unreadable) return;
+  g_card.info_ok = platform_info(&g_card.info);
+  g_card.free = free_bytes();
+  g_card.test_ok = rw_test(&g_card.why);
+  if (g_card.info_ok) size_text(g_card.info.total, g_card.vals[0], sizeof g_card.vals[0]);
+  else snprintf(g_card.vals[0], sizeof g_card.vals[0], "unknown");
+  size_text(g_card.free, g_card.vals[1], sizeof g_card.vals[1]);
+  snprintf(g_card.vals[2], sizeof g_card.vals[2], "%s", g_card.info_ok ? g_card.info.fs : "unknown");
+  if (g_card.test_ok) snprintf(g_card.vals[3], sizeof g_card.vals[3], "Passed");
+  else snprintf(g_card.vals[3], sizeof g_card.vals[3], "Failed: %s", g_card.why);
+}
+void card_enter() {
+  card_run();
+  mark_dirty();
+}
+void card_key(input::Key k, bool held) {
+  if (held) return;
+  if (k == input::Key::Back) pop();
+  else if (k == input::Key::Ok) {
+    card_run();
+    mark_dirty();
+  }
+}
+void card_draw() {
+  using ui::chrome::Painter;
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Check card");
+  const ui::chrome::Rect cr = Painter::content_rect();
+  using sys::cardcheck::State;
+  if (g_card.st == State::NoCard || g_card.st == State::Unreadable) {
+    sysui::draw_card_state(p, cr, g_card.st);
+  } else {
+    static const char* const labels[4] = {"Size", "Free space", "File system", "Read/write test"};
+    int y = cr.y;
+    for (int i = 0; i < 4; i++) {
+      sysui::Row r;
+      r.label = labels[i];
+      r.sub = g_card.vals[i];
+      r.two_line = true;
+      r.chevron = false;
+      r.rule = true;
+      y += sysui::draw_row(p, y, r);
+    }
+    if (g_card.st == State::Full) {
+      y = sysui::draw_para(p, ui::layout::MARGIN, y + ui::layout::INTRO_GAP, ui::layout::CONTENT_W, sys::cardcheck::title(g_card.st), ui::chrome::Font::BodyBold);
+      sysui::draw_para(p, ui::layout::MARGIN, y, ui::layout::CONTENT_W, sys::cardcheck::hint(g_card.st));
+    }
+  }
+  sysui::hint_bar(p, "back", "test again", "", "");
+}
+const ui::Screen card_screen = {card_enter, card_key, nullptr, card_draw, nullptr};
+
+// ---- Crash reports (Settings > System): the newest five from /data/crash, Ok shows one ----
+char g_cnames[sys::crash::kListMax][sys::crash::kNameCap];
+char g_ctitle[sys::crash::kListMax][24];
+char g_chead[sys::crash::kListMax][96];
+int g_cn = 0, g_csel = 0;
+bool g_cdetail = false;
+char g_ctext[640];
+
+void crash_refresh() {
+  g_cn = sys::crash::list_reports(g_cnames, sys::crash::kListMax);
+  for (int i = 0; i < g_cn; i++) {
+    const char* n = g_cnames[i];
+    if (strlen(n) >= 15 && n[8] == '-' && strncmp(n, "00000000", 8) != 0)
+      snprintf(g_ctitle[i], sizeof g_ctitle[i], "%.4s-%.2s-%.2s %.2s:%.2s:%.2s", n, n + 4, n + 6, n + 9, n + 11, n + 13);
+    else snprintf(g_ctitle[i], sizeof g_ctitle[i], "Time unknown");
+    if (!sys::crash::report_headline(n, g_chead[i], sizeof g_chead[i])) snprintf(g_chead[i], sizeof g_chead[i], "unreadable");
+  }
+  if (g_csel >= g_cn) g_csel = g_cn ? g_cn - 1 : 0;
+}
+void crash_enter() {
+  g_csel = 0;
+  g_cdetail = false;
+  crash_refresh();
+  mark_dirty();
+}
+void crash_key(input::Key k, bool held) {
+  if (held) return;
+  if (k == input::Key::Back) {
+    if (g_cdetail) g_cdetail = false;
+    else pop();
+    mark_dirty();
+    return;
+  }
+  if (g_cdetail || g_cn == 0) return;
+  if (k == input::Key::Prev || k == input::Key::Left) {
+    g_csel = g_csel == 0 ? g_cn - 1 : g_csel - 1;
+    mark_dirty();
+  } else if (k == input::Key::Next || k == input::Key::Right) {
+    g_csel = g_csel == g_cn - 1 ? 0 : g_csel + 1;
+    mark_dirty();
+  } else if (k == input::Key::Ok) {
+    if (!sys::crash::read_report(g_cnames[g_csel], g_ctext, sizeof g_ctext)) snprintf(g_ctext, sizeof g_ctext, "Report unreadable.");
+    g_cdetail = true;
+    mark_dirty();
+  }
+}
+void crash_draw() {
+  using ui::chrome::Painter;
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Crash reports");
+  const ui::chrome::Rect cr = Painter::content_rect();
+  if (g_cdetail) {
+    int y = cr.y + ui::layout::INTRO_GAP;
+    char* line = g_ctext;
+    while (*line) {
+      char* nl = strchr(line, '\n');
+      if (nl) *nl = 0;
+      if (line[0]) y = sysui::draw_para(p, ui::layout::MARGIN, y, ui::layout::CONTENT_W, line, ui::chrome::Font::Small);
+      if (!nl) break;
+      *nl = '\n';
+      line = nl + 1;
+    }
+    sysui::hint_bar(p, "back", "", "", "");
+    return;
+  }
+  if (g_cn == 0) {
+    sysui::draw_note(p, cr, "info", "No crash reports", "The device has not crashed since the last reset.",
+                     "A crash leaves a short report here after the next start.");
+    sysui::hint_bar(p, "back", "", "", "");
+    return;
+  }
+  int y = cr.y;
+  for (int i = 0; i < g_cn; i++) {
+    sysui::Row r;
+    r.icon = "info";
+    r.label = g_ctitle[i];
+    r.sub = g_chead[i];
+    r.two_line = true;
+    r.selected = i == g_csel;
+    r.chevron = false;
+    r.rule = true;
+    y += sysui::draw_row(p, y, r);
+  }
+  sysui::hint_bar(p, "back", "open", "up", "down");
+}
+const ui::Screen crash_screen = {crash_enter, crash_key, nullptr, crash_draw, nullptr};
+
+// ---- Reset (Settings > System): "Reset settings" and "Erase everything", each behind a confirm dialog ----
+enum class RStage : uint8_t { Choose, Confirm, Done };
+RStage g_rstage = RStage::Choose;
+sys::reset::Kind g_rkind = sys::reset::Kind::Settings;
+ui::ListView g_rlist;
+ui::Dialog g_rdlg;
+
+void reset_row(void*, int i, ui::ListView::Row* o) {
+  o->label = i == 0 ? "Reset settings" : "Erase everything";
+  o->value = i == 0 ? "Keeps Wi-Fi networks and accounts" : "Also forgets Wi-Fi networks and accounts";
+}
+void reset_enter() {
+  g_rstage = RStage::Choose;
+  g_rlist.set(2, reset_row, nullptr);
+  mark_dirty();
+}
+void reset_key(input::Key k, bool held) {
+  if (held) return;
+  if (g_rstage == RStage::Done) return;  // the restart is under way
+  if (g_rstage == RStage::Confirm) {
+    const ui::Dialog::Result r = g_rdlg.key(k);
+    if (r.kind == ui::Dialog::Kind::None) return;
+    if (r.kind == ui::Dialog::Kind::Chosen && r.index == 1) {
+      sys::reset::perform(g_rkind);
+      g_rstage = RStage::Done;
+    } else {
+      g_rstage = RStage::Choose;
+    }
+    mark_dirty();
+    return;
+  }
+  if (k == input::Key::Back) {
+    pop();
+    return;
+  }
+  if (g_rlist.key(k)) mark_dirty();
+  if (k == input::Key::Ok) {
+    static const char* const kOpts[2] = {"Cancel", "Reset"};
+    g_rkind = g_rlist.selected() == 0 ? sys::reset::Kind::Settings : sys::reset::Kind::Everything;
+    if (g_rkind == sys::reset::Kind::Settings)
+      g_rdlg.open("Reset settings?", "Settings go back to their defaults. Wi-Fi networks and accounts are kept. The device restarts.",
+                  kOpts, 2, 0);
+    else
+      g_rdlg.open("Erase everything?", "Settings, saved Wi-Fi networks and accounts are deleted. Books and ships stay. The device restarts.",
+                  kOpts, 2, 0);
+    g_rstage = RStage::Confirm;
+    mark_dirty();
+  }
+}
+void reset_draw() {
+  using ui::chrome::Painter;
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Reset");
+  const ui::chrome::Rect cr = Painter::content_rect();
+  if (g_rstage == RStage::Done) {
+    sysui::draw_note(p, cr, "gear", "Restarting", "The device restarts now.");
+    return;
+  }
+  int y = cr.y;
+  y = sysui::draw_para(p, ui::layout::MARGIN, y + ui::layout::INTRO_GAP, ui::layout::CONTENT_W,
+                       "Books and ships on the card are never touched.") + ui::layout::INTRO_GAP;
+  for (int i = 0; i < 2; i++) {
+    ui::ListView::Row r;
+    reset_row(nullptr, i, &r);
+    sysui::Row sr;
+    sr.icon = "gear";
+    sr.label = r.label;
+    sr.sub = r.value;
+    sr.two_line = true;
+    sr.selected = i == g_rlist.selected();
+    sr.chevron = false;
+    sr.rule = true;
+    y += sysui::draw_row(p, y, sr);
+  }
+  sysui::hint_bar(p, "back", "choose", "up", "down");
+  if (g_rstage == RStage::Confirm) {
+    ui::Canvas c(hal::display::fb());
+    g_rdlg.draw(c);
+  }
+}
+const ui::Screen reset_screen = {reset_enter, reset_key, nullptr, reset_draw, nullptr};
+
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kAbout, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kRows };
 
-char g_vals[kRows][32];
+char g_vals[kRows][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
 bool g_active = false;
 int g_scroll = 0;  // first drawn row of the Settings list
@@ -193,7 +442,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "About"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About"};
   out->label = labels[i];
   char* v = g_vals[i];
   v[0] = 0;
@@ -213,6 +462,12 @@ void row(void*, int i, ui::ListView::Row* out) {
     case kFont: snprintf(v, sizeof g_vals[0], "%s", serif() ? "Serif" : "Mono"); break;
     case kSpacing: snprintf(v, sizeof g_vals[0], "%s", roomy() ? "Roomy" : "Normal"); break;
     case kDiag: snprintf(v, sizeof g_vals[0], "Hardware and storage checks"); break;
+    case kCard: snprintf(v, sizeof g_vals[0], "Size, space, file system, test"); break;
+    case kCrash: snprintf(v, sizeof g_vals[0], "%s", g_cn ? (g_cn == 1 ? "1 report" : "Reports from earlier crashes") : "None"); break;
+    case kSafe:
+      snprintf(v, sizeof g_vals[0], "%s", sys::safemode::active() ? "On. Ok restarts normally" : "Off. Hold Left+Right at power on");
+      break;
+    case kReset: snprintf(v, sizeof g_vals[0], "Settings or everything"); break;
     case kAbout: snprintf(v, sizeof g_vals[0], "%s", version::VERSION); break;
     default: break;
   }
@@ -247,6 +502,15 @@ void activate(int i) {
     case kFont: sys::settings::set_str("reader.font", serif() ? "mono" : "serif"); break;
     case kSpacing: sys::settings::set_str("reader.spacing", roomy() ? "normal" : "roomy"); break;
     case kDiag: push(&diagnostics_screen); return;
+    case kCard: push(&card_screen); return;
+    case kCrash: push(&crash_screen); return;
+    case kSafe:
+      if (sys::safemode::active()) {
+        sys::reset::request_restart();  // safe mode lasts until the next boot: leaving it is a normal restart
+        mark_dirty();
+      }
+      return;
+    case kReset: push(&reset_screen); return;
     default: return;
   }
   sys::settings::save();
@@ -256,6 +520,7 @@ void activate(int i) {
 void enter() {
   g_active = true;
   g_scroll = 0;
+  g_cn = sys::crash::list_reports(g_cnames, sys::crash::kListMax);  // the "Crash reports" row says whether there are any
   g_list.set(kRows, row, nullptr);
   mark_dirty();
 }
@@ -275,7 +540,7 @@ void leave() { g_active = false; }
 void draw() {
   if (!g_active) return;
   using ui::chrome::Painter;
-  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "sun", "settings", "book", "library", "gear", "anchor"};
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "gear", "folder", "info", "flag", "settings", "anchor"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Settings");
@@ -308,7 +573,7 @@ void draw() {
     sr.sub = r.value;
     sr.two_line = true;
     sr.selected = i == sel;
-    sr.chevron = i == kTime || i == kFast || i == kDiag;
+    sr.chevron = i == kTime || i == kFast || i == kDiag || i == kCard || i == kCrash || i == kReset;
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);
   }
@@ -320,6 +585,10 @@ void draw() {
 void settings_reset() {
   g_list = ui::ListView();
   g_tlist = ui::ListView();
+  g_rlist = ui::ListView();
+  g_rstage = RStage::Choose;
+  g_cn = g_csel = 0;
+  g_cdetail = false;
   g_active = false;
 }
 

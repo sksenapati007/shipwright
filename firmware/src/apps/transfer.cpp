@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "apps/sysui.h"
+#include "budget.h"
+#include "hal/clock.h"
 #include "gfx/digits.h"
 #include "hal/display.h"
 #include "hal/fs.h"
@@ -85,6 +87,11 @@ void WifiTransfer::enter() {
     return;
   }
   phase_ = Phase::Active;
+  note_activity();
+  seen_sent_ = logic_.files_sent();
+  seen_fails_ = logic_.failures();
+  seen_up_ = logic_.upload_active();
+  seen_req_ = sys::transfer_http::requests();
   shown_sent_ = 0;
   shown_locked_ = false;
 }
@@ -102,8 +109,28 @@ WifiTransfer::Action WifiTransfer::key(input::Key k, bool) {
   return k == input::Key::Back ? Action::Close : Action::Stay;
 }
 
+void WifiTransfer::note_activity() { last_activity_ms_ = hal::clock::millis(); }
+
 void WifiTransfer::tick() {
-  if (phase_ == Phase::Active) sys::transfer_http::poll();
+  if (phase_ != Phase::Active) return;
+  sys::transfer_http::poll();
+  // ponytail: requests are inferred from Logic state changes until the HTTP glue calls note_activity(), upgrade path: a
+  // request counter in sys::transfer_http.
+  const uint32_t req = sys::transfer_http::requests();
+  if (req != seen_req_) {
+    seen_req_ = req;
+    note_activity();
+  }
+  if (logic_.files_sent() != seen_sent_ || logic_.failures() != seen_fails_ || logic_.upload_active() || seen_up_) {
+    seen_sent_ = logic_.files_sent();
+    seen_fails_ = logic_.failures();
+    seen_up_ = logic_.upload_active();
+    note_activity();
+  }
+  if (hal::clock::millis() - last_activity_ms_ >= budget::TRANSFER_IDLE_STOP_MS) {
+    leave();  // server stopped, radio released: the device may sleep
+    phase_ = Phase::Idle;
+  }
 }
 
 bool WifiTransfer::dirty() {
@@ -140,6 +167,11 @@ void draw_wifitransfer(const WifiTransfer& w) {
         heading = "Not connected to Wi-Fi";
         l1 = "Connect in Wi-Fi on the Home screen,";
         l2 = "then open this again.";
+        break;
+      case WifiTransfer::Phase::Idle:
+        heading = "Transfer stopped";
+        l1 = "stopped after 10 min idle";
+        l2 = "Open Wi-Fi transfer again to restart.";
         break;
       default:
         heading = "Could not start";

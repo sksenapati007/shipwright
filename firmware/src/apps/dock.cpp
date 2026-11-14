@@ -5,17 +5,22 @@
 #include <algorithm>
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <string>
 
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "gfx/icons.h"
+#include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/net.h"
 #include "net/dock_client.h"
 #include "apps/wifi.h"
+#include "sys/fsutil.h"
 #include "sys/radio.h"
+#include "sys/timeutil.h"
 #include "sys/watchdog.h"
 
 namespace apps {
@@ -37,6 +42,30 @@ using net::dock::Catalog;
 using net::dock::Item;
 using ui::chrome::Font;
 using ui::chrome::Painter;
+
+// When the catalogue was last fetched: a sidecar next to the cached copy (the HAL has no file times). 0 = unknown.
+constexpr const char* kStampPath = "/cache/dock/catalog.ts";
+int64_t g_fetched_at = 0;
+
+void stamp_save() {
+  g_fetched_at = hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0;
+  char b[24];
+  const int n = snprintf(b, sizeof b, "%lld\n", (long long)g_fetched_at);
+  sys::fsutil::write_atomic(kStampPath, b, (size_t)n);
+}
+void stamp_load() {
+  g_fetched_at = 0;
+  std::string raw;
+  if (sys::fsutil::read_file(kStampPath, raw, 32)) g_fetched_at = atoll(raw.c_str());
+}
+// "updated 5 min ago", or "" when the fetch time or the clock is unknown.
+void age_text(char* out, size_t cap) {
+  out[0] = 0;
+  if (g_fetched_at <= 0 || !hal::clock::rtc_ok()) return;
+  char age[32];
+  timeutil::format_age((int64_t)hal::clock::now(), g_fetched_at, age, sizeof age);
+  snprintf(out, cap, "updated %s", age);
+}
 
 enum Mode { kCats = 0, kItems = 1, kDetail = 2, kBusy = 3 };
 enum Job { kNone, kFetch, kInstall };
@@ -170,6 +199,7 @@ void enter() {
   } else {
     const net::dock::Err e = net::dock::load_cached(g_cat);
     if (e == net::dock::Err::Ok) {
+      stamp_load();
       rebuild();
     } else if (e == net::dock::Err::NoCache) {
       start_job(kFetch, "Loading catalogue", "Connecting...");  // first visit: fetch right away
@@ -217,8 +247,12 @@ void run_fetch() {
   const net::dock::Err e = net::dock::fetch(url, g_cat, &st);
   sys::radio::wifi_release();
   if (e == net::dock::Err::Ok) {
+    stamp_save();
     rebuild();
-    snprintf(why, sizeof why, "%d items", g_cat.n_items);
+    char age[40];
+    age_text(age, sizeof age);
+    if (age[0]) snprintf(why, sizeof why, "%d items, %s", g_cat.n_items, age);
+    else snprintf(why, sizeof why, "%d items", g_cat.n_items);
     set_msg(why);
     return;
   }
@@ -331,9 +365,11 @@ void item_sub(const Item& it, char* out, size_t cap) {
 }
 
 void draw_empty(Painter& pt, const ui::chrome::Rect& r) {
-  const bool card = hal::fs::mounted();
-  sysui::draw_note(pt, r, nullptr, card ? "No catalogue yet" : "No SD card",
-                   card ? "Choose Refresh to download it." : "Insert a card to use the Dock.");
+  if (!hal::fs::mounted()) {
+    sysui::draw_card_state(pt, r, sys::cardcheck::state());
+    return;
+  }
+  sysui::draw_note(pt, r, nullptr, "No catalogue yet", "Choose Refresh to download it.");
 }
 
 void draw_busy(Painter& pt, const ui::chrome::Rect& r) {
@@ -443,8 +479,12 @@ void draw() {
     }
   }
   if (g_msg[0]) snprintf(st, sizeof st, "%s", g_msg);
-  else if (g_mode == kCats && g_ncats) snprintf(st, sizeof st, "%d items", g_cat.n_items);
-  else if (g_mode == kItems) snprintf(st, sizeof st, "%d of %d", g_sel + 1, list_len());
+  else if (g_mode == kCats && g_ncats) {
+    char age[40];
+    age_text(age, sizeof age);
+    if (age[0]) snprintf(st, sizeof st, "%d items, %s", g_cat.n_items, age);
+    else snprintf(st, sizeof st, "%d items", g_cat.n_items);
+  } else if (g_mode == kItems) snprintf(st, sizeof st, "%d of %d", g_sel + 1, list_len());
   pt.status_line(st);
   sysui::hint_bar(pt, hint_back, hint_ok, g_mode == kDetail || g_mode == kBusy ? "" : "prev", g_mode == kDetail || g_mode == kBusy ? "" : "next");
 }
@@ -458,6 +498,7 @@ int dock_selected() { return g_sel; }
 const char* dock_message() { return g_msg; }
 void dock_reset() {
   g_cat.release();
+  g_fetched_at = 0;
   g_ncats = 0;
   g_mode = kCats;
   g_job = kNone;

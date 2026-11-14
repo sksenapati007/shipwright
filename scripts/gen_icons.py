@@ -33,7 +33,7 @@ ICONS = [
     ("usb", "usb"), ("settings", "sliders"), ("gear", "gear"), ("download", "download"),
     ("upload", "upload"), ("transfer", "arrows-horizontal"), ("anchor", "anchor"), ("ship", "ship"),
     ("flag", "flag"), ("pin", "map-pin"), ("chevron-right", "chevron-right"), ("heart", "heart"),
-    ("info", "circle-info"), ("battery", "battery"),
+    ("info", "circle-info"), ("battery", "battery"), ("invert", "invert"),
 ]
 N = 24
 

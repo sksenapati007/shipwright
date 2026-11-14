@@ -15,6 +15,7 @@
 #include "hal/power.h"
 #include "lua/ship_meta.h"
 #include "lua/ship_screen.h"
+#include "sys/safemode.h"
 #include "sys/settings.h"
 #include "version.h"
 
@@ -164,7 +165,7 @@ int divider_pos() {
 
 void scan_ships() {
   g_nships = 0;
-  if (!has_card() || !g_ships) return;
+  if (!has_card() || !g_ships || !sys::safemode::ships_enabled()) return;  // safe mode: ships are off
 #ifdef SHIPWRIGHT_HAVE_BUILTIN_SHIPS
   lua::ship_meta::install_builtin(lua::kBuiltinShips, lua::kBuiltinShipCount);
 #endif
@@ -220,6 +221,7 @@ void open_selected() {
   if (g_nord == 0) return;
   const int e = g_ord[g_sel];
   if (e >= kBuiltin) {
+    if (!sys::safemode::ships_enabled()) return;
     lua::ship_screen::set_ship(g_ships[e - kBuiltin].path);
     push(&lua::ship_screen::screen);
     return;

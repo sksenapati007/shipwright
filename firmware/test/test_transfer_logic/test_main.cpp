@@ -469,6 +469,39 @@ static void check_golden(const char* name) {
   }
 }
 
+void test_screen_idle_stops_after_ten_minutes() {
+  join_wifi();
+  WifiTransfer w;
+  w.enter();
+  TEST_ASSERT_EQUAL(WifiTransfer::Phase::Active, w.phase());
+  H::advance_ms(budget::TRANSFER_IDLE_STOP_MS - 1000);
+  w.tick();
+  TEST_ASSERT_EQUAL(WifiTransfer::Phase::Active, w.phase());
+  TEST_ASSERT_TRUE(sys::transfer_http::running());
+  w.note_activity();  // a request arrives: the clock restarts
+  H::advance_ms(budget::TRANSFER_IDLE_STOP_MS - 1000);
+  w.tick();
+  TEST_ASSERT_EQUAL(WifiTransfer::Phase::Active, w.phase());
+  H::advance_ms(1000);
+  w.tick();
+  TEST_ASSERT_EQUAL(WifiTransfer::Phase::Idle, w.phase());
+  TEST_ASSERT_FALSE(sys::transfer_http::running());
+  TEST_ASSERT_EQUAL_INT(0, sys::radio::wifi_refs());  // radio released, the device may sleep
+}
+
+void test_screen_logic_activity_restarts_idle_clock() {
+  join_wifi();
+  WifiTransfer w;
+  w.enter();
+  H::advance_ms(budget::TRANSFER_IDLE_STOP_MS - 1000);
+  w.logic().count_file();  // an upload finished
+  w.tick();
+  H::advance_ms(budget::TRANSFER_IDLE_STOP_MS - 1000);
+  w.tick();
+  TEST_ASSERT_EQUAL(WifiTransfer::Phase::Active, w.phase());
+  w.leave();
+}
+
 void test_golden_menu() {
   apps::Transfer t;
   t.enter();
@@ -530,6 +563,8 @@ int main() {
   RUN_TEST(test_screen_active_lifecycle);
   RUN_TEST(test_screen_new_pin_each_session_and_start_failure);
   RUN_TEST(test_screen_low_memory_refuses);
+  RUN_TEST(test_screen_idle_stops_after_ten_minutes);
+  RUN_TEST(test_screen_logic_activity_restarts_idle_clock);
   RUN_TEST(test_golden_menu);
   RUN_TEST(test_golden_wifi_active);
   RUN_TEST(test_golden_wifi_nowifi);

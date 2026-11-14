@@ -18,7 +18,7 @@ namespace net::jsonfilter {
 constexpr int MAX_PICKS = 16;
 constexpr int MAX_DEPTH = 20;                 // ponytail: recursion on the main task stack, upgrade path: explicit stack
 constexpr size_t PICK_OUT_MAX = budget::FETCH_JSON_PSRAM;  // filtered document
-constexpr size_t ROW_MAX = 64 * 1024;         // one (picked) row
+constexpr size_t ROW_MAX = budget::JSON_ROW_MAX;       // one (picked) row
 
 enum class Result : uint8_t { Ok, BadJson, TooLarge, NoMemory };
 

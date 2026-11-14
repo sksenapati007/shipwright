@@ -34,6 +34,7 @@ void poll() {
 }
 void stop() { g_running = false; }
 bool running() { return g_running; }
+uint32_t requests() { return 0; }  // the host stub serves no real requests
 void local_ip(char* out, size_t cap) {
   if (cap) out[0] = 0;
 }

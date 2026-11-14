@@ -14,6 +14,7 @@ extern "C" {
 
 #include "hal/fs.h"
 #include "hal/power.h"
+#include "sys/perf.h"
 
 namespace lua::vm {
 namespace {
@@ -237,6 +238,7 @@ bool load(Vm& vm, const char* chunkname, Reader reader, void* ctx) {
     set_err(vm, "vm closed");
     return false;
   }
+  sys::perf::Boost boost;  // compiling a ship is CPU work too
   vm.err[0] = 0;
   ReadAdapter a{reader, ctx};
   if (lua_load(vm.L, lua_reader, &a, chunkname, "t") != LUA_OK) {  // "t": text only, never binary
@@ -272,6 +274,7 @@ bool load_file(Vm& vm, const char* path) {
 }
 
 bool pcall(Vm& vm, int nargs, int nresults) {
+  sys::perf::Boost boost;  // every Lua callback runs at the boost clock
   vm.err[0] = 0;
   vm.instr_left = vm.instr_budget;
   vm.budget_exceeded = false;

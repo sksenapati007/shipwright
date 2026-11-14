@@ -28,13 +28,16 @@ class Transfer {
 // releases the radio; the Wi-Fi idle timer of sys::radio then turns it off.
 class WifiTransfer {
  public:
-  enum class Phase : uint8_t { NoCard, NoWifi, Failed, Active };
+  enum class Phase : uint8_t { NoCard, NoWifi, Failed, Active, Idle };  // Idle: stopped after budget::TRANSFER_IDLE_STOP_MS
   enum class Action : uint8_t { Stay, Close };
 
   void enter();  // acquires the radio and starts the server (phase says how it went)
   void leave();  // idempotent: stops the server, releases the radio
   Action key(input::Key k, bool held);
-  void tick();   // call every loop pass: serves HTTP; returns true through dirty() when the panel text changed
+  void tick();   // call every loop pass: serves HTTP; stops the server after budget::TRANSFER_IDLE_STOP_MS with no request
+  // The HTTP glue calls this for every request. Without it, activity is inferred from the Logic (files sent, wrong
+  // PINs, an upload in flight), which misses plain page loads and listings.
+  void note_activity();
   bool dirty();  // the status line or lock state changed since the last draw (clears the flag)
 
   Phase phase() const { return phase_; }
@@ -51,6 +54,10 @@ class WifiTransfer {
   const char* fail_ = "";
   int shown_sent_ = 0;
   bool shown_locked_ = false;
+  uint32_t last_activity_ms_ = 0;
+  int seen_sent_ = 0, seen_fails_ = 0;
+  bool seen_up_ = false;
+  uint32_t seen_req_ = 0;
   sys::transfer::Logic logic_;
 };
 

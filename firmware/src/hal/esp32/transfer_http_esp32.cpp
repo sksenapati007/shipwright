@@ -14,6 +14,7 @@
 
 #include <new>
 
+#include "budget.h"
 #include "hal/fs.h"
 #include "hal/power.h"
 #include "sys/transfer_http.h"
@@ -47,12 +48,16 @@ bool gate(transfer::Auth a) {
   else reply(401, "text/plain", "Wrong PIN");
   return false;
 }
+uint32_t g_requests = 0;
+
 bool gate_request() {
+  g_requests++;
   const String p = g_srv->arg("pin");
   return gate(g_logic->check(p.c_str()));
 }
 
 void on_root() {
+  g_requests++;
   g_srv->sendHeader("Cache-Control", "no-store");
   g_srv->send_P(200, "text/html; charset=utf-8", transfer::page_html(), transfer::page_html_size());
 }
@@ -77,7 +82,7 @@ void on_get() {
     reply(404, "text/plain", "Not found");
     return;
   }
-  size_t cap = 16 * 1024;  // part of budget::TRANSFER_IO_BUFFER (64 KB), kept small: the socket is the bottleneck
+  size_t cap = budget::TRANSFER_CHUNK;  // part of budget::TRANSFER_IO_BUFFER (64 KB), kept small: the socket is the bottleneck
   uint8_t* buf = (uint8_t*)hal::power::psram_alloc(cap);
   if (!buf) {
     cap = 4096;
@@ -232,6 +237,7 @@ void stop() {
 }
 
 bool running() { return g_srv != nullptr; }
+uint32_t requests() { return g_requests; }
 
 void local_ip(char* out, size_t cap) {
   if (!cap) return;

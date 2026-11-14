@@ -21,6 +21,7 @@
 #include "apps/wifi.h"
 #include "sys/radio.h"
 #include "sys/settings.h"
+#include "sys/timeutil.h"
 #include "sys/watchdog.h"
 #include "text/html2text.h"
 #include "ui/chrome.h"
@@ -51,6 +52,7 @@ struct Hist {
 };
 struct Idx {
   std::string hash, title, url;
+  int64_t unix = 0;  // when the page was fetched
 };
 struct Mark {
   std::string url, title;
@@ -74,6 +76,7 @@ std::string g_url, g_title;
 char g_err[64] = "";
 char g_pending[net::kMaxUrl] = "";  // open_url(): loaded by enter()
 bool g_cached = false;
+int64_t g_cached_at = 0;  // fetch time of the cached page on screen (0 = unknown)
 Position g_cur;
 PagePos g_pp;
 std::vector<std::string> g_links;
@@ -239,6 +242,7 @@ void load_index() {
     if (c == std::string::npos || a != 8) continue;
     Idx x;
     x.hash = l.substr(0, a);
+    x.unix = atoll(l.substr(a + 1, b - a - 1).c_str());
     x.title = l.substr(b + 1, c - b - 1);
     x.url = l.substr(c + 1);
     if (net::is_http_url(x.url.c_str()) && g_index.size() < INDEX_MAX) g_index.push_back(x);
@@ -249,7 +253,7 @@ void save_index() {
   std::string o;
   char b[24];
   for (const Idx& x : g_index) {
-    snprintf(b, sizeof b, "\t%lld\t", (long long)hal::clock::now());
+    snprintf(b, sizeof b, "\t%lld\t", (long long)x.unix);
     o += x.hash;
     o += b;
     o += x.title;
@@ -283,6 +287,7 @@ void index_touch(const char* url, const char* title) {
   x.hash = id;
   x.title = clean_field(title);
   x.url = url;
+  x.unix = hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0;
   g_index.insert(g_index.begin(), x);
   while (g_index.size() > INDEX_MAX) {
     drop_cached_page(g_index.back());
@@ -674,6 +679,7 @@ bool load_page(const char* url_in, bool prefer_net) {
   g_url = url;
   g_cached = from_cache;
   const Idx* ix = index_find(url.c_str());
+  g_cached_at = ix ? ix->unix : 0;
   g_title = ix && !ix->title.empty() ? ix->title : std::string(host);
   load_links(url.c_str());
   g_cur = Position();
@@ -830,7 +836,13 @@ void draw_page() {
   pt.hint_bar(labels);
   // ponytail: a cached page is paginated under its own layout generation (the status line height is part of the
   // bottom margin), so the same page cached and fresh costs two layout caches; upgrade path: none needed.
-  if (g_cached) pt.status_line("cached");
+  if (g_cached) {
+    char age[32], line[64];
+    timeutil::format_age(hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0, g_cached_at, age, sizeof age);
+    if (g_cached_at > 0 && hal::clock::rtc_ok()) snprintf(line, sizeof line, "cached, updated %s", age);
+    else snprintf(line, sizeof line, "cached");
+    pt.status_line(line);
+  }
 }
 
 void draw_error() {

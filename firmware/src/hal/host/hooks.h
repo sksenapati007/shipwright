@@ -49,6 +49,9 @@ void power_set_wake_reason(int r);
 void power_set_heap(uint32_t free_bytes, uint32_t largest);
 void power_set_psram_total(uint32_t bytes);
 uint32_t power_idle_total_ms();
+uint32_t power_light_sleep_total_ms();
+int power_light_sleep_count();
+void net_set_wifi_on_ok(bool);
 int power_restart_count();
 // Called at the start of host deep_sleep() (which is noreturn); a test hook may longjmp out. nullptr clears.
 void power_set_deep_sleep_hook(void (*fn)());

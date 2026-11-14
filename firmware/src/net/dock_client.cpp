@@ -953,7 +953,7 @@ InstallErr install(const Catalog& cat, const Item& it, Progress cb, void* ctx, i
       nt++;
     }
   }
-  if (hal::fs::free_bytes() < total + 65536) return InstallErr::NoSpace;
+  if (hal::fs::free_bytes() < total + budget::DOCK_INSTALL_FREE_MARGIN) return InstallErr::NoSpace;
   // Stage 1: download and verify everything into .part files.
   char part[kMaxTargets][sys::fsutil::PATH_MAX_LEN + 8];
   for (int k = 0; k < kMaxTargets; k++) part[k][0] = 0;  // cleanup below walks every target, even unreached ones

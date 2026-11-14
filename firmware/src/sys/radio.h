@@ -18,7 +18,7 @@ namespace radio {
 
 constexpr uint32_t kIdleOffMs = 60000;
 
-enum class Status : uint8_t { Ok, LowMemory, StartFailed };
+enum class Status : uint8_t { Ok, LowMemory, StartFailed, Blocked };  // Blocked: safe mode or very low battery
 const char* message(Status s);  // "" for Ok, otherwise a user-facing line ("Low memory")
 
 void reset();  // forget all state (tests; the HAL is reset separately)

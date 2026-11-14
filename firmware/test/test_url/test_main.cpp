@@ -68,6 +68,21 @@ void test_overflow() {
   char big[net::kMaxUrl];
   TEST_ASSERT_FALSE(net::resolve_url(B, longref, big, sizeof big));
 }
+void test_next_hop() {
+  char out[net::kMaxUrl];
+  TEST_ASSERT_EQUAL_INT((int)net::Hop::Ok, (int)net::next_hop("https://a.test/x/y", "../z", 0, out, sizeof out));
+  TEST_ASSERT_EQUAL_STRING("https://a.test/z", out);
+  TEST_ASSERT_EQUAL_INT((int)net::Hop::Ok, (int)net::next_hop("http://a.test/", "https://b.test/", 4, out, sizeof out));  // upgrade is fine
+  TEST_ASSERT_EQUAL_INT((int)net::Hop::TooMany, (int)net::next_hop("https://a.test/", "/x", net::kMaxRedirects, out, sizeof out));
+  TEST_ASSERT_EQUAL_INT((int)net::Hop::Bad, (int)net::next_hop("https://a.test/", "", 0, out, sizeof out));
+  TEST_ASSERT_EQUAL_INT((int)net::Hop::Bad, (int)net::next_hop("https://a.test/", "mailto:x@y", 0, out, sizeof out));
+  TEST_ASSERT_EQUAL_INT((int)net::Hop::Bad, (int)net::next_hop("https://a.test/", "http://a.test/", 0, out, sizeof out));  // downgrade
+  TEST_ASSERT_TRUE(net::is_redirect_status(308));
+  TEST_ASSERT_FALSE(net::is_redirect_status(304));
+  TEST_ASSERT_TRUE(net::redirect_keeps_method(307));
+  TEST_ASSERT_FALSE(net::redirect_keeps_method(302));
+}
+
 void test_is_http_url() {
   TEST_ASSERT_TRUE(net::is_http_url("http://a.b"));
   TEST_ASSERT_TRUE(net::is_http_url("HTTPS://a.b/x"));
@@ -86,5 +101,6 @@ int main() {
   RUN_TEST(test_non_http_rejected);
   RUN_TEST(test_overflow);
   RUN_TEST(test_is_http_url);
+  RUN_TEST(test_next_hop);
   return UNITY_END();
 }

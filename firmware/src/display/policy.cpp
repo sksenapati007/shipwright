@@ -9,6 +9,7 @@
 #include "display/lut_check.h"
 #include "hal/clock.h"
 #include "hal/kv.h"
+#include "sys/powerlog.h"
 
 namespace display {
 namespace L = limits;
@@ -94,6 +95,7 @@ bool Policy::do_show(Mode m, uint32_t* busy) {
   bool ok = hal::display::show(m, busy);
   asleep_ = false;
   last_show_ms_ = hal::clock::millis();
+  if (ok) sys::powerlog::note_refresh((int)m);
   return ok;
 }
 
@@ -140,6 +142,7 @@ Result Policy::show_inner(Mode requested, uint32_t* busy_ms) {
       last_window_ = true;
       asleep_ = false;
       last_show_ms_ = hal::clock::millis();
+      if (ok) sys::powerlog::note_refresh((int)Mode::Fast);
     } else {
       m = Mode::FastSafe;
       ok = do_show(m, &busy);

@@ -381,8 +381,8 @@ void key(input::Key k, bool held) {
 void file_desc(const Rec& b, char* out, size_t cap) {
   const char* p = pstr(b.path);
   const char* kind = has_ext(p, ".epub") ? "EPUB" : "TXT";
-  if (b.size >= 1024 * 1024) snprintf(out, cap, "%s  %u.%u MB", kind, (unsigned)(b.size >> 20), (unsigned)((b.size >> 10) % 1024 * 10 / 1024));
-  else snprintf(out, cap, "%s  %u KB", kind, (unsigned)((b.size + 1023) >> 10));
+  if (b.size >= 1024 * 1024) snprintf(out, cap, "%s %u.%u MB", kind, (unsigned)(b.size >> 20), (unsigned)((b.size >> 10) % 1024 * 10 / 1024));
+  else snprintf(out, cap, "%s %u KB", kind, (unsigned)((b.size + 1023) >> 10));
 }
 
 // One book row through the shared sysui row painter (grid columns, inverted when selected).
@@ -401,6 +401,7 @@ void draw_row(ui::chrome::Painter& pt, const Rec& b, int y, bool sel) {
   r.two_line = true;
   r.selected = sel;
   r.chevron = false;
+  r.rule = true;  // hairline divider between rows, as Settings
   sysui::draw_row(pt, y, r);
 }
 
@@ -416,8 +417,10 @@ void draw() {
   book_reader::fill_top_bar(&tb);
   pt.top_bar(tb);
   const ui::chrome::Rect r = ui::chrome::Painter::content_rect(true);
-  if (!n) {
-    const bool card = hal::fs::mounted();
+  if (!n && !hal::fs::mounted()) {
+    sysui::draw_card_state(pt, r, sys::cardcheck::state());
+  } else if (!n) {
+    const bool card = true;
     const char* l1 = card ? "No books yet" : "No SD card";
     const char* l2 = card ? "Put EPUB or TXT files in /books," : "Insert a card to read.";
     const char* l3 = card ? "or use Transfer from Home." : "";

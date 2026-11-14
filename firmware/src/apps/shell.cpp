@@ -21,16 +21,23 @@
 #include "hal/input.h"
 #include "hal/power.h"
 #include "lua/ship_screen.h"
+#include "sys/cardcheck.h"
+#include "sys/crash.h"
 #include "sys/radio.h"
+#include "sys/reset.h"
+#include "sys/safemode.h"
 #include "sys/settings.h"
 #include "sys/sleep.h"
 #include "sys/timeutil.h"
 #include "ui/chrome.h"
+#include "ui/widgets.h"
 #include "version.h"
 
 namespace apps {
 namespace shell {
 namespace {
+
+constexpr uint32_t kBatteryRedrawMs = 30000;  // rate limit for the battery-percent redraw (see the comment at its use)
 
 ui::ScreenStack g_stack;
 display::Policy g_policy;
@@ -42,11 +49,17 @@ uint32_t g_boot_ms = 0, g_last_activity = 0;
 const ui::Screen* g_last_top = nullptr;
 bool g_flat = false, g_flat_drawn = false, g_sleep_req = false;
 Diagnostics::LogFn g_log = nullptr;
+// Battery notices (Phase 5.5b): the one-time "Battery low" dialog and its poll timer.
+ui::Dialog g_batt_dlg;
+bool g_batt_dlg_open = false, g_batt_dlg_shown = false;
+uint32_t g_batt_next_ms = 0;
 
 Diagnostics& dg() {
   if (!g_diag) g_diag = new (g_diag_mem) Diagnostics();
   return *g_diag;
 }
+
+constexpr int kChargeGap = 18;  // charging line to the status line on the sleep screen
 
 enum class SleepKind : uint8_t { Power, Idle, Flat };
 SleepKind g_sleep_kind = SleepKind::Power;
@@ -128,12 +141,41 @@ void draw_sleep_screen(SleepKind kind) {
   }
   const hal::power::Batt b = hal::power::battery();
   char pct[8] = "";
-  if (b.ok) snprintf(pct, sizeof pct, "%u%%", b.pct);
+  // Charging (or full on USB): a bolt and the percent on a line of their own above the status line; at 100 % "Charged".
+  const bool full = b.ok && b.pct >= 100;
+  const bool show_charge = b.ok && (b.charging || (full && hal::power::usb_host()));
+  if (b.ok && !show_charge) snprintf(pct, sizeof pct, "%u%%", b.pct);
+  if (show_charge) {
+    char txt[24];
+    if (full) snprintf(txt, sizeof txt, "Charged");
+    else snprintf(txt, sizeof txt, "%u%%  Charging", b.pct);
+    const int bw = (full ? 0 : L::BATT_BOLT_W) + L::BATT_W + L::BATT_NUB_W;
+    const int tw = p.text_width(txt, Font::Body), gap = L::BATT_TEXT_GAP + 4;
+    const int ly = L::SCREEN_H - L::SLEEP_BOTTOM - p.line_h(Font::Small) - kChargeGap - p.line_h(Font::Body);
+    const int x0 = L::center_x(bw + gap + tw);
+    p.battery_icon(x0, ly + L::center(p.line_h(Font::Body), L::BATT_H), b.pct, !full);
+    p.text(x0 + bw + gap, ly, txt, Font::Body);
+  }
   char line[80];
   // "\xC2\xB7" is U+00B7 MIDDLE DOT
   snprintf(line, sizeof line, "%s \xC2\xB7 %s%s%s", hhmm, pct, pct[0] ? " \xC2\xB7 " : "",
            kind == SleepKind::Idle ? "Idle. Press Power to wake" : "Press Power to wake");
   centred(L::SCREEN_H - L::SLEEP_BOTTOM - p.line_h(Font::Small), line, Font::Small);
+}
+
+// Status line and modal dialog drawn over the top screen after it painted (the reader, ships and the calibration
+// pattern own their whole frame and get neither).
+void draw_overlays() {
+  const ui::Screen* top = g_stack.top();
+  const char* st = sys::safemode::status_line();
+  if (st[0] && top != &book_reader::reader_screen && top != &lua::ship_screen::screen && top != &calibration_screen) {
+    ui::chrome::Painter p(hal::display::fb());
+    p.status_line(st);
+  }
+  if (g_batt_dlg_open) {
+    ui::Canvas c(hal::display::fb());
+    g_batt_dlg.draw(c);
+  }
 }
 
 void boot_draw() {
@@ -142,6 +184,29 @@ void boot_draw() {
     g_flat_drawn = true;
   } else {
     g_stack.draw();
+    draw_overlays();
+  }
+}
+
+// Battery notices, polled every 2 s: the one-time "Battery low" dialog at 15 %, and at 5 % the radios are forced off
+// (sys::safemode::radios_blocked) with a "Battery very low" status line. The 3 % flat sleep is handled separately.
+void battery_policy(uint32_t now) {
+  if (g_batt_next_ms && (int32_t)(now - g_batt_next_ms) < 0) return;
+  g_batt_next_ms = now + 2000 ? now + 2000 : 1;
+  const hal::power::Batt b = hal::power::battery();
+  const bool vl = sys::safemode::very_low_next(sys::safemode::very_low(), b);
+  if (vl != sys::safemode::very_low()) {
+    sys::safemode::set_very_low(vl);
+    if (vl) sys::radio::force_all_off();
+    mark_dirty();
+  }
+  if (sys::safemode::low_rearm(b)) g_batt_dlg_shown = false;
+  if (sys::safemode::battery_level(b) != sys::safemode::Level::Normal && !g_batt_dlg_shown) {
+    static const char* const kOk[1] = {"OK"};
+    g_batt_dlg_shown = true;
+    g_batt_dlg.open("Battery low", "Charge the device soon.", kOk, 1, 0);
+    g_batt_dlg_open = true;
+    mark_dirty();
   }
 }
 
@@ -207,6 +272,11 @@ void reset() {
   g_last_top = nullptr;
   g_flat = g_flat_drawn = g_sleep_req = false;
   g_sleep_kind = SleepKind::Power;
+  g_batt_dlg = ui::Dialog();
+  g_batt_dlg_open = g_batt_dlg_shown = false;
+  g_batt_next_ms = 0;
+  sys::safemode::reset();
+  sys::reset::clear_request();
   home_reset();
   settings_reset();
   transfer_reset();
@@ -227,6 +297,12 @@ void status_text(char* out, size_t cap) {
 
 display::Config display_config() {
   display::Config c;
+  if (sys::safemode::active()) {  // safe mode: stock display settings, nothing from the card
+    c.fast = false;
+    c.clean_every = 8;
+    c.invert = false;
+    return c;
+  }
   c.fast = sys::settings::get_bool("disp.fast");
   c.clean_every = sys::settings::get_int("disp.clean_every");
   c.invert = sys::settings::get_bool("display.invert");
@@ -252,12 +328,17 @@ uint32_t idle_timeout_min() {
 
 void apply_layout() {
   char b[16];
+  if (sys::safemode::active()) {
+    input::set_layout(input::Layout::Default);
+    return;
+  }
   input::set_layout(input::layout_from_string(sys::settings::get_str("keys.layout", b, sizeof b) ? b : nullptr));
 }
 
 static display::Config load_config() {
   sys::settings::load();  // after the card is mounted; no card: defaults
   apply_layout();
+  sys::crash::report_if_new();  // a core dump left by the last crash becomes /data/crash/<ts>.txt, once
   // Home was entered before the card was mounted: install the built-in ships and list /ships before the first frame.
   home_refresh();
   return display_config();
@@ -270,6 +351,12 @@ Flow boot() {
   g_last_activity = g_boot_ms;
   g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);
   g_flat = sleepmgr::battery_flat(hal::power::battery());
+  // Safe mode: Left+Right held at boot (Back down means "boot the other bank" instead and never matches the chord).
+  if (sys::safemode::chord(hal::input::raw())) {
+    sys::safemode::set_active(true);
+    sys::radio::force_all_off();
+    if (g_log) g_log("boot: safe mode (ships off, radios off, default display)");
+  }
   g_stack.push(&home_screen);
   uint32_t id = 0;
   int32_t arg = 0, reader_arg = 0;
@@ -309,10 +396,23 @@ Flow loop_once() {
 
   if (g_stack.top() == &diagnostics_screen && dg().track(raw)) mark_dirty();
 
+  // Reset and "leave safe mode" end in a restart; never while the image is still unconfirmed (S5: every boot counts).
+  if (sys::reset::restart_requested() && dg().self_test() != SelfTest::Pending) {
+    sys::reset::clear_request();
+    return Flow::Restart;
+  }
+  battery_policy(now);
+  if (sys::safemode::radios_blocked() && (sys::radio::wifi_up() || sys::radio::ble_up())) sys::radio::force_all_off();
+
   if (e.key != input::Key::None) {
     g_last_activity = now;
     if (e.key == input::Key::Power) g_sleep_req = true;  // 2.6: short press (and hold) sleeps; never reaches a screen
-    else g_stack.key(e.key, e.held);
+    else if (g_batt_dlg_open) {  // the "Battery low" dialog is modal: any dialog answer closes it
+      if (!e.held && g_batt_dlg.key(e.key).kind != ui::Dialog::Kind::None) {
+        g_batt_dlg_open = false;
+        mark_dirty();
+      }
+    } else g_stack.key(e.key, e.held);
   }
   // S5: an unconfirmed boot must not sleep (each wake counts as a boot try); sleep once the self-test has finished.
   if (usb_drive_active() || wifi_transfer_active()) g_sleep_req = false;  // the drive is exporting the card: it ends only through its own exits
@@ -337,7 +437,7 @@ Flow loop_once() {
   static uint32_t s_batt_redraw_ms = 0;
   if (sysui::battery_changed() && g_stack.top() != &book_reader::reader_screen &&
       g_stack.top() != &lua::ship_screen::screen && g_stack.top() != &calibration_screen &&
-      (s_batt_redraw_ms == 0 || now - s_batt_redraw_ms >= 30000)) {
+      (s_batt_redraw_ms == 0 || now - s_batt_redraw_ms >= kBatteryRedrawMs)) {
     s_batt_redraw_ms = now ? now : 1;
     mark_dirty();
   }
@@ -345,6 +445,7 @@ Flow loop_once() {
     const bool changed = g_stack.top() != g_last_top;
     g_last_top = g_stack.top();
     g_stack.draw();
+    draw_overlays();
     hal::display::Mode mode = changed ? hal::display::Mode::Clean : hal::display::Mode::Fast;
     // ship.refresh('clean') hint (plan 4B): only while a ship screen is on top.
     if (g_stack.top() == &lua::ship_screen::screen && lua::ship_screen::take_refresh() == lua::api::Refresh::Clean)

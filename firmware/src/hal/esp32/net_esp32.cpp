@@ -1,10 +1,16 @@
 // Device net HAL (plan 2.4, 1.7): Arduino WiFi (STA), HTTPClient over NetworkClientSecure with the built-in CA
 // bundle (certificates are always validated: the insecure mode of NetworkClientSecure is never used). Identity
-// encoding only, up to 5 redirects, the body is streamed to the sink. One HTTP request at a time.
+// encoding only, up to 5 redirects followed by hand (the watchdog is fed between hops), the body is streamed to the
+// sink. One HTTP request at a time.
+//
+// Power: while connected the radio uses modem sleep (WIFI_PS_MIN_MODEM: the modem sleeps between beacons, DTIM 1,
+// small latency cost, biggest saving that keeps HTTP and mDNS reliable) and TX power is capped at 11 dBm
+// (WIFI_POWER_11dBm: plenty for a room-sized link, lower peak current on the battery and less brownout risk).
 #include <Arduino.h>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <esp_sntp.h>
 #include <string.h>
 #include <time.h>
@@ -14,6 +20,7 @@
 #include "hal/clock.h"
 #include "hal/net.h"
 #include "net/http_util.h"
+#include "sys/perf.h"
 #include "sys/watchdog.h"
 
 // The CA bundle the Arduino libs embed (Mozilla roots, ESP-IDF cert bundle format).
@@ -31,6 +38,7 @@ constexpr int kErrTooBig = -3;
 constexpr int kErrAborted = -4;
 constexpr int kErrBusy = -5;
 constexpr int kErrRead = -6;
+constexpr int kErrRedirect = -7;  // too many hops, bad Location or a TLS downgrade
 }  // namespace
 
 bool wifi_on() {
@@ -39,6 +47,7 @@ bool wifi_on() {
   WiFi.setAutoReconnect(false);
   if (!WiFi.mode(WIFI_STA)) return false;
   WiFi.disconnect(false, false);
+  WiFi.setTxPower(WIFI_POWER_11dBm);
   g_on = true;
   return true;
 }
@@ -85,93 +94,125 @@ bool join(const char* ssid, const char* psk, uint32_t timeout_ms) {
     delay(50);
     sys::watchdog::feed();  // the app task has a 30 s task watchdog
   }
+  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);  // modem sleep while connected (see the header comment)
   return true;
 }
 
 bool joined() { return g_on && WiFi.status() == WL_CONNECTED; }
 
 int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
+  sys::perf::Boost boost;  // TLS handshake and transfer run at 240 MHz
   if (!r.url || !::net::is_http_url(r.url)) return kErrBadArg;
   if (!joined()) return kErrConnect;
   if (g_busy) return kErrBusy;
   g_busy = true;
 
   const char* method = r.method ? r.method : "GET";
-  const bool tls = strncasecmp(r.url, "https://", 8) == 0;
-  NetworkClientSecure* sec = nullptr;
-  NetworkClient* plain = nullptr;
-  HTTPClient* h = new (std::nothrow) HTTPClient();
-  if (tls) sec = new (std::nothrow) NetworkClientSecure();
-  else plain = new (std::nothrow) NetworkClient();
+  char url[::net::kMaxUrl + 1];
+  if (strlen(r.url) > ::net::kMaxUrl) {
+    g_busy = false;
+    return kErrBadArg;
+  }
+  strcpy(url, r.url);
+  const uint8_t* body = r.body;
+  size_t body_len = r.body_len;
   int result = kErrConnect;
-  if (h && (sec || plain)) {
-    if (sec) sec->setCACertBundle(ca_bundle_start, (size_t)(ca_bundle_end - ca_bundle_start));
-    sec ? h->begin(*sec, r.url) : h->begin(*plain, r.url);
-    // Watchdog budget: HTTPClient blocks inside sendRequest (connect + TLS handshake + headers, once per request)
-    // where we cannot feed. 3 s + 3 s + 3 s = 9 s per request; 1 redirect hop = 2 requests = 18 s, plus DNS, under 30 s.
-    // ponytail: 1 redirect hop on device, worst case 18 s plus DNS (the portable limit is 5), upgrade path: follow redirects by hand with a feed between hops
-    if (sec) sec->setHandshakeTimeout(3);
-    h->setConnectTimeout(3000);
-    h->setTimeout(3000);
-    h->useHTTP10(true);  // no chunked bodies: the stream is the body
-    h->setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    h->setRedirectLimit(::net::kMaxRedirects < 1 ? ::net::kMaxRedirects : 1);
-    h->setUserAgent("Shipwright/1");
-    h->addHeader("Accept-Encoding", "identity");
-    for (int i = 0; i < 6 && r.hdr[i]; i++) {
-      const char* colon = strchr(r.hdr[i], ':');
-      if (!colon) continue;
-      String name(r.hdr[i]);
-      name.remove(colon - r.hdr[i]);
-      const char* v = colon + 1;
-      while (*v == ' ') v++;
-      h->addHeader(name, v);
-    }
-    int code = r.body ? h->sendRequest(method, const_cast<uint8_t*>(r.body), r.body_len) : h->sendRequest(method);
-    if (code <= 0) {
-      result = kErrConnect;
-    } else {
-      int len = h->getSize();  // -1 when unknown
-      if (len >= 0 && (size_t)len > max_bytes) {
-        result = kErrTooBig;
+  // Watchdog budget: HTTPClient blocks inside sendRequest (connect + TLS handshake + headers) where we cannot feed:
+  // 3 s + 3 s + 3 s = 9 s per hop. Hops are followed by hand with a feed before each one, so the 30 s task watchdog
+  // never sees more than one hop plus DNS at a time.
+  for (int hops = 0;; hops++) {
+    sys::watchdog::feed();
+    const bool tls = strncasecmp(url, "https://", 8) == 0;
+    NetworkClientSecure* sec = nullptr;
+    NetworkClient* plain = nullptr;
+    HTTPClient* h = new (std::nothrow) HTTPClient();
+    if (tls) sec = new (std::nothrow) NetworkClientSecure();
+    else plain = new (std::nothrow) NetworkClient();
+    bool follow = false;
+    result = kErrConnect;
+    char next[::net::kMaxUrl + 1];
+    if (h && (sec || plain)) {
+      if (sec) sec->setCACertBundle(ca_bundle_start, (size_t)(ca_bundle_end - ca_bundle_start));
+      sec ? h->begin(*sec, url) : h->begin(*plain, url);
+      if (sec) sec->setHandshakeTimeout(3);
+      h->setConnectTimeout(3000);
+      h->setTimeout(3000);
+      h->useHTTP10(true);  // no chunked bodies: the stream is the body
+      h->setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+      static const char* kCollect[] = {"Location"};
+      h->collectHeaders(kCollect, 1);
+      h->setUserAgent("Shipwright/1");
+      h->addHeader("Accept-Encoding", "identity");
+      for (int i = 0; i < 6 && r.hdr[i]; i++) {
+        const char* colon = strchr(r.hdr[i], ':');
+        if (!colon) continue;
+        String name(r.hdr[i]);
+        name.remove(colon - r.hdr[i]);
+        const char* v = colon + 1;
+        while (*v == ' ') v++;
+        h->addHeader(name, v);
+      }
+      int code = body ? h->sendRequest(method, const_cast<uint8_t*>(body), body_len) : h->sendRequest(method);
+      if (code <= 0) {
+        result = kErrConnect;
+      } else if (::net::is_redirect_status(code) && h->hasHeader("Location")) {
+        const String loc = h->header("Location");
+        const ::net::Hop hop = ::net::next_hop(url, loc.c_str(), hops, next, sizeof next);
+        if (hop == ::net::Hop::Ok) {
+          follow = true;
+          if (!::net::redirect_keeps_method(code)) {
+            method = "GET";
+            body = nullptr;
+            body_len = 0;
+          }
+        } else {
+          result = kErrRedirect;  // too many hops, bad Location, or an https -> http downgrade
+        }
       } else {
-        NetworkClient* s = h->getStreamPtr();
-        uint8_t buf[1024];
-        size_t total = 0;
-        uint32_t last = millis();
-        result = code;
-        while (s && (h->connected() || s->available()) && (len < 0 || (size_t)len > total)) {
-          int avail = s->available();
-          if (avail <= 0) {
-            sys::watchdog::feed();
-            if (millis() - last > 15000) {
-              result = kErrRead;
+        int len = h->getSize();  // -1 when unknown
+        if (len >= 0 && (size_t)len > max_bytes) {
+          result = kErrTooBig;
+        } else {
+          NetworkClient* s = h->getStreamPtr();
+          uint8_t buf[1024];
+          size_t total = 0;
+          uint32_t last = millis();
+          result = code;
+          while (s && (h->connected() || s->available()) && (len < 0 || (size_t)len > total)) {
+            int avail = s->available();
+            if (avail <= 0) {
+              sys::watchdog::feed();
+              if (millis() - last > 15000) {
+                result = kErrRead;
+                break;
+              }
+              delay(5);
+              continue;
+            }
+            int n = s->readBytes(buf, avail < (int)sizeof buf ? avail : (int)sizeof buf);
+            if (n <= 0) continue;
+            last = millis();
+            total += (size_t)n;
+            if (total > max_bytes) {
+              result = kErrTooBig;
               break;
             }
-            delay(5);
-            continue;
+            if (sink && !sink(ctx, buf, (size_t)n)) {
+              result = kErrAborted;
+              break;
+            }
           }
-          int n = s->readBytes(buf, avail < (int)sizeof buf ? avail : (int)sizeof buf);
-          if (n <= 0) continue;
-          last = millis();
-          total += (size_t)n;
-          if (total > max_bytes) {
-            result = kErrTooBig;
-            break;
-          }
-          if (sink && !sink(ctx, buf, (size_t)n)) {
-            result = kErrAborted;
-            break;
-          }
+          if (result == code && len >= 0 && total < (size_t)len) result = kErrRead;
         }
-        if (result == code && len >= 0 && total < (size_t)len) result = kErrRead;
       }
+      h->end();
     }
-    h->end();
+    delete h;
+    delete sec;
+    delete plain;
+    if (!follow) break;
+    strcpy(url, next);
   }
-  delete h;
-  delete sec;
-  delete plain;
   g_busy = false;
   return result;
 }

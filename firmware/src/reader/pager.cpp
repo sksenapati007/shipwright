@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "budget.h"
 #include "hal/power.h"
 
 namespace reader {
@@ -38,7 +39,7 @@ void draw_chrome(uint8_t* native_fb, const Footer& f) {
 
 // Text is rasterised to Gray8 in a PSRAM scratch frame and thresholded here at TEXT_INK_MIN coverage (5.5a): no dither
 // speckle, and the SDK's Mono1Sharp cut-off of 120 is too high for Noto Serif (commas lose their tail, 'e' its bar).
-// Images still diffuse. ponytail: 384 KB PSRAM per render, a banded render if PSRAM gets tight; falls back to
+// Images still diffuse. ponytail: budget::READER_TEXT_SCRATCH (384 KB) PSRAM per render, a banded render if PSRAM gets tight; falls back to
 // Mono1Sharp when the allocation fails.
 constexpr uint8_t TEXT_INK_MIN = 72;  // coverage >= this is ink: lum <= 255 - TEXT_INK_MIN
 
@@ -46,6 +47,7 @@ static uint32_t render_text_gray(uint8_t* native_fb, const freeink::book::Page& 
                                  freeink::book::FrameRotation rot) {
   using namespace freeink::book;
   const size_t n = (size_t)gfx::NATIVE_W * gfx::NATIVE_H;
+  static_assert((size_t)gfx::NATIVE_W * gfx::NATIVE_H <= budget::READER_TEXT_SCRATCH, "text scratch frame fits its budget");
   uint8_t* g = (uint8_t*)hal::power::psram_alloc(n);
   if (!g) {
     FrameTarget ft{native_fb, (int16_t)gfx::NATIVE_W, (int16_t)gfx::NATIVE_H, (int16_t)gfx::NATIVE_STRIDE,

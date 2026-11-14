@@ -28,6 +28,14 @@ int g_scroll = 0;
 char g_title[budget::SHIP_NAME_MAX + 1] = {0};  // @ship name for the top bar
 ui::DisplayList g_dl;
 
+// Pulse throttle: with no key press for kQuietAfterMs, ship.every pulses arrive at most once per kQuietPulseMs; the
+// next key press restores the ship's own rate. A skipped pulse stays due (pulse_due is not consulted), so the first
+// one after the gap is delivered once, not once per missed interval.
+constexpr uint32_t kQuietAfterMs = 60000;
+constexpr uint32_t kQuietPulseMs = 5000;
+uint32_t g_last_key_ms = 0;
+uint32_t g_last_pulse_ms = 0;
+
 // Reads the first KB of the ship file and takes the @ship name (file stem when there is none).
 void load_title(const char* path) {
   g_title[0] = 0;
@@ -87,6 +95,7 @@ void enter() {
     g_live = true;
     g_scroll = 0;
     g_painted = false;
+    g_last_key_ms = g_last_pulse_ms = hal::clock::millis();
     if (api::exit_requested()) {
       leave_ship();
       return;
@@ -106,6 +115,7 @@ void key(input::Key k, bool held) {
     leave_ship();
     return;
   }
+  g_last_key_ms = hal::clock::millis();
   const char* name = key_name(k);
   if (!name) return;
   g_painted = false;
@@ -125,8 +135,11 @@ void tick() {
     api::run_later();
     changed = true;
   }
-  if (!api::failed() && api::pulse_due(hal::clock::millis())) {
+  const uint32_t now = hal::clock::millis();
+  const bool quiet = (uint32_t)(now - g_last_key_ms) >= kQuietAfterMs;
+  if (!api::failed() && !(quiet && (uint32_t)(now - g_last_pulse_ms) < kQuietPulseMs) && api::pulse_due(now)) {
     g_painted = false;
+    g_last_pulse_ms = now;
     api::pulse();
     changed = true;
   }

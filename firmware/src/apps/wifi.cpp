@@ -11,10 +11,12 @@
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "gfx/target.h"
+#include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/net.h"
 #include "sys/radio.h"
 #include "sys/secrets.h"
+#include "sys/timeutil.h"
 #include "ui/chrome.h"
 #include "ui/widgets.h"
 
@@ -44,6 +46,7 @@ int g_naps = 0;
 int g_sel = 0, g_top = 0;
 Phase g_phase = Phase::Scan;
 bool g_painted = false;  // the current phase has been drawn once (so "Scanning..." shows before the blocking work)
+int64_t g_scan_at = 0;   // unix time of the last scan (0 = clock not set)
 bool g_held = false;     // this screen holds a radio reference
 char g_msg[72] = "";
 char g_conn[sec::kSsidMax + 1] = "";
@@ -109,6 +112,7 @@ void do_scan() {
       g_aps[j] = g_aps[j - 1];
       g_aps[j - 1] = t;
     }
+  g_scan_at = hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0;
   build_rows();
   if (g_naps == 0 && g_n == 0) say("No networks found");
   set_phase(Phase::List);
@@ -319,9 +323,17 @@ void draw_list(Painter& p) {
     row.signal = bars;
     y += sysui::draw_row(p, y, row);
   }
-  const char* hint = g_msg[0] ? g_msg
-                     : g_n && g_rows[g_sel].saved ? "Hold Ok: forget   Hold Next: rescan"
-                                                  : "Hold Next: rescan";
+  const bool forget = g_n && g_rows[g_sel].saved;
+  char hint[96];
+  if (g_msg[0]) {
+    snprintf(hint, sizeof hint, "%s", g_msg);
+  } else {
+    char age[32] = "";
+    if (g_scan_at > 0 && hal::clock::rtc_ok())
+      timeutil::format_age((int64_t)hal::clock::now(), g_scan_at, age, sizeof age);
+    if (age[0]) snprintf(hint, sizeof hint, "Scanned %s. %s", age, forget ? "Hold Ok: forget, Next: rescan" : "Hold Next: rescan");
+    else snprintf(hint, sizeof hint, "%s", forget ? "Hold Ok: forget   Hold Next: rescan" : "Hold Next: rescan");
+  }
   p.status_line(hint);
   sysui::hint_bar(p, "back", g_n ? "join" : "", "up", "down");
 }
@@ -397,6 +409,7 @@ int selected() { return g_sel; }
 const char* message() { return g_msg; }
 void reset() {
   g_n = g_naps = g_sel = g_top = 0;
+  g_scan_at = 0;
   g_phase = Phase::Scan;
   g_painted = false;
   g_held = false;

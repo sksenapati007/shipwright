@@ -9,13 +9,16 @@
 
 #include "hal/host/hooks.h"
 #include "hal/host/minijson.h"
+#include "net/http_util.h"
 
 namespace {
 struct Fixture {
   int status;
   std::string path;
+  std::string location;  // redirect target (3xx), may be relative
 };
 std::map<std::string, Fixture> g_fx;
+bool g_wifi_on_ok = true;
 bool g_live = false, g_on = false, g_joined = false, g_join_ok = true, g_assume = false;
 std::vector<hal::net::Ap> g_aps;
 int64_t g_ntp = 0;
@@ -56,6 +59,7 @@ namespace hal::host {
 void net_reset() {
   g_fx.clear();
   g_live = g_on = g_joined = false;
+  g_wifi_on_ok = true;
   g_join_ok = true;
   g_assume = false;
   g_aps.clear();
@@ -78,11 +82,14 @@ bool net_load_fixtures(const char* json_path) {
     Fixture fx;
     fx.status = st && st->t == minijson::Value::Num ? (int)st->n : 200;
     fx.path = fl && fl->t == minijson::Value::Str ? dir + fl->s : "";
+    const minijson::Value* lc = v.a[i].get("location");
+    if (lc && lc->t == minijson::Value::Str) fx.location = lc->s;
     g_fx[v.keys[i]] = fx;
   }
   return true;
 }
 void net_set_live(bool v) { g_live = v; }
+void net_set_wifi_on_ok(bool v) { g_wifi_on_ok = v; }  // tests: wifi_on() fails (radio StartFailed)
 void net_assume_joined(bool v) { g_assume = v; }
 void net_set_aps(const std::vector<net::Ap>& aps) { g_aps = aps; }
 void net_set_join_result(bool ok) { g_join_ok = ok; }
@@ -92,6 +99,7 @@ const std::vector<NetCall>& net_calls() { return g_calls; }
 
 namespace hal::net {
 bool wifi_on() {
+  if (!g_wifi_on_ok) return false;
   g_on = true;
   return true;
 }
@@ -112,13 +120,27 @@ bool join(const char* ssid, const char*, uint32_t) {
   g_joined = g_join_ok;
   return g_joined;
 }
-bool joined() { return g_joined || g_assume; }
+bool joined() { return g_on && (g_joined || g_assume); }
 
 int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
   if (!r.url) return -1;
-  g_calls.push_back({r.method ? r.method : "GET", r.url});
-  auto it = g_fx.find(r.url);
-  if (it != g_fx.end()) {
+  // Redirects are followed here like the device HAL does (net::next_hop): up to kMaxRedirects hops, relative
+  // Location resolved, no https -> http downgrade. Every request, hop included, is recorded in net_calls().
+  char url[::net::kMaxUrl + 1];
+  if (strlen(r.url) > ::net::kMaxUrl) return -1;
+  strcpy(url, r.url);
+  const char* method = r.method ? r.method : "GET";
+  for (int hops = 0;; hops++) {
+    g_calls.push_back({method, url});
+    auto it = g_fx.find(url);
+    if (it == g_fx.end()) break;
+    if (::net::is_redirect_status(it->second.status) && !it->second.location.empty()) {
+      char next[::net::kMaxUrl + 1];
+      if (::net::next_hop(url, it->second.location.c_str(), hops, next, sizeof next) != ::net::Hop::Ok) return -7;
+      strcpy(url, next);
+      if (!::net::redirect_keeps_method(it->second.status)) method = "GET";
+      continue;
+    }
     std::string body;
     if (!it->second.path.empty() && !read_file(it->second.path, body)) return -1;
     return deliver(it->second.status, body, sink, ctx, max_bytes);

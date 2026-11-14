@@ -2,6 +2,7 @@
 
 #include "hal/display.h"
 #include "hal/fs.h"
+#include "sys/powerlog.h"
 
 namespace sleepmgr {
 
@@ -27,6 +28,7 @@ void resume_clear() { g_resume_slot.magic = 0; }
 
 [[noreturn]] void sleep_now() {
   hal::display::sleep();
+  sys::powerlog::flush_hour();
   hal::fs::unmount();
   hal::power::deep_sleep();
 }

@@ -962,14 +962,15 @@ int ship_fetch(lua_State* L) {
   }
   const bool filtered = have_pick || rows_path;
   const char* err = nullptr;
+  sys::radio::Status rs = sys::radio::Status::Ok;
   int status = 0;
   Coll c;
   if (account) {
     err = "not linked";  // no accounts exist before 8B
   } else if (hal::power::psram_free() < budget::PSRAM_FREE_FLOOR) {
     err = "low memory";
-  } else if (sys::radio::wifi_acquire() != sys::radio::Status::Ok) {
-    err = "low memory";
+  } else if ((rs = sys::radio::wifi_acquire()) != sys::radio::Status::Ok) {
+    err = rs == sys::radio::Status::LowMemory ? "low memory" : "offline";  // StartFailed: the radio would not come up
   } else if (!hal::net::joined() && g_autojoin && !g_autojoin()) {
     sys::radio::wifi_release();
     err = "offline";

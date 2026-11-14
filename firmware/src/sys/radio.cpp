@@ -5,6 +5,7 @@
 #include "budget.h"
 #include "hal/clock.h"
 #include "hal/power.h"
+#include "sys/safemode.h"
 
 namespace sys {
 namespace radio {
@@ -48,6 +49,7 @@ const char* message(Status s) {
   switch (s) {
     case Status::Ok: return "";
     case Status::LowMemory: return "Low memory";
+    case Status::Blocked: return "Radios off";
     default: return "Radio failed to start";
   }
 }
@@ -61,6 +63,7 @@ void reset() {
 }
 
 Status wifi_acquire() {
+  if (sys::safemode::radios_blocked()) return Status::Blocked;
   if (!g_wifi_on) {
     if (!heap_ok()) return Status::LowMemory;
     if (!hal::net::wifi_on()) return Status::StartFailed;
@@ -127,6 +130,7 @@ int wifi_bars() {
 }
 
 Status ble_acquire(const char* name, uint32_t passkey, hal::ble::Rx rx, void (*conn)(bool)) {
+  if (sys::safemode::radios_blocked()) return Status::Blocked;
   if (!g_ble_on) {
     if (!heap_ok()) return Status::LowMemory;
     if (!hal::ble::start(name, passkey, rx, conn)) return Status::StartFailed;

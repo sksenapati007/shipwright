@@ -17,6 +17,9 @@
 #include "hal/ota.h"
 #include "hal/power.h"
 #include "sys/bootcommit.h"
+#include "sys/perf.h"
+#include "sys/powerlog.h"
+#include "sys/radio.h"
 #include "sys/settings.h"
 #include "sys/watchdog.h"
 #include "version.h"
@@ -75,6 +78,16 @@ const char* running_bank() {
 
 constexpr uint32_t KB = 1024;
 
+// Diagnostics page: 0 = the system page, 1 = Power. Hold Right opens Power, hold Left returns (a short press stays a
+// key-tester press).
+// ponytail: file-static (diagnostics.h is not part of the power task); upgrade path: a page_ member next to tiers_done_.
+int g_page = 0;
+
+void hms(char* out, size_t cap, uint32_t ms) {
+  const uint32_t s = ms / 1000;
+  snprintf(out, cap, "%lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+}
+
 }  // namespace
 
 void Diagnostics::logf(const char* fmt, ...) {
@@ -119,6 +132,7 @@ Flow Diagnostics::boot() {
     logf("boot: other bank selected, restarting");
     return Flow::Restart;
   }
+  g_page = 0;
   keys_.set_wake_hold((hal::input::raw() & I::Power) != 0);
   watch_.reset(true);
 
@@ -214,6 +228,8 @@ bool Diagnostics::on_event(const input::Event& e) {
   last_event_ = e;
   have_event_ = true;
   fail_screen_ = false;
+  if (e.held && e.key == input::Key::Right && g_page == 0) g_page = 1;
+  else if (e.held && e.key == input::Key::Left && g_page == 1) g_page = 0;
   logf("key: %s%s", key_name(e.key), e.held ? " held" : "");
   if (e.key == input::Key::Ok && e.held) run_tiers();
   return true;
@@ -249,6 +265,64 @@ Flow Diagnostics::loop_once() {
   return Flow::Run;
 }
 
+// Power page: same direct-draw rationale as draw() below (Diagnostics must not depend on the display-list arena).
+namespace {
+void draw_power() {
+  using gfx::Font;
+  namespace L = ui::layout;
+  const int M = L::MARGIN;
+  gfx::Target t(hal::display::fb());
+  t.clear();
+  sys::powerlog::poll();
+  char buf[96], a[16], b[16], c[16];
+  ui::chrome::Painter chrome(hal::display::fb());
+  sysui::top_bar(chrome, "Power");
+  sysui::hint_bar(chrome, "back", "", "diag", "");
+
+  int y = L::TOP_H + L::DIAG_TOP;
+  const int step = L::DIAG_STEP, vx = L::DIAG_VALUE_X;
+  auto row = [&](const char* label, const char* value) {
+    t.text(M, y, label, Font::Small);
+    t.text(vx, y, value, Font::Small);
+    y += step;
+  };
+  const hal::power::Batt bt = hal::power::battery();
+  if (bt.ok) snprintf(buf, sizeof buf, "%u%%   %u mV   %s", bt.pct, bt.mv, bt.charging ? "charging" : "not charging");
+  else snprintf(buf, sizeof buf, "gauge not answering");
+  row("Battery", buf);
+  const int drop = sys::powerlog::drop_per_hour_x10();
+  if (drop < 0) snprintf(buf, sizeof buf, "collecting (%d samples)", sys::powerlog::sample_count());
+  else snprintf(buf, sizeof buf, "%d.%d %% per hour", drop / 10, drop % 10);
+  row("Drop", buf);
+  if (drop > 0 && bt.ok && !bt.charging) snprintf(buf, sizeof buf, "about %d h left", bt.pct * 10 / drop);
+  else snprintf(buf, sizeof buf, "unknown");
+  row("Estimate", buf);
+
+  const sys::powerlog::Totals& tt = sys::powerlog::totals();
+  hms(a, sizeof a, tt.active_ms);
+  hms(b, sizeof b, tt.light_ms);
+  hms(c, sizeof c, tt.deep_ms);
+  snprintf(buf, sizeof buf, "%s", a);
+  row("Active", buf);
+  snprintf(buf, sizeof buf, "%s", b);
+  row("Light", buf);
+  snprintf(buf, sizeof buf, "%s", c);
+  row("Deep", buf);
+  hms(a, sizeof a, tt.wifi_ms);
+  hms(b, sizeof b, tt.ble_ms);
+  snprintf(buf, sizeof buf, "Wi-Fi %s   BLE %s", a, b);
+  row("Radios", buf);
+  snprintf(buf, sizeof buf, "Deep %lu  Clean %lu  Safe %lu  Fast %lu", (unsigned long)tt.refresh[0],
+           (unsigned long)tt.refresh[1], (unsigned long)tt.refresh[2], (unsigned long)tt.refresh[3]);
+  row("Refreshes", buf);
+  snprintf(buf, sizeof buf, "%d MHz   boosts %lu", sys::perf::mhz(), (unsigned long)sys::perf::boosts_started());
+  row("CPU", buf);
+  if (sys::powerlog::light_sleep_allowed_now()) snprintf(buf, sizeof buf, "allowed");
+  else snprintf(buf, sizeof buf, "off: %s", hal::power::usb_host() ? "USB host" : "radio on");
+  row("Idle sleep", buf);
+}
+}  // namespace
+
 // ponytail: draws straight into the framebuffer (not ui::DisplayList), because Diagnostics and its self-test failure
 // screen run during boot and rollback decisions and must not depend on a PSRAM display-list arena; upgrade path: build
 // the page through ui::DisplayList once the boot path guarantees PSRAM, keeping this direct path for the failure screen.
@@ -266,6 +340,11 @@ void Diagnostics::draw() {
     t.text(M, L::DIAG_FAIL_TOP + 56, verdict_.text, Font::Body);
     t.text(M, L::DIAG_FAIL_TOP + 106, fail_switching_ ? "Switching to the other firmware." : "No other bootable firmware.", Font::Small);
     t.text(M, L::DIAG_FAIL_TOP + 132, fail_switching_ ? "The device restarts now." : "Staying on this screen. Press a key.", Font::Small);
+    return;
+  }
+
+  if (g_page == 1) {
+    draw_power();
     return;
   }
 

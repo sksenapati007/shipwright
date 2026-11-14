@@ -4,6 +4,7 @@
 // Portable: hal/* and portable modules only.
 #pragma once
 #include "gfx/icons.h"
+#include "sys/cardcheck.h"
 #include "ui/chrome.h"
 
 namespace apps {
@@ -51,6 +52,9 @@ void draw_icon_ink(gfx::Target& t, int x, int y, const char* name, bool white, i
 // the top of `c`; the same geometry for every dialog screen.
 void draw_note(ui::chrome::Painter& p, const ui::chrome::Rect& c, const char* icon, const char* heading,
                const char* l1, const char* l2 = nullptr, const char* l3 = nullptr);
+// The unified SD card state screen body (No SD card / SD card unreadable / SD card full): icon, the state as heading
+// and what to do. Home, Library, Dock and Transfer use it when they need the card; the Check card page uses it too.
+void draw_card_state(ui::chrome::Painter& p, const ui::chrome::Rect& c, sys::cardcheck::State s);
 // Word-wrapped paragraph in [x, x + w); returns the y below the last line.
 // centred: each line is centred on the middle of [x, x + w) instead of starting at x.
 int draw_para(ui::chrome::Painter& p, int x, int y, int w, const char* text, ui::chrome::Font f = ui::chrome::Font::Body,

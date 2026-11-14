@@ -21,6 +21,9 @@ extern "C" {
 #include "hal/net.h"
 #include "sys/radio.h"
 
+namespace hal::host {
+void net_set_wifi_on_ok(bool);
+}
 namespace api = lua::api;
 namespace jf = net::jsonfilter;
 
@@ -303,6 +306,15 @@ void test_fetch_holds_radio_and_autojoins() {
   TEST_ASSERT_TRUE(hal::net::joined());
 }
 
+void test_fetch_radio_start_failed_is_offline() {
+  serve("a", "{\"x\":1}");
+  hal::host::net_set_wifi_on_ok(false);
+  TEST_ASSERT_TRUE(run_ship("S, B, E = ship.fetch('https://x.test/a')"));
+  TEST_ASSERT_EQUAL_STRING("offline", g_str("E").c_str());
+  TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+  TEST_ASSERT_EQUAL(0, (int)hal::host::net_calls().size());
+}
+
 void test_fetch_offline_when_autojoin_fails_releases_radio() {
   serve("a", "{\"x\":1}");
   api::set_autojoin(join_never);
@@ -412,6 +424,7 @@ int main() {
   RUN_TEST(test_fetch_rows_errors);
   RUN_TEST(test_fetch_holds_radio_and_autojoins);
   RUN_TEST(test_fetch_offline_when_autojoin_fails_releases_radio);
+  RUN_TEST(test_fetch_radio_start_failed_is_offline);
   RUN_TEST(test_fetch_each_error_stops_ship_without_leak);
   RUN_TEST(test_fetch_each_instruction_budget_still_applies);
   RUN_TEST(test_fetch_large_rows_do_not_fit);

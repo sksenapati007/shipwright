@@ -69,6 +69,24 @@ default I used so work could continue. Change any default and I will apply it.
     *Default:* as listed; interval adjustable in Settings.
 20. **Git identity.** Commits use a repo-local identity "Shubhendu Kumar" with your account email. Change with
     `git config user.name/user.email` in `shipwright/` if you want something else.
+21. **Greek and Cyrillic in the reader.** The font subset (5.5a) removed Greek and Cyrillic. Adding U+0370-03FF
+    and U+0400-04FF costs about 100-150 KB of flash. Do you read books in these scripts?
+    *Default:* Latin only.
+22. **Grey patterns that stay.** Text no longer uses dither. These grey (dotted) patterns stay: the keyboard
+    backdrop, the Blackjack red suits and the card back. Lua list hairlines become solid in 5.5b.
+    *Default:* keep the patterns listed.
+23. **Dock catalogue URL.** There is no Settings row to type the Dock URL yet (it needs a keyboard screen). Harbor
+    can send it in Phase 6. *Default:* set it from Harbor or in `/data/settings.json`.
+24. **Status line.** Your shell has no PS1, so the Claude Code status line is not set. Tell me what to show.
+    *Recommended:* model · directory · git branch · context % used.
+26. **GPIO0 as a light-sleep wake key.** The upper side key (GPIO0, a strap pin) can wake the device from light
+    sleep. The chip reads strap pins only at reset, so this should be safe. Please confirm on the device.
+    *Default:* GPIO0 is a wake source. *Where to change:* `kKeyPins` in `hal/esp32/power_esp32.cpp`.
+27. **Diagnostics Power page.** Hold Right on Diagnostics to open the Power page, hold Left to go back. Do you want
+    a visible hint for this? *Default:* no hint.
+25. **Safe mode key combination.** Hold the bottom Left and Right keys during boot to start in safe mode.
+    Back held at boot still starts the other firmware. Is this combination easy to press on your unit?
+    *Default:* Left + Right at boot.
 
 ## Decisions taken without you (autonomous run)
 
@@ -76,6 +94,16 @@ default I used so work could continue. Change any default and I will apply it.
   5.5b (power, CPU, idle, memory, reset, safe mode, crash reports, battery/charging, SD errors, redirects).
 - 2026-11-14: HTTP redirects on the device will follow up to 5 hops with the watchdog fed between hops (5.5b).
 - 2026-11-14: Wi-Fi transfer stops after 10 min without requests (5.5b).
+- 2026-11-14: The session restarted once (about 04:28). Phase 5.5a was started again from its beginning. No work
+  was lost. The workflow script now lives in `snailos-rea/workflows/shipwright-phase.js`.
+- 2026-11-14: Reader page text keeps the dithered frame format for the serif font. The sharp format made commas
+  look like full stops (review finding, 5.5a).
+- 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
+  on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
+- 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14: Light sleep is not used while USB power is connected (charging) or a radio is on. This keeps the
+  USB recovery path safe (safety rule S4, review finding in 5.5b).
+- 2026-11-14: CPU runs at 80 MHz by default and at 240 MHz only during layout, Lua, HTTPS and JSON work (5.5b).
 
 ## Progress
 
@@ -88,4 +116,6 @@ default I used so work could continue. Change any default and I will apply it.
 | 4 | Lua runtime, ship API, Drydock, launcher, Snake/Blackjack | bc6c321 |
 | 4.5 | Shipwright look (chrome, launcher, icons, fonts, lock screen) | 35e2d5f |
 | 5 | Wi-Fi, HTTPS, browser, Dock, transfer, NTP | 7bfb6bf |
-| 5.5a | Fonts (1-bit Medium), subsetting, alignment, battery %, relative time, invert, remap | running |
+| 5.5a | Fonts (1-bit Medium), subsetting, alignment, battery %, relative time, invert, remap. Image 4.35 MB → 2.83 MB | 210c58a |
+| 5.5b | Power, CPU 80/240 MHz, light sleep, power log, redirects, factory reset, safe mode, crash reports, low battery, charging screen, SD card screens, leak tests, RAM gate | (this commit) |
+| 6 | BLE sync and Harbor | running |

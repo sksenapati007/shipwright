@@ -58,3 +58,14 @@ Linked ELF (toolchain nm; `W` = weak): `4202bbb8 W verifyRollbackLater`.
 The app descriptor IDF version matches the expected v5.5.5 (the same as the CrossPoint image on the device).
 
 Board marker `SHIPWRIGHT-BOARD-V1:x4c;` present in the image: **yes**.
+
+<!-- static-ram:begin (written by scripts/size_gate.py --record-facts) -->
+## Static RAM (x4c ELF, toolchain `size -A`)
+
+| Region | Sections | Bytes | Ceiling |
+|---|---|---|---|
+| Internal DRAM | `.dram0.data` 28860 + `.dram0.bss` 91024 | 119884 | 140000 |
+| IRAM code | `.iram0.text` | 83499 | 100000 |
+
+`scripts/size_gate.py` fails the build over either ceiling. Re-record with `python3 scripts/size_gate.py firmware/.pio/build/x4c/firmware.bin --record-facts`.
+<!-- static-ram:end -->

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "apps/browser.h"
+#include "apps/reader.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "apps/wifi.h"
@@ -27,6 +28,8 @@
 #include "hal/host/hooks.h"
 #include "hal/net.h"
 #include "hal/power.h"
+#include "input/keys.h"
+#include "lua/ship_screen.h"
 #include "sys/otadata.h"
 #include "sys/radio.h"
 #include "sys/secrets.h"
@@ -51,6 +54,8 @@ namespace H = hal::host;
 namespace sh = apps::shell;
 namespace rec = ui::chrome::rec;
 namespace L = ui::layout;
+namespace br = apps::book_reader;
+namespace bw = apps::browser;
 using input::Key;
 using apps::Flow;
 typedef std::vector<uint8_t> Bytes;
@@ -134,6 +139,10 @@ void setUp() {
   sh::dock_reset();
   sh::library_reset();
   apps::wifi::reset();
+  br::reset();
+  bw::reset();
+  lua::ship_screen::reset();
+  input::set_layout(input::Layout::Default);
   mkdir(".pio", 0755);
   char tmpl[] = ".pio/layout_XXXXXX";
   char* d = mkdtemp(tmpl);
@@ -151,6 +160,10 @@ void setUp() {
 }
 void tearDown() {
   rec::set_hook(nullptr);
+  input::set_layout(input::Layout::Default);
+  lua::ship_screen::reset();
+  br::reset();
+  bw::reset();
   sh::dock_reset();
   sh::reset();
   std::string cmd = "rm -rf '" + g_tmp + "'";
@@ -369,11 +382,11 @@ void test_settings_and_time_pages() {
   check_list_screen();
   int sections = count_kind(rec::Kind::Section);
   TEST_ASSERT_TRUE_MESSAGE(sections >= 2, "General and Reading headings visible at the top");
-  for (int i = 0; i < 10; i++) sh::settings_screen.key(Key::Next, false);  // down to About: the list scrolls
+  for (int i = 0; i < 14; i++) sh::settings_screen.key(Key::Next, false);  // down to About (the last of 15 rows): the list scrolls
   draw(sh::settings_screen);
   check_list_screen();
   TEST_ASSERT_NOT_NULL(find_text("About"));
-  for (int i = 0; i < 10; i++) sh::settings_screen.key(Key::Prev, false);
+  for (int i = 0; i < 14; i++) sh::settings_screen.key(Key::Prev, false);
   draw(sh::settings_screen);
   check_list_screen();
   TEST_ASSERT_NOT_NULL(find_text("Time"));
@@ -561,6 +574,173 @@ void test_browser_home() {
   check_list_screen(o);
 }
 
+// ---------------------------------------------------------------------------------------------- reader, browser, ships
+static void copy_fixture(const char* from, const std::string& card_rel) {
+  FILE* a = fopen(from, "rb");
+  TEST_ASSERT_NOT_NULL_MESSAGE(a, from);
+  std::string body;
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof buf, a)) > 0) body.append(buf, n);
+  fclose(a);
+  put(card_rel, body);
+}
+static void rkey(Key k, bool held = false) { br::reader_screen.key(k, held); }
+
+void test_reader_menu_chapters_marks_and_error() {
+  copy_fixture("test/fixtures/epub3_nav.epub", "/books/nav.epub");
+  copy_fixture("test/fixtures/broken.epub", "/books/broken.epub");
+  sh::push(&sh::home_screen);
+  TEST_ASSERT_TRUE(br::open("/books/nav.epub"));
+  TEST_ASSERT_EQUAL((int)br::Mode::Page, (int)br::mode());
+  draw(br::reader_screen);
+  check_screen();  // the page itself: top bar + hint bar
+  TEST_ASSERT_TRUE(count_kind(rec::Kind::Hint) > 0);
+  rkey(Key::Ok);
+  TEST_ASSERT_EQUAL((int)br::Mode::Menu, (int)br::mode());
+  draw(br::reader_screen);
+  check_list_screen();
+  TEST_ASSERT_NOT_NULL(find_text("Menu"));
+  rkey(Key::Next);  // Chapters
+  rkey(Key::Ok);
+  TEST_ASSERT_EQUAL((int)br::Mode::Chapters, (int)br::mode());
+  draw(br::reader_screen);
+  check_list_screen();
+  rkey(Key::Back);  // back to the menu
+  TEST_ASSERT_EQUAL((int)br::Mode::Menu, (int)br::mode());
+  rkey(Key::Next);
+  rkey(Key::Next);  // Add bookmark
+  rkey(Key::Ok);
+  TEST_ASSERT_EQUAL(1, br::mark_count());
+  draw(br::reader_screen);
+  check_list_screen();
+  rkey(Key::Next);  // Bookmarks
+  rkey(Key::Ok);
+  TEST_ASSERT_EQUAL((int)br::Mode::Marks, (int)br::mode());
+  draw(br::reader_screen);
+  check_list_screen();  // two-line bookmark rows
+  int two_line = 0;
+  for (const rec::Event& e : g_ev) two_line += e.kind == rec::Kind::Row && e.two_line;
+  TEST_ASSERT_TRUE_MESSAGE(two_line >= 1, "bookmark rows have two lines");
+  sh::reset();
+  br::reset();
+  // a book that cannot be opened: the error note sits on the margin
+  sh::push(&sh::home_screen);
+  br::open("/books/broken.epub");
+  TEST_ASSERT_EQUAL((int)br::Mode::Error, (int)br::mode());
+  draw(br::reader_screen);
+  Opts o;
+  o.notes_on_margin = true;
+  check_screen(o);
+}
+
+static void settle_browser() {
+  for (int i = 0; i < 4; i++) {
+    bw::browser_screen.draw();
+    bw::browser_screen.tick();
+  }
+}
+
+void test_browser_page_and_links() {
+  TEST_ASSERT_TRUE(H::net_load_fixtures("test/fixtures/web/fixtures.json"));
+  TEST_ASSERT_TRUE(hal::net::wifi_on());
+  TEST_ASSERT_TRUE(hal::net::join("home", "secret", 1000));
+  sh::push(&sh::home_screen);
+  TEST_ASSERT_TRUE(bw::open_url("https://example.com/news/"));
+  settle_browser();
+  TEST_ASSERT_EQUAL((int)bw::Mode::Page, (int)bw::mode());
+  draw(bw::browser_screen);
+  check_screen();
+  TEST_ASSERT_TRUE(count_kind(rec::Kind::Hint) == 4);
+  bw::browser_screen.key(Key::Ok, false);  // numbered links
+  TEST_ASSERT_EQUAL((int)bw::Mode::Links, (int)bw::mode());
+  draw(bw::browser_screen);
+  check_list_screen();
+  TEST_ASSERT_TRUE_MESSAGE(count_kind(rec::Kind::Section) >= 1, "'Links on this page' heading");
+  // a cached page carries the status line "cached, updated ..."
+  bw::browser_screen.key(Key::Back, false);
+  hal::net::wifi_off();
+  bw::browser_screen.key(Key::Back, false);  // Home
+  TEST_ASSERT_EQUAL((int)bw::Mode::Home, (int)bw::mode());
+}
+
+void test_lua_ship_screen() {
+  put("/ships/t.lua",
+      "local sel = 1\n"
+      "function ship.render(ui)\n"
+      "  ui.status('status line')\n"
+      "  for i = 1, 40 do ui.item('Row number ' .. i, {selected = (i == sel)}) end\n"
+      "  ui.hints({'back', 'ok', 'left', 'right'})\n"
+      "end\n"
+      "function ship.press(k) if k == 'down' then sel = sel + 1 end end\n");
+  sh::push(&sh::home_screen);
+  lua::ship_screen::set_ship("/ships/t.lua");
+  sh::push(&lua::ship_screen::screen);
+  TEST_ASSERT_TRUE(lua::ship_screen::active());
+  draw(lua::ship_screen::screen);
+  check_screen();
+  TEST_ASSERT_TRUE_MESSAGE(count_kind(rec::Kind::Hint) == 4, "the ship's four hints sit in their slots");
+  lua::ship_screen::screen.key(Key::Next, false);
+  draw(lua::ship_screen::screen);
+  check_screen();
+  // an erroring ship draws the error screen on the same chrome
+  sh::reset();
+  lua::ship_screen::reset();
+  put("/ships/e.lua", "function ship.render(ui) error('boom') end\n");
+  sh::push(&sh::home_screen);
+  lua::ship_screen::set_ship("/ships/e.lua");
+  sh::push(&lua::ship_screen::screen);
+  draw(lua::ship_screen::screen);
+  check_screen();
+}
+
+// ---------------------------------------------------------------------------------------------- hint bar under remaps
+// The label of logical key K is drawn above the physical button that produces K (input::slot_for), so the hints stay
+// truthful under SwapSides (Prev/Next swapped: the four hint slots are Back/Ok/Left/Right, none moves) and LeftHanded
+// (Left/Right swapped as well: slots 2 and 3 trade labels).
+static void hint_bar_for(input::Layout lay, int want_slot_of[4] /* back, ok, left, right */) {
+  input::set_layout(lay);
+  g_ev.clear();
+  ui::chrome::Painter p(hal::display::fb());
+  p.target().clear();
+  apps::sysui::hint_bar(p, "back", "ok", "left", "right");
+  TEST_ASSERT_EQUAL(4, count_kind(rec::Kind::Hint));
+  const char* names[4] = {"back", "ok", "left", "right"};
+  bool seen[4] = {false, false, false, false};
+  for (const rec::Event& e : g_ev) {
+    if (e.kind != rec::Kind::Hint) continue;
+    TEST_ASSERT_TRUE(e.anchor >= 0 && e.anchor < 4);
+    TEST_ASSERT_FALSE_MESSAGE(seen[e.anchor], "two labels in one slot");
+    seen[e.anchor] = true;
+    int k = -1;
+    for (int i = 0; i < 4; i++)
+      if (!strcmp(e.text, names[i])) k = i;
+    TEST_ASSERT_TRUE(k >= 0);
+    CHECK(e.anchor == want_slot_of[k], "label is above the button that produces its key", e);
+    // geometry: centred in its slot, inside it, centred in the band (same rules as every hint bar)
+    CHECK(absi(e.box.mid_x2() - 2 * L::slot_center_x(e.anchor)) <= 2, "hint label centred in its slot (+-1 px)", e);
+    CHECK(e.box.x >= e.anchor * L::HINT_SLOT_W && e.box.right() <= (e.anchor + 1) * L::HINT_SLOT_W, "hint inside its slot", e);
+  }
+  for (int i = 0; i < 4; i++) TEST_ASSERT_TRUE_MESSAGE(seen[i], "every slot carries a label");
+}
+
+void test_hint_bar_geometry_under_remaps() {
+  int def[4] = {0, 1, 2, 3};
+  hint_bar_for(input::Layout::Default, def);
+  int swap[4] = {0, 1, 2, 3};  // the side keys are not in the hint bar: nothing moves
+  hint_bar_for(input::Layout::SwapSides, swap);
+  int lefty[4] = {0, 1, 3, 2};  // Left and Right trade places
+  hint_bar_for(input::Layout::LeftHanded, lefty);
+  // the same through a full screen (the status-bar and hint recorder checks apply on the remapped bar)
+  input::set_layout(input::Layout::LeftHanded);
+  sh::push(&sh::home_screen);
+  draw(sh::home_screen);
+  check_screen();
+  input::set_layout(input::Layout::SwapSides);
+  draw(sh::home_screen);
+  check_screen();
+}
+
 void test_diagnostics_chrome() {
   sh::push(&sh::diagnostics_screen);
   draw(sh::diagnostics_screen);
@@ -724,6 +904,10 @@ int main(int, char**) {
   RUN_TEST(test_wifi_screens);
   RUN_TEST(test_dock_screens);
   RUN_TEST(test_browser_home);
+  RUN_TEST(test_reader_menu_chapters_marks_and_error);
+  RUN_TEST(test_browser_page_and_links);
+  RUN_TEST(test_lua_ship_screen);
+  RUN_TEST(test_hint_bar_geometry_under_remaps);
   RUN_TEST(test_diagnostics_chrome);
   RUN_TEST(test_sleep_screen_is_centred);
   RUN_TEST(test_battery_flat_screen_is_centred);

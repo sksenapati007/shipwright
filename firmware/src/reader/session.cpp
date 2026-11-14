@@ -6,6 +6,7 @@
 
 #include "hal/power.h"
 #include "sys/fsutil.h"
+#include "sys/perf.h"
 #include "sys/settings.h"
 #include "sys/watchdog.h"
 
@@ -428,6 +429,7 @@ Err Session::build_chapter(uint16_t spine, const char* name, uint32_t gen) {
   BookStatus st;
   FeedSink sink(writer_);
   sys::watchdog::feed();
+  sys::perf::Boost boost;  // chapter layout and pagination run at the boost clock until this function returns
   if (txt_) {
     st = ChapterLayout::layoutPlainText(src_, params, scratch_, sink, &pages, &chars);
   } else {

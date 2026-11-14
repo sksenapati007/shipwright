@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 namespace net {
 namespace {
@@ -157,6 +158,26 @@ bool resolve_url(const char* base, const char* ref, char* out, size_t cap) {
     return false;
   }
   return true;
+}
+
+}  // namespace net
+
+namespace net {
+
+bool is_redirect_status(int s) { return s == 301 || s == 302 || s == 303 || s == 307 || s == 308; }
+bool redirect_keeps_method(int s) { return s == 307 || s == 308; }
+
+Hop next_hop(const char* cur, const char* location, int hops_done, char* out, size_t cap) {
+  if (cap) out[0] = 0;
+  if (hops_done >= kMaxRedirects) return Hop::TooMany;
+  if (!cur || !location || !location[0] || !cap) return Hop::Bad;
+  if (!resolve_url(cur, location, out, cap)) return Hop::Bad;
+  // Never downgrade a TLS request to clear text.
+  if (strncasecmp(cur, "https://", 8) == 0 && strncasecmp(out, "http://", 7) == 0) {
+    out[0] = 0;
+    return Hop::Bad;
+  }
+  return Hop::Ok;
 }
 
 }  // namespace net

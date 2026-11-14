@@ -16,6 +16,8 @@ bool start(transfer::Logic* logic);
 void poll();
 void stop();
 bool running();
+// HTTP requests served since start() (the Wi-Fi transfer idle timer polls it: any page load counts as activity).
+uint32_t requests();
 // Dotted station IP, or "" when not joined.
 void local_ip(char* out, size_t cap);
 // A fresh random value for the PIN (esp_random on the device).
