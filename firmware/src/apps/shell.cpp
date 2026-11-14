@@ -10,6 +10,9 @@
 #include "apps/reminders.h"
 #include "apps/timer.h"
 #include "apps/harbor.h"
+#include "apps/dictionary.h"
+#include "apps/notes.h"
+#include "apps/files.h"
 #include "apps/reader.h"
 #include "apps/settings.h"
 #include "apps/sysui.h"
@@ -308,6 +311,9 @@ void reset() {
   sys::safemode::reset();
   sys::reset::clear_request();
   home_reset();
+  files_reset();
+  apps::dictionary::reset();
+  apps::notes::reset();
   harbor_reset();
   settings_reset();
   transfer_reset();
@@ -386,6 +392,7 @@ static display::Config load_config() {
 
 Flow boot() {
   lua::api::set_autojoin([]() { return apps::wifi::autojoin(); });
+  book_reader::register_builtin_entries();
   library_set_open_handler([](const char* path) { return book_reader::open(path); });
   g_boot_ms = hal::clock::millis();
   g_last_activity = g_boot_ms;

@@ -64,7 +64,7 @@ Board marker `SHIPWRIGHT-BOARD-V1:x4c;` present in the image: **yes**.
 
 | Region | Sections | Bytes | Ceiling |
 |---|---|---|---|
-| Internal DRAM | `.dram0.data` 34220 + `.dram0.bss` 103280 | 137500 | 140000 |
+| Internal DRAM | `.dram0.data` 35052 + `.dram0.bss` 104832 | 139884 | 140000 |
 | IRAM code | `.iram0.text` | 104735 | 120000 |
 
 `scripts/size_gate.py` fails the build over either ceiling. Re-record with `python3 scripts/size_gate.py firmware/.pio/build/x4c/firmware.bin --record-facts`.

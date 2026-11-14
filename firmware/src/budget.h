@@ -35,6 +35,14 @@ constexpr size_t READER_BOOK_ARENA = 512 * KiB;
 constexpr size_t READER_SCRATCH_ARENA = 512 * KiB;
 constexpr size_t READER_GLYPH_CACHE = 512 * KiB;
 constexpr size_t READER_PAGE_INDEX_ARENA = 64 * KiB;
+constexpr int SEARCH_MAX_RESULTS = 100;               // reader/search MAX_RESULTS
+constexpr size_t READER_SEARCH_ARENA = 16 * KiB;      // >= SEARCH_MAX_RESULTS * sizeof(Hit) (92 B), transient
+constexpr size_t READER_SELECT_BYTES = 27 * KiB;      // reader/select: MAX_WORDS * sizeof(Word) + POOL_BYTES, transient
+constexpr size_t DICT_SCREEN_BYTES = 20 * KiB;        // apps/dictionary: 16 KB text + line table, transient
+constexpr size_t DICT_TABLE_MAX_BYTES = 64 * KiB;     // sparse index table (TABLE_MAX * 4), transient
+constexpr size_t NOTES_TABLE_BYTES = 170 * KiB;       // reader/notes: MAX_NOTES * sizeof(Note) (500 * 336 B), per open book
+constexpr size_t FILES_MAX = 300;                     // apps/files: entries listed
+constexpr size_t FILES_ARENA = FILES_MAX * 124;       // apps/files: entry records, transient
 constexpr size_t LIBRARY_MAX_BOOKS = 2000;          // library scan cap
 constexpr size_t STATE_JSON_MAX = 16 * KiB;           // /data/books/<id8>/state.json: reader and library both read at most this
 constexpr size_t LIBRARY_ARENA = 384 * KiB;           // book records + path/title string pool, Home > Library only
@@ -52,6 +60,11 @@ constexpr size_t TRANSFER_CHUNK = 16 * KiB;           // Wi-Fi transfer download
 constexpr size_t READER_TEXT_SCRATCH = 384 * KiB;     // reader/pager.cpp: Gray8 text frame (800x480), thresholded to 1 bpp
 constexpr uint32_t TRANSFER_IDLE_STOP_MS = 10 * 60 * 1000;  // Wi-Fi transfer stops its server after this long with no request
 constexpr size_t WORST_SIMULTANEOUS_PSRAM = 4 * MiB;  // ship + fetch + BLE + Wi-Fi, reader closed (about 4.0 MB)
+constexpr size_t OPENMETEO_MAX_DOC = 64 * KiB;        // net/openmeteo kMaxDoc: forecast / geocoding response and weather.json
+constexpr int CALSTORE_MAX_EVENTS = 2000;             // sys/calstore MAX_EVENTS: 24-byte index entries, 48 KB
+constexpr size_t CALSTORE_LINE_CAP = 4096;            // sys/calstore LINE_CAP: longest calendar line kept (buffer is cap + 1)
+constexpr size_t CALSTORE_CHUNK = 512;                // sys/calstore CHUNK: card read size
+constexpr size_t CALSTORE_BLOCK = 24 * CALSTORE_MAX_EVENTS + CALSTORE_LINE_CAP + 1 + CALSTORE_CHUNK;  // one PSRAM block, ~53 KB
 constexpr size_t PSRAM_FREE_FLOOR = 1 * MiB;          // checked before a fetch
 
 // ---- ship.* limits, api level 1 (plan 3.1) ----

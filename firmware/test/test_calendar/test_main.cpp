@@ -306,6 +306,33 @@ void test_escapes_surrogates_and_truncation() {
   TEST_ASSERT_EQUAL((int)(cs::DESC_CAP - 1), (int)strlen(dt.desc));  // cut to fit, still NUL-terminated
 }
 
+// A line of exactly LINE_CAP bytes is kept and read back whole (the NUL goes after it, not into the next buffer); one
+// byte more is skipped.
+static std::string line_of(size_t total, const char* title) {
+  const std::string head = std::string("{\"s\":") + std::to_string((long long)U(2028, 3, 1, 9)) + ",\"e\":" +
+                           std::to_string((long long)U(2028, 3, 1, 10)) + ",\"all\":false,\"t\":\"" + title + "\",\"d\":\"";
+  const std::string tail = "\"}";
+  std::string l = head + std::string(total - head.size() - tail.size(), 'q') + tail;
+  return l;
+}
+void test_line_exactly_line_cap_long() {
+  std::string f = kHeader;
+  f += line_of(cs::LINE_CAP, "Exact") + "\n";
+  f += line_of(cs::LINE_CAP + 1, "TooLong") + "\n";
+  f += ev(U(2028, 3, 2, 9), U(2028, 3, 2, 10), false, "After");
+  put("/data/calendar.jsonl", f);
+  mount_card();
+  TEST_ASSERT_EQUAL(cs::State::Ok, cs::load(timeutil::Tz()));
+  TEST_ASSERT_EQUAL(2, cs::count());
+  TEST_ASSERT_EQUAL(1, cs::skipped());
+  cs::Detail dt;
+  TEST_ASSERT_TRUE(cs::detail(0, &dt));
+  TEST_ASSERT_EQUAL_STRING("Exact", dt.title);
+  TEST_ASSERT_TRUE(cs::detail(1, &dt));
+  TEST_ASSERT_EQUAL_STRING("After", dt.title);
+  cs::unload();
+}
+
 void test_2000_events_stream_from_a_file_over_1mib() {
   std::string desc(480, 'x');
   std::string f = kHeader;
@@ -507,6 +534,7 @@ int main() {
   RUN_TEST(test_marked_days_counts);
   RUN_TEST(test_timezone_moves_events_between_days);
   RUN_TEST(test_escapes_surrogates_and_truncation);
+  RUN_TEST(test_line_exactly_line_cap_long);
   RUN_TEST(test_2000_events_stream_from_a_file_over_1mib);
   RUN_TEST(test_more_than_2000_is_capped_and_flagged);
   RUN_TEST(test_month_grid_feb_2028_golden);

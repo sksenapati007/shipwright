@@ -34,6 +34,8 @@ namespace apps::shell {
 int home_ship_count();
 int home_selected();
 int home_pin_count();
+int home_builtin_count();
+int home_position_of(const char* label);
 }
 namespace H = hal::host;
 namespace sh = apps::shell;
@@ -262,19 +264,26 @@ void test_sleep_while_a_ship_runs_docks_it_so_it_can_save() {
   TEST_ASSERT_TRUE_MESSAGE(card_has("/data/ships/saver/state.json"), "sleep must dock the running ship");
 }
 
+// Presses Next until the selection is on the named Home row (display order, from the top).
+static void next_to(const char* label) {
+  const int n = sh::home_position_of(label);
+  TEST_ASSERT_TRUE_MESSAGE(n >= 0, label);
+  for (int i = 0; i < n; i++) tap(hal::input::Next);
+}
+
 void test_missing_card_gives_home_nocard() {
   use_card(false);
   TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
   TEST_ASSERT_FALSE(sh::has_card());
   check_golden("home_nocard");
   step(3);
-  for (int i = 0; i < 12; i++) tap(hal::input::Next);  // the list still works without a card
+  next_to("Settings");  // the list still works without a card
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
 
 static void open_settings() {
-  for (int i = 0; i < 12; i++) tap(hal::input::Next);  // 12 built-ins before Settings (Library .. Reminders, Focus, Wi-Fi)
+  next_to("Settings");
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
 }
@@ -308,8 +317,9 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   TEST_ASSERT_TRUE(sh::home_ship_count() >= 2);
   TEST_ASSERT_EQUAL(0, sh::home_selected());
   TEST_ASSERT_EQUAL(0, sh::home_pin_count());
-  for (int i = 0; i < 3; i++) tap(hal::input::Next);  // Library, Dock, Browser, Transfer
-  TEST_ASSERT_EQUAL(3, sh::home_selected());
+  next_to("Transfer");
+  const int transfer_pos = sh::home_selected();
+  TEST_ASSERT_TRUE(transfer_pos > 3);
   tap(hal::input::Right);  // pin: it moves to the top and the selection follows
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
   TEST_ASSERT_EQUAL(0, sh::home_selected());
@@ -317,7 +327,7 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   sys::settings::get_str("home.pins", pins, sizeof pins);
   TEST_ASSERT_EQUAL_STRING("Transfer", pins);
   // Pin a ship too: it goes below Transfer in pin order.
-  for (int i = 0; i < 14; i++) tap(hal::input::Next);  // 14 built-ins (..., Settings, Diagnostics), then the first ship
+  for (int i = 0; i < sh::home_builtin_count(); i++) tap(hal::input::Next);  // the other built-ins, then the first ship
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(2, sh::home_pin_count());
   TEST_ASSERT_EQUAL(1, sh::home_selected());
@@ -334,8 +344,8 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   // Unpin the ship (selected): back to one pin; Ok on Transfer still opens it.
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
-  TEST_ASSERT_EQUAL(14, sh::home_selected());
-  for (int i = 0; i < 14; i++) tap(hal::input::Prev);
+  TEST_ASSERT_EQUAL(sh::home_builtin_count(), sh::home_selected());
+  for (int i = 0; i < sh::home_builtin_count(); i++) tap(hal::input::Prev);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
 }
@@ -409,7 +419,7 @@ void test_transfer_usb_drive_is_reachable_from_home() {
   sh::boot();
   step(3);
   hal::net::wifi_on();
-  for (int i = 0; i < 3; i++) tap(hal::input::Next);
+  next_to("Transfer");
   tap(hal::input::Ok);  // Transfer
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
   check_golden("transfer");
@@ -432,7 +442,7 @@ void test_transfer_needs_a_card() {
   use_card(false);
   sh::boot();
   step(3);
-  for (int i = 0; i < 3; i++) tap(hal::input::Next);
+  next_to("Transfer");
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
 }
@@ -674,7 +684,7 @@ void test_calibration_refused_after_a_display_fault() {
 void test_diagnostics_opens_and_backs_out() {
   sh::boot();
   step(3);
-  for (int i = 0; i < 13; i++) tap(hal::input::Next);
+  next_to("Diagnostics");
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::diagnostics_screen);
   tap(hal::input::Back);

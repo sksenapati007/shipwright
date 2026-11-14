@@ -26,6 +26,11 @@ class Target {
  public:
   explicit Target(uint8_t* native_fb) : Target(native_fb, board::UI_ORIENTATION) {}
   Target(uint8_t* native_fb, board::UiOrientation o);
+  // Any SDK orientation, including the two landscape ones (reader landscape: logical 800 x 480). Landscape
+  // CounterClockwise = native; LandscapeClockwise = 180 degrees.
+  Target(uint8_t* native_fb, freeink::ui::Orientation o);
+  int width() const { return w_; }    // logical size (480 x 800 portrait, 800 x 480 landscape)
+  int height() const { return h_; }
   void clear();  // all white
   // Text with its top-left at (x, y). Returns the advance width.
   int text(int x, int y, const char* s, Font f = Font::Small, Ink ink = Ink::Black);
@@ -43,7 +48,13 @@ class Target {
 
  private:
   freeink::ui::DisplayTarget t_;
+  int w_ = W, h_ = H;
 };
+
+// Logical size for an SDK orientation.
+constexpr bool is_landscape(freeink::ui::Orientation o) {
+  return o == freeink::ui::Orientation::LandscapeClockwise || o == freeink::ui::Orientation::LandscapeCounterClockwise;
+}
 
 // Logical (portrait) pixel to native framebuffer pixel for one mounting orientation. False when outside W x H.
 // Same transform as the SDK DisplayTarget (Portrait = 90 deg CW).

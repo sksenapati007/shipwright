@@ -10,13 +10,49 @@ namespace reader {
 
 using freeink::book::BookStatus;
 
-void apply_geometry(freeink::book::LayoutParams& p) {
-  p.pageWidth = PAGE_W;
-  p.pageHeight = PAGE_H;
-  p.marginLeft = MARGIN_X;
-  p.marginRight = MARGIN_X;
-  p.marginTop = BODY_TOP + MARGIN_TOP;
-  p.marginBottom = HINT_H + MARGIN_BOTTOM;
+static const Geometry kGeometry[3] = {
+    {PAGE_W, PAGE_H, TOP_H, HINT_H, MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM},      // Portrait 480 x 800
+    {gfx::NATIVE_W, gfx::NATIVE_H, TOP_H, HINT_H, 40, 16, 8},                  // Landscape 800 x 480
+    {gfx::NATIVE_W, gfx::NATIVE_H, TOP_H, HINT_H, 40, 16, 8},                  // LandscapeFlip (same table)
+};
+
+const Geometry& geometry(Orient o) { return kGeometry[(int)o]; }
+
+Orient orient_from_setting(const char* v) {
+  if (!v) return Orient::Portrait;
+  char b[24];
+  size_t n = 0;
+  for (; v[n] && n < sizeof b - 1; n++) b[n] = (char)((v[n] >= 'A' && v[n] <= 'Z') ? v[n] + 32 : v[n] == '_' ? '-' : v[n]);
+  b[n] = 0;
+  if (!strcmp(b, "landscape")) return Orient::Landscape;
+  if (!strcmp(b, "landscape-flip") || !strcmp(b, "landscape-flipped") || !strcmp(b, "landscape-left"))
+    return Orient::LandscapeFlip;
+  return Orient::Portrait;
+}
+
+freeink::ui::Orientation ui_orientation(Orient o) {
+  using freeink::ui::Orientation;
+  if (o == Orient::Landscape) return Orientation::LandscapeCounterClockwise;
+  if (o == Orient::LandscapeFlip) return Orientation::LandscapeClockwise;
+  return board::UI_ORIENTATION == board::UiOrientation::Portrait ? Orientation::Portrait : Orientation::PortraitInverted;
+}
+
+static freeink::book::FrameRotation frame_rotation(Orient o) {
+  using freeink::book::FrameRotation;
+  if (o == Orient::Landscape) return FrameRotation::None;
+  if (o == Orient::LandscapeFlip) return FrameRotation::UpsideDown;
+  return board::UI_ORIENTATION == board::UiOrientation::Portrait ? FrameRotation::Portrait
+                                                                 : FrameRotation::PortraitInverted;
+}
+
+void apply_geometry(freeink::book::LayoutParams& p, Orient o) {
+  const Geometry& g = geometry(o);
+  p.pageWidth = g.page_w;
+  p.pageHeight = g.page_h;
+  p.marginLeft = g.margin_x;
+  p.marginRight = g.margin_x;
+  p.marginTop = g.body_top() + g.margin_top;
+  p.marginBottom = g.hint_h + g.margin_bottom;
 }
 
 void percent_text(int permille, char* out, int cap) {
@@ -25,9 +61,9 @@ void percent_text(int permille, char* out, int cap) {
   snprintf(out, (size_t)cap, "%d%%", permille / 10);
 }
 
-void draw_chrome(uint8_t* native_fb, const Footer& f) {
+void draw_chrome(uint8_t* native_fb, const Footer& f, Orient o) {
   using ui::chrome::Font;
-  ui::chrome::Painter pt(native_fb);
+  ui::chrome::Painter pt(native_fb, ui_orientation(o));
   const ui::chrome::TopBar& tb = f.top;
   pt.top_bar(tb);
   char counter[24] = "";
@@ -67,17 +103,19 @@ static uint32_t render_text_gray(uint8_t* native_fb, const freeink::book::Page& 
   return missing;
 }
 
+static OverlayFn g_overlay = nullptr;
+void set_overlay(OverlayFn fn) { g_overlay = fn; }
+
 Result render(uint8_t* native_fb, const freeink::book::Page& page, freeink::book::FontChain& fonts, const Source& src,
-              const Footer* footer) {
+              const Footer* footer, Orient o) {
   using namespace freeink::book;
   Result r;
   memset(native_fb, 0xFF, (size_t)gfx::NATIVE_STRIDE * gfx::NATIVE_H);
-  const FrameRotation rot = board::UI_ORIENTATION == board::UiOrientation::Portrait ? FrameRotation::Portrait
-                                                                                     : FrameRotation::PortraitInverted;
+  const FrameRotation rot = frame_rotation(o);
   FrameTarget ft{native_fb, (int16_t)gfx::NATIVE_W, (int16_t)gfx::NATIVE_H, (int16_t)gfx::NATIVE_STRIDE,
                  FrameFormat::Mono1Sharp, rot};
   r.missing_glyphs = render_text_gray(native_fb, page, fonts, rot);
-  gfx::Target t(native_fb);
+  gfx::Target t(native_fb, ui_orientation(o));
   if (page.imageCount > 0) {
     if (src.source && src.zip && src.scratch) {
       const size_t mark = src.scratch->mark();
@@ -92,7 +130,8 @@ Result render(uint8_t* native_fb, const freeink::book::Page& page, freeink::book
         t.frame(page.images[i].x, page.images[i].y, page.images[i].width, page.images[i].height, 1);
     }
   }
-  if (footer) draw_chrome(native_fb, *footer);
+  if (g_overlay) g_overlay(native_fb, page, fonts, o);
+  if (footer) draw_chrome(native_fb, *footer, o);
   return r;
 }
 

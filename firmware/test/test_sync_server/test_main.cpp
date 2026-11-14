@@ -863,6 +863,23 @@ void test_time_sets_clock_and_timezone() {
   NUM_EQ(0, tz2.get("next_change_unix")->n);
 }
 
+void test_time_keeps_the_chosen_city_when_the_offset_matches() {
+  start();
+  sys::settings::set_raw("tz", "{\"offset_min\":0,\"next_change_unix\":0,\"next_offset_min\":0,\"posix\":\"GMT0BST,M3.5.0/1,M10.5.0\",\"city\":\"London, GB\"}");
+  // 1760000000 is 2025-10-09: BST, +60
+  expect_ok(ask(hsync::kTime, 1, "{\"unix\":1760000000,\"off\":60}"));
+  TEST_ASSERT_TRUE(hal::clock::now() >= 1760000000 && hal::clock::now() < 1760000100);
+  std::string raw;
+  TEST_ASSERT_TRUE(sys::settings::get_raw("tz", raw));
+  TEST_ASSERT_TRUE(raw.find("London, GB") != std::string::npos);
+  TEST_ASSERT_TRUE(raw.find("GMT0BST") != std::string::npos);
+  // a different offset replaces the rule with the manual offset
+  expect_ok(ask(hsync::kTime, 2, "{\"unix\":1760000500,\"off\":-300}"));
+  TEST_ASSERT_TRUE(sys::settings::get_raw("tz", raw));
+  TEST_ASSERT_TRUE(raw.find("London") == std::string::npos);
+  TEST_ASSERT_TRUE(raw.find("\"offset_min\":-300") != std::string::npos);
+}
+
 void test_time_rejects_bad_values_without_changing_anything() {
   start();
   hal::clock::set(1700000000);
@@ -988,6 +1005,7 @@ int main() {
   RUN_TEST(test_secret_list_never_echoes_tokens);
   RUN_TEST(test_secret_list_empty);
   RUN_TEST(test_time_sets_clock_and_timezone);
+  RUN_TEST(test_time_keeps_the_chosen_city_when_the_offset_matches);
   RUN_TEST(test_time_rejects_bad_values_without_changing_anything);
   RUN_TEST(test_safe_mode_refuses_to_start_and_says_why);
   RUN_TEST(test_very_low_battery_refuses_to_start);

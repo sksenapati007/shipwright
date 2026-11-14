@@ -39,8 +39,13 @@ static fu::Orientation orientation() {
                                                                  : fu::Orientation::PortraitInverted;
 }
 
-Painter::Painter(uint8_t* fb)
-    : tg_(fb), dt_(fb, gfx::NATIVE_W, gfx::NATIVE_H, gfx::NATIVE_STRIDE, orientation()) {
+Painter::Painter(uint8_t* fb) : Painter(fb, orientation()) {}
+
+Painter::Painter(uint8_t* fb, fu::Orientation o)
+    : w_(gfx::is_landscape(o) ? gfx::NATIVE_W : gfx::NATIVE_H),
+      h_(gfx::is_landscape(o) ? gfx::NATIVE_H : gfx::NATIVE_W),
+      tg_(fb, o),
+      dt_(fb, gfx::NATIVE_W, gfx::NATIVE_H, gfx::NATIVE_STRIDE, o) {
   dt_.setFont(0, fu::kJetBrains16Font);
   dt_.setFont(1, fu::kJetBrains16BoldFont);
   dt_.setFont(2, fu::kJetBrains20Font);
@@ -172,8 +177,8 @@ int Painter::battery_icon(int x, int y, int pct, bool charging) {
 
 void Painter::top_bar(const TopBar& bar) {
   using namespace layout;
-  tg_.fill(0, 0, gfx::W, TOP_H, Ink::White);
-  int right = RIGHT_X;
+  tg_.fill(0, 0, w_, TOP_H, Ink::White);
+  int right = w_ - MARGIN;
   if (bar.show_clock) {
     char clk[10];
     format_clock(clk, sizeof clk, bar.hour, bar.minute, bar.clock_24h);
@@ -201,14 +206,14 @@ void Painter::top_bar(const TopBar& bar) {
   char t[96];
   fit(bar.title, Font::BodyBold, right - MARGIN, t, sizeof t);
   text(MARGIN, center(TOP_INNER_H, line_h(Font::BodyBold)), t, Font::BodyBold);
-  tg_.fill(0, TOP_H - 1, gfx::W, 1, Ink::Black);
+  tg_.fill(0, TOP_H - 1, w_, 1, Ink::Black);
 }
 
 void Painter::hint_bar(const char* const labels[HINT_SLOTS]) {
   using namespace layout;
-  const int y = gfx::H - HINT_H;
-  tg_.fill(0, y, gfx::W, HINT_H, Ink::White);
-  tg_.fill(0, y, gfx::W, 1, Ink::Black);
+  const int y = h_ - HINT_H;
+  tg_.fill(0, y, w_, HINT_H, Ink::White);
+  tg_.fill(0, y, w_, 1, Ink::Black);
   const int ty = y + 1 + center(HINT_H - 1, line_h(Font::Small));
   // The label written for slot i belongs to the logical key of that slot in the default layout; it is drawn above the
   // physical button that actually produces that key (input::slot_for), so button remaps keep the hints truthful.
@@ -220,9 +225,9 @@ void Painter::hint_bar(const char* const labels[HINT_SLOTS]) {
     for (int j = 0; j < HINT_SLOTS; j++)
       if (kSlotKey[j] == phys) i = j;
     char t[40];
-    fit(labels[src], Font::Small, HINT_SLOT_W - HINT_PAD, t, sizeof t);
+    fit(labels[src], Font::Small, w_ / HINT_SLOTS - HINT_PAD, t, sizeof t);
     const int w = text_width(t, Font::Small);
-    const int x = slot_center_x(i) - w / 2;
+    const int x = (w_ / HINT_SLOTS * i + w_ / HINT_SLOTS / 2) - w / 2;
     // Drawn without a Text event: the recorder gets one Hint event with the slot.
     fu::TextStyle st;
     st.font = (fu::FontId)Font::Small;
@@ -240,17 +245,17 @@ void Painter::hint_bar(const char* const labels[HINT_SLOTS]) {
 }
 
 void Painter::status_line(const char* s) {
-  const int y = gfx::H - HINT_H - STATUS_LINE_H;
-  tg_.fill(0, y, gfx::W, STATUS_LINE_H, Ink::White);
+  const int y = h_ - HINT_H - STATUS_LINE_H;
+  tg_.fill(0, y, w_, STATUS_LINE_H, Ink::White);
   if (!s || !s[0]) return;
   char t[96];
-  fit(s, Font::SmallBold, layout::CONTENT_W, t, sizeof t);
+  fit(s, Font::SmallBold, w_ - 2 * MARGIN, t, sizeof t);
   text(MARGIN, y + layout::center(STATUS_LINE_H, line_h(Font::SmallBold)), t, Font::SmallBold);
 }
 
-Rect Painter::content_rect(bool has_status_line) {
-  const int bottom = gfx::H - HINT_H - (has_status_line ? STATUS_LINE_H : 0);
-  return Rect{0, TOP_H, gfx::W, bottom - TOP_H};
+Rect Painter::content_rect(bool has_status_line, int w, int h) {
+  const int bottom = h - HINT_H - (has_status_line ? STATUS_LINE_H : 0);
+  return Rect{0, TOP_H, w, bottom - TOP_H};
 }
 
 }  // namespace chrome

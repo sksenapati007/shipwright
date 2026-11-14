@@ -14,6 +14,7 @@
 #include "sys/safemode.h"
 #include "sys/secrets.h"
 #include "sys/settings.h"
+#include "sys/timeutil.h"
 #include "version.h"
 
 namespace hsync {
@@ -435,6 +436,15 @@ void Server::do_time(uint16_t rid, const char* js, size_t n) {
   if (unix_t < 946684800 || off < -720 || off > 840 || next_off < -720 || next_off > 840 || next < 0)
     return fail(kTime, rid, Err::BadRequest, "time out of range");
   if (!hal::clock::set(unix_t)) return fail(kTime, rid, Err::Unsupported, "clock not settable");
+  // The device's chosen city wins when its rule already gives the offset Harbor sent: only the clock is set then.
+  {
+    std::string cur;
+    char posix[timeutil::kPosixCap];
+    int32_t rule_off = 0;
+    if (sys::settings::get_raw("tz", cur) && j_str(cur.data(), cur.size(), "posix", posix, sizeof posix) && posix[0] &&
+        timeutil::posix_offset_min(posix, unix_t, &rule_off) && rule_off == (int32_t)off)
+      return respond(kTime, rid, "{}");
+  }
   // Same object apps/settings.cpp reads (timeutil::Tz fields).
   char buf[128];
   snprintf(buf, sizeof buf, "{\"offset_min\":%ld,\"next_change_unix\":%lld,\"next_offset_min\":%ld}", (long)off,

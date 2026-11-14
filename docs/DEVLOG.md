@@ -95,6 +95,13 @@ default I used so work could continue. Change any default and I will apply it.
     *Default:* built in. Say if you prefer it only in the Dock catalogue.
 31. **Home has 14 built-in rows.** Settings and Diagnostics are below the first screen. In Phase 7.5 I group the
     rows (Reading, Tools, System) and give Clock, Timer and Focus different icons. Tell me your preferred order.
+32. **Landscape reading scope.** Only the book page turns to landscape. The reader menu, search, notes and
+    dictionary stay portrait. Word lookup and highlights are not available in landscape, and underlines are not
+    drawn there. *Default:* accept for v1.
+33. **Landscape key hints.** In landscape the key hints are a legend along the bottom, in key order. They are not
+    next to the physical keys. The flipped landscape is only in Settings. Check on the device.
+34. **Internal RAM.** Internal DRAM was 139,980 of 140,000 bytes after Phase 7.5. Phase 8 starts with a task that
+    moves buffers to PSRAM to free at least 12 KB. *Default:* keep the 140,000-byte limit.
 25. **Safe mode key combination.** Hold the bottom Left and Right keys during boot to start in safe mode.
     Back held at boot still starts the other firmware. Is this combination easy to press on your unit?
     *Default:* Left + Right at boot.
@@ -112,6 +119,8 @@ default I used so work could continue. Change any default and I will apply it.
 - 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
   on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
 - 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14: In-book search gets a Back-to-cancel key, and the file manager asks twice before it deletes a
+  top-level folder such as /books or /ships (Phase 8 fixes from the 7.5 review).
 - 2026-11-14: Harbor time sync will keep the city that you chose on the device when the device rule already gives
   the same offset as the browser (fix in Phase 7.5). Before this fix, a Harbor connect replaced the city with a
   fixed offset.
@@ -143,4 +152,5 @@ default I used so work could continue. Change any default and I will apply it.
 | 5.5b | Power, CPU 80/240 MHz, light sleep, power log, redirects, factory reset, safe mode, crash reports, low battery, charging screen, SD card screens, leak tests, RAM gate | (this commit) |
 | 6 | BLE sync, Harbor PWA, settings backup/restore, Dock URL from Harbor | (this commit) |
 | 7 | Clock, calendar, weather, Focus (to-do + Pomodoro), Reminders, Timer, city time zones with DST, Blockfall, Stocks. Image 3.12 MB | (this commit) |
-| 7.5 | Reader+: search, dictionary, highlights, reading stats, landscape, file manager | running |
+| 7.5 | Reader+: library and in-book search, StarDict dictionary, highlights and notes (export), reading stats, landscape reading, file manager, grouped Home. Image 3.17 MB | (this commit) |
+| 8 | Connections, GitHub, Pages, Messages, Companion, lock screen options, RSS, Gmail/Drive, Analytics | running |

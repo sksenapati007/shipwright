@@ -177,6 +177,7 @@ static void test_unset_rtc() {
   open_clock();
   draw();
   check_golden("clock_unset");
+  TEST_ASSERT_FALSE(ck::keeps_awake());  // "Clock not set" does not keep the device awake
   const uint32_t idle0 = H::power_idle_total_ms();
   scr().tick();
   scr().tick();

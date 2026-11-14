@@ -14,6 +14,21 @@ export function stateFile(path: string, size: number): string {
   return `/data/books/${id8(path, size)}/state.json`;
 }
 
+/** The Markdown export the reader writes for one book's highlights and notes (firmware reader/notes). */
+export function notesFile(path: string, size: number): string {
+  return `/data/books/${id8(path, size)}/notes.md`;
+}
+
+export const NO_NOTES_MESSAGE =
+  'No exported notes for that book yet. On the device open the reader menu, Highlights & notes, Export.';
+
+/** A download name for the notes of a book: "<title>-notes.md", with device-unsafe and path characters removed. */
+export function notesDownloadName(title: string): string {
+  let stem = title.replace(/[\u0000-\u001f\u007f\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
+  if (stem.length > 60) stem = stem.slice(0, 60).trim();
+  return `${stem || 'book'}-notes.md`;
+}
+
 export interface BookState {
   title?: string;
   pct: number;

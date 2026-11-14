@@ -7,7 +7,8 @@ import { VitePWA } from 'vite-plugin-pwa';
 declare const process: { env: Record<string, string | undefined> };
 
 // The in-memory FakeDevice (?fake, window.__fake) is compiled in only for dev, test and e2e builds: HARBOR_FAKE=1 at
-// build time (playwright.config.ts sets it), `vite dev` and vitest. A plain `vite build` / release build has no fake.
+// build time (playwright.config.ts sets it, together with HARBOR_OUT so the result never lands in dist/), `vite dev` and
+// vitest. A plain `vite build` / release build has no fake.
 export default defineConfig(({ command, mode }) => ({
   define: { __HARBOR_FAKE__: JSON.stringify(command === 'serve' || mode === 'test' || process.env.HARBOR_FAKE === '1') },
   base: './',
@@ -25,7 +26,8 @@ export default defineConfig(({ command, mode }) => ({
       },
     }),
   ],
-  build: { outDir: 'dist', target: 'es2022' },
+  // HARBOR_OUT redirects the output: the e2e build (with the fake) goes to its own directory, never to dist/.
+  build: { outDir: process.env.HARBOR_OUT || 'dist', emptyOutDir: true, target: 'es2022' },
   test: {
     include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
     environment: 'node',

@@ -1,0 +1,8 @@
+StarDict's dict ifo file
+version=2.4.2
+bookname=Ship Words
+wordcount=25
+idxfilesize=345
+sametypesequence=m
+author=Shipwright test fixture
+description=Public domain test dictionary

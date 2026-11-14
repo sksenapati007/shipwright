@@ -428,7 +428,7 @@ void c_draw() { render(); }
 
 void set_reminder_source(ReminderSource fn) { g_rem = fn; }
 Face face() { return load_face(); }
-bool keeps_awake() { return g_active; }
+bool keeps_awake() { return g_active && hal::clock::rtc_ok(); }  // only while a face is ticking
 void reset() {
   g_rem = nullptr;
   g_active = false;

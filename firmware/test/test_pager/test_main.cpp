@@ -229,6 +229,7 @@ struct Pick : PageSink {
   const reader::Source* src = nullptr;
   const reader::Footer* footer = nullptr;
   bool rendered = false;
+  reader::Orient orient = reader::Orient::Portrait;
   reader::Result result;
   bool onPage(const Page& p) override {
     for (uint16_t i = 0; i < p.runCount; i++)
@@ -239,7 +240,7 @@ struct Pick : PageSink {
     const bool target = want_image ? (p.imageCount > 0) : (seen == want_page);
     seen++;
     if (target && !rendered) {
-      result = reader::render(g_fb, p, g_fonts->chain, *src, footer);
+      result = reader::render(g_fb, p, g_fonts->chain, *src, footer, orient);
       rendered = true;
     }
     return true;
@@ -253,6 +254,7 @@ struct Case {
   int size = reader::DEFAULT_TEXT_SIZE;
   uint32_t page = 1;
   bool mono = false, roomy = false;
+  reader::Orient orient = reader::Orient::Portrait;
 };
 
 // Lays out the chapter and renders the chosen page into g_fb. Returns the pick for inspection.
@@ -263,7 +265,7 @@ static Pick produce(const Case& c, const reader::Footer* footer, Bytes* keep) {
   freeink::font::Arena book(g_book_mem.data(), g_book_mem.size());
   freeink::font::Arena scratch(g_scratch_mem.data(), g_scratch_mem.size());
   LayoutParams lp;
-  reader::apply_geometry(lp);
+  reader::apply_geometry(lp, c.orient);
   lp.baseSizePx = reader::TEXT_SIZES_PX[c.size];
   lp.lineSpacingPct = c.roomy ? reader::SPACING_ROOMY_PCT : reader::SPACING_NORMAL_PCT;
   g_fonts = c.mono ? &g_mono : &g_serif;
@@ -275,6 +277,7 @@ static Pick produce(const Case& c, const reader::Footer* footer, Bytes* keep) {
   pick.want_page = c.page;
   pick.want_image = c.image;
   pick.footer = footer;
+  pick.orient = c.orient;
   if (c.txt) {
     pick.src = &rs;  // no zip: TXT has no images
     TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)ChapterLayout::layoutPlainText(src, lp, scratch, pick));
@@ -354,6 +357,138 @@ void test_golden_mono_roomy() { Case c; c.mono = true; c.roomy = true; golden_se
 void test_golden_mono_normal() { Case c; c.mono = true; c.txt = true; golden_case("page_mono_normal", c, BOOK_TITLE); }
 void test_golden_serif_roomy() { Case c; c.roomy = true; c.justify = true; golden_case("page_serif_roomy", c, BOOK_TITLE); }
 void test_golden_mono_roomy_image() { Case c; c.mono = true; c.roomy = true; c.image = true; golden_case("page_mono_roomy_image", c, BOOK_TITLE); }
+
+// ---------- landscape (R5) ----------
+// Logical pixel (x, y) of the 800 x 480 landscape page in the native frame.
+static bool land_black(reader::Orient o, int x, int y) {
+  const int nx = o == reader::Orient::Landscape ? x : gfx::NATIVE_W - 1 - x;
+  const int ny = o == reader::Orient::Landscape ? y : gfx::NATIVE_H - 1 - y;
+  return !((g_fb[ny * gfx::NATIVE_STRIDE + (nx >> 3)] >> (7 - (nx & 7))) & 1);
+}
+static int land_ink(reader::Orient o, int x0, int y0, int x1, int y1) {
+  int n = 0;
+  for (int y = y0; y < y1; y++)
+    for (int x = x0; x < x1; x++) n += land_black(o, x, y);
+  return n;
+}
+static void check_golden_landscape(const std::string& name, reader::Orient o) {
+  static uint8_t logical[(gfx::NATIVE_W / 8) * gfx::NATIVE_H];
+  memset(logical, 0xFF, sizeof logical);
+  for (int y = 0; y < gfx::NATIVE_H; y++)
+    for (int x = 0; x < gfx::NATIVE_W; x++)
+      if (land_black(o, x, y)) logical[y * (gfx::NATIVE_W / 8) + (x >> 3)] &= (uint8_t)~(0x80 >> (x & 7));
+  const int stride = gfx::NATIVE_W / 8;
+  Bytes now(gfx::png_size_bound(gfx::NATIVE_W, gfx::NATIVE_H, stride));
+  size_t n = gfx::png_encode(logical, gfx::NATIVE_W, gfx::NATIVE_H, stride, now.data(), now.size());
+  TEST_ASSERT_TRUE(n > 0);
+  now.resize(n);
+  const std::string path = "test/golden/" + name + ".png";
+  if (getenv("UPDATE_GOLDEN")) {
+    write_file(path, now);
+    return;
+  }
+  Bytes want;
+  if (!read_file(path, want)) {
+    write_file("test/golden/" + name + ".actual.png", now);
+    TEST_FAIL_MESSAGE("golden missing (run with UPDATE_GOLDEN=1)");
+  }
+  if (want != now) {
+    write_file("test/golden/" + name + ".actual.png", now);
+    TEST_FAIL_MESSAGE("golden mismatch; see <name>.actual.png");
+  }
+}
+
+void test_geometry_table() {
+  using namespace reader;
+  const Geometry& p = geometry(Orient::Portrait);
+  TEST_ASSERT_EQUAL_INT(480, p.page_w);
+  TEST_ASSERT_EQUAL_INT(800, p.page_h);
+  TEST_ASSERT_EQUAL_INT(BODY_TOP, p.body_top());
+  TEST_ASSERT_EQUAL_INT(BODY_BOTTOM, p.body_bottom());
+  TEST_ASSERT_EQUAL_INT(MARGIN_X, p.margin_x);
+  for (Orient o : {Orient::Landscape, Orient::LandscapeFlip}) {
+    const Geometry& g = geometry(o);
+    TEST_ASSERT_EQUAL_INT(800, g.page_w);
+    TEST_ASSERT_EQUAL_INT(480, g.page_h);
+    TEST_ASSERT_EQUAL_INT(480 - TOP_H - HINT_H, g.body_h());
+    LayoutParams lp;
+    apply_geometry(lp, o);
+    TEST_ASSERT_EQUAL_INT(800, lp.pageWidth);
+    TEST_ASSERT_EQUAL_INT(480, lp.pageHeight);
+    TEST_ASSERT_EQUAL_INT(g.margin_x, lp.marginLeft);
+    TEST_ASSERT_EQUAL_INT(g.body_top() + g.margin_top, lp.marginTop);
+    TEST_ASSERT_EQUAL_INT(g.hint_h + g.margin_bottom, lp.marginBottom);
+  }
+  TEST_ASSERT_EQUAL_INT((int)Orient::Portrait, (int)orient_from_setting(""));
+  TEST_ASSERT_EQUAL_INT((int)Orient::Portrait, (int)orient_from_setting("sideways"));
+  TEST_ASSERT_EQUAL_INT((int)Orient::Landscape, (int)orient_from_setting("Landscape"));
+  TEST_ASSERT_EQUAL_INT((int)Orient::LandscapeFlip, (int)orient_from_setting("landscape-flip"));
+}
+
+static void landscape_case(const std::string& name, Case c) {
+  using reader::Orient;
+  const reader::Geometry& g = reader::geometry(c.orient);
+  reader::Footer f = sample_footer(BOOK_TITLE, (int)c.page + 1, 12);
+  Bytes keep;
+  Pick p = produce(c, &f, &keep);
+  TEST_ASSERT_EQUAL_INT((int)BookStatus::Ok, (int)p.result.images);
+  TEST_ASSERT_EQUAL_UINT32(0, p.result.missing_glyphs);
+  // No text below the body or past the margins; bars present at the full 800 px width.
+  TEST_ASSERT_TRUE(p.max_baseline <= g.body_bottom());
+  TEST_ASSERT_TRUE(land_ink(c.orient, 0, g.body_top(), g.page_w, g.body_bottom()) > 800);
+  TEST_ASSERT_TRUE(land_ink(c.orient, 0, 0, g.page_w, g.top_h) > 100);
+  TEST_ASSERT_TRUE(land_ink(c.orient, 0, g.page_h - g.hint_h, g.page_w, g.page_h) > 100);
+  // The top bar's clock sits at the right edge and the hint bar spans all four slots of the 800 px width.
+  TEST_ASSERT_TRUE(land_ink(c.orient, g.page_w - 120, 0, g.page_w, g.top_h - 1) > 20);
+  for (int slot = 0; slot < 4; slot++)
+    TEST_ASSERT_TRUE(land_ink(c.orient, slot * 200, g.page_h - g.hint_h + 2, slot * 200 + 200, g.page_h) > 10);
+  // Side margins are clear (the bars' hairlines excepted).
+  TEST_ASSERT_EQUAL_INT(0, land_ink(c.orient, 0, g.body_top() + 1, g.margin_x - 4, g.body_bottom()));
+  TEST_ASSERT_EQUAL_INT(0, land_ink(c.orient, g.page_w - g.margin_x + 4, g.body_top() + 1, g.page_w, g.body_bottom()));
+  check_golden_landscape(name, c.orient);
+}
+void test_golden_landscape() {
+  Case c; c.justify = true; c.orient = reader::Orient::Landscape;
+  landscape_case("page_landscape", c);
+}
+void test_golden_landscape_image() {
+  Case c; c.justify = true; c.image = true; c.orient = reader::Orient::Landscape;
+  landscape_case("page_landscape_image", c);
+}
+void test_golden_landscape_flip() {
+  Case c; c.justify = true; c.orient = reader::Orient::LandscapeFlip;
+  landscape_case("page_landscape_flip", c);
+}
+// The flipped frame is the plain landscape frame turned 180 degrees, bit for bit.
+void test_landscape_flip_is_rotated_landscape() {
+  Case c; c.justify = true; c.txt = true;
+  static uint8_t a[gfx::NATIVE_STRIDE * gfx::NATIVE_H];
+  c.orient = reader::Orient::Landscape;
+  Bytes k1;
+  produce(c, nullptr, &k1);
+  memcpy(a, g_fb, sizeof a);
+  c.orient = reader::Orient::LandscapeFlip;
+  Bytes k2;
+  produce(c, nullptr, &k2);
+  for (int y = 0; y < gfx::NATIVE_H; y++)
+    for (int x = 0; x < gfx::NATIVE_W; x++) {
+      const bool wa = (a[y * gfx::NATIVE_STRIDE + (x >> 3)] >> (7 - (x & 7))) & 1;
+      const int fx = gfx::NATIVE_W - 1 - x, fy = gfx::NATIVE_H - 1 - y;
+      const bool wb = (g_fb[fy * gfx::NATIVE_STRIDE + (fx >> 3)] >> (7 - (fx & 7))) & 1;
+      if (wa != wb) TEST_FAIL_MESSAGE("flip differs from the 180 degree turn of landscape");
+    }
+}
+// Portrait is unchanged by the orientation parameter (default argument = the old behaviour).
+void test_portrait_default_matches_explicit() {
+  Case c; c.txt = true; c.justify = true;
+  static uint8_t a[gfx::NATIVE_STRIDE * gfx::NATIVE_H];
+  Bytes k1, k2;
+  produce(c, nullptr, &k1);
+  memcpy(a, g_fb, sizeof a);
+  c.orient = reader::Orient::Portrait;
+  produce(c, nullptr, &k2);
+  TEST_ASSERT_EQUAL_MEMORY(a, g_fb, sizeof a);
+}
 
 // Latin text must never fall back to .notdef: precomposed accents, NFD (base + combining mark, as macOS writes file
 // names and many TXT files), Latin Extended Additional (Vietnamese), modifier letters, curly quotes, guillemets, euro.
@@ -587,6 +722,12 @@ int main(int, char**) {
   g_fonts = &g_serif;
   UNITY_BEGIN();
   RUN_TEST(test_geometry);
+  RUN_TEST(test_geometry_table);
+  RUN_TEST(test_golden_landscape);
+  RUN_TEST(test_golden_landscape_image);
+  RUN_TEST(test_golden_landscape_flip);
+  RUN_TEST(test_landscape_flip_is_rotated_landscape);
+  RUN_TEST(test_portrait_default_matches_explicit);
   RUN_TEST(test_latin_text_has_no_missing_glyphs);
   RUN_TEST(test_footer_text_and_truncation);
   RUN_TEST(test_serif_comma_differs_from_period_at_every_size);

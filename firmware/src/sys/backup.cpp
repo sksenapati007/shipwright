@@ -30,6 +30,7 @@ struct K {
 };
 const char* const kFonts[] = {"mono", "serif", nullptr};
 const char* const kSpacing[] = {"normal", "roomy", nullptr};
+const char* const kOrients[] = {"portrait", "landscape", "landscape-flip", nullptr};
 const char* const kUnits[] = {"metric", "us", nullptr};
 const char* const kLayouts[] = {"default", "swap_sides", "left_handed", nullptr};
 // harbor.keep is device-local too: a restore or patch file must not switch the BLE link on or off.
@@ -47,6 +48,7 @@ const K kKeys[] = {
     {"keys.layout", T::Str, 0, 0, kLayouts, false},
     {"reader.font", T::Str, 0, 0, kFonts, false},
     {"reader.spacing", T::Str, 0, 0, kSpacing, false},
+    {"reader.orientation", T::Str, 0, 0, kOrients, false},
     {"dock_url", T::Str, 0, 200, nullptr, true},
     {"home.pins", T::Str, 0, 200, nullptr, false},
     {"browser.search", T::Str, 0, 200, nullptr, false},

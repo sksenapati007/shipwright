@@ -296,7 +296,7 @@ void draw_list(Painter& p) {
     row.selected = i == g_sel;
     row.rule = true;
     if (i == 0) {
-      row.icon = "pin";
+      row.icon = "add";
       row.label = "Add task";
     } else if (i == 1) {
       row.icon = "chart";

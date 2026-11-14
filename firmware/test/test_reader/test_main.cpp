@@ -172,6 +172,7 @@ static void use_card() {
 }
 static void boot_shell() {
   TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
+  br::clear_menu_entries();  // these suites test the base menu; shell::boot registers the Reader+ rows
   step(3);
 }
 static void open_book(const char* name) {
@@ -338,7 +339,8 @@ void test_bookmarks_add_list_jump_delete() {
   const reader::PagePos p2 = br::page_at();
   tap(OK);
   tap(NEXT);
-  tap(NEXT);  // Add bookmark (Resume, Chapters, Add)
+  tap(NEXT);
+  tap(NEXT);  // Add bookmark (Resume, Chapters, Search, Add)
   tap(OK);
   TEST_ASSERT_EQUAL(1, br::mark_count());
   tap(OK);  // adding the same page again does not duplicate
@@ -346,6 +348,7 @@ void test_bookmarks_add_list_jump_delete() {
   tap(BACK);
   for (int i = 0; i < 2; i++) tap(NEXT);
   tap(OK);
+  tap(NEXT);
   tap(NEXT);
   tap(NEXT);
   tap(OK);  // second bookmark
@@ -363,7 +366,7 @@ void test_bookmarks_add_list_jump_delete() {
   TEST_ASSERT_EQUAL_STRING(w2.c_str(), first_word().c_str());
   // Delete the second bookmark with a long Ok.
   tap(OK);
-  for (int i = 0; i < 3; i++) tap(NEXT);  // Bookmarks
+  for (int i = 0; i < 4; i++) tap(NEXT);  // Bookmarks
   tap(OK);
   tap(NEXT);  // second row
   hold(OK);
@@ -383,6 +386,7 @@ void test_bookmarks_survive_relaunch() {
   tap(OK);
   tap(NEXT);
   tap(NEXT);
+  tap(NEXT);  // Add bookmark (Resume, Chapters, Search, Add)
   tap(OK);
   TEST_ASSERT_EQUAL(1, br::mark_count());
   tap(BACK);
@@ -406,6 +410,7 @@ void test_size_and_justify_keep_position() {
     tap(NEXT);
     tap(NEXT);
     tap(NEXT);
+    tap(NEXT);
     tap(NEXT);  // Text size
     tap(OK);
     TEST_ASSERT_EQUAL((int)br::Mode::Menu, (int)br::mode());
@@ -415,7 +420,7 @@ void test_size_and_justify_keep_position() {
   TEST_ASSERT_EQUAL(1, br::session().size_index());  // 4 steps wrapped to where it started
   TEST_ASSERT_EQUAL(1, sys::settings::get_int("text.size"));
   tap(OK);
-  for (int i = 0; i < 4; i++) tap(NEXT);
+  for (int i = 0; i < 5; i++) tap(NEXT);
   tap(OK);  // Text size once more
   tap(NEXT);  // Justify
   tap(OK);
@@ -571,7 +576,7 @@ void test_working_frame_before_uncached_chapter_and_size_change() {
   TEST_ASSERT_TRUE_MESSAGE(crossing_shows >= 2, "Working... frame shown before the uncached chapter's page");
   // A text size change rebuilds the chapter under the new layout: Working... first, then the menu frame.
   tap(OK);
-  for (int i = 0; i < 4; i++) tap(NEXT);  // Text size
+  for (int i = 0; i < 5; i++) tap(NEXT);  // Text size
   H::display_clear_calls();
   tap(OK);
   TEST_ASSERT_EQUAL(2, br::session().size_index());
@@ -664,7 +669,8 @@ void test_txt_book_opens_and_pages() {
   tap(NEXT);
   TEST_ASSERT_EQUAL_UINT32(1, br::page_at().page);
   tap(OK);
-  // A TXT has no chapters: Resume, Add bookmark, Bookmarks, Text size, Justify, Back.
+  // A TXT has no chapters: Resume, Search, Add bookmark, Bookmarks, Text size, Justify, Back.
+  tap(NEXT);
   tap(NEXT);
   tap(OK);  // Add bookmark (not Chapters)
   TEST_ASSERT_EQUAL(1, br::mark_count());
@@ -675,6 +681,7 @@ void test_corrupt_state_file_reads_as_never_opened() {
   open_book("cover_book.epub");
   tap(NEXT);
   tap(OK);
+  tap(NEXT);
   tap(NEXT);
   tap(NEXT);
   tap(OK);

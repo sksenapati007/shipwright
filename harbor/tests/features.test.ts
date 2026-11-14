@@ -2,7 +2,7 @@ import { webcrypto } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { FakeDevice } from '../src/proto/fake';
 import { Client } from '../src/proto/client';
-import { bookPath, id8, isBookFile, parseState, safeBookName, stateFile } from '../src/features/books/logic';
+import { bookPath, id8, isBookFile, notesDownloadName, notesFile, parseState, safeBookName, stateFile } from '../src/features/books/logic';
 import { catalogUrl, installShip, InstallError, parseCatalog, resolveUrl, sha256Hex, type Catalog } from '../src/features/ships/dock';
 import { luaProblem, shipPath } from '../src/features/ships';
 
@@ -100,5 +100,23 @@ describe('install', () => {
     const { cat, f, c } = await setup(enc.encode('x'));
     await expect(installShip(c, cat, { ...cat.items[0]!, api: 2 }, { catalogUrl: 'x', fetch: f })).rejects.toThrow(/newer/);
     await expect(installShip(c, cat, { ...cat.items[0]!, kind: 'book' }, { catalogUrl: 'x', fetch: f })).rejects.toThrow(/ships/);
+  });
+});
+
+describe('books export notes', () => {
+  it('finds the notes.md of a book and names the download', () => {
+    expect(notesFile('/books/a.txt', 0)).toBe(`/data/books/${id8('/books/a.txt', 0)}/notes.md`);
+    expect(notesDownloadName('Moby: Dick / or "the Whale"')).toBe('Moby Dick or the Whale-notes.md');
+    expect(notesDownloadName('  ')).toBe('book-notes.md');
+    expect(notesDownloadName('x'.repeat(100))).toBe(`${'x'.repeat(60)}-notes.md`);
+  });
+  it('reads the exported file from the device and reports a missing one as not_found', async () => {
+    const dev = new FakeDevice();
+    const c = new Client(dev.connect());
+    await c.connectHello();
+    const md = enc.encode('# T\n\n> quote\n\nNote: n\n');
+    dev.files.set(notesFile('/books/a.txt', 10), md);
+    expect(await c.get(notesFile('/books/a.txt', 10))).toEqual(md);
+    await expect(c.get(notesFile('/books/b.txt', 10))).rejects.toMatchObject({ code: 'not_found' });
   });
 });

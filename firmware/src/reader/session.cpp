@@ -274,6 +274,11 @@ Err Session::open(const char* path, const FontSet* fonts, const Sizes* sizes) {
   if (!serif_.regular || !serif_.italic || !serif_.bold) return Err::NoFont;
   mono_ = setting_is("reader.font", "mono") && builtin_fonts_mono(&mono_set_);  // no mono TTFs: Serif
   roomy_ = setting_is("reader.spacing", "roomy");
+  {
+    char ov[24] = "";
+    sys::settings::get_str("reader.orientation", ov, sizeof ov);
+    orient_ = orient_from_setting(ov);
+  }
   Sizes sz = sizes ? *sizes : Sizes();
 
   const size_t want[4] = {sz.book, sz.scratch, sz.glyph, sz.index};
@@ -371,7 +376,7 @@ Err Session::open(const char* path, const FontSet* fonts, const Sizes* sizes) {
 // ---------------------------------------------------------------------------------------------- layout
 
 void Session::layout_params(LayoutParams* p) {
-  apply_geometry(*p);
+  apply_geometry(*p, orient_);
   p->marginBottom += extra_bottom_;
   p->baseSizePx = TEXT_SIZES_PX[size_idx_];
   p->lineSpacingPct = roomy_ ? SPACING_ROOMY_PCT : SPACING_NORMAL_PCT;

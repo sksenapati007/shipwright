@@ -8,9 +8,12 @@
 
 #include <epub/ImageProbe.h>
 
+#include "apps/dictionary.h"
+#include "apps/notes.h"
 #include "apps/settings.h"
 #include "apps/sysui.h"
 #include "apps/shell.h"
+#include "apps/stats.h"
 #include "budget.h"
 #include "gfx/target.h"
 #include "hal/clock.h"
@@ -18,17 +21,24 @@
 #include "hal/fs.h"
 #include "hal/net.h"
 #include "hal/power.h"
+#include "reader/notes.h"
 #include "reader/pager.h"
+#include "reader/search.h"
+#include "reader/select.h"
 #include "sys/fsutil.h"
 #include "sys/radio.h"
+#include "sys/readstats.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
 #include "ui/chrome.h"
 #include "ui/layout.h"
+#include "ui/widgets.h"
 
 namespace apps {
 namespace book_reader {
 namespace {
+
+namespace rn = ::reader::notes;
 
 using ::reader::Err;
 using ::reader::PagePos;
@@ -48,11 +58,18 @@ struct Mark {
 
 // /data/books/<id8>/state.json (plan 3.3 schema). ponytail: keys this app does not know are not preserved on
 // rewrite, upgrade path: keep the raw object and patch it like sys::settings does.
+// The bookmark table (about 2.3 KB) is one shared heap block, not static DRAM (size_gate); there is only one State.
+Mark* marks_store() {
+  static Mark* m = nullptr;
+  if (!m) m = new Mark[MAX_MARKS];
+  return m;
+}
+
 struct State {
   bool have = false;  // a state file was found (the book was opened before)
   Position pos;
   int pct = 0;
-  Mark marks[MAX_MARKS];
+  Mark* marks = marks_store();
   int n = 0;
 };
 
@@ -67,6 +84,14 @@ int g_sel = 0;        // selection in the menu / lists
 int g_scroll = 0;
 char g_err[48] = "";
 char g_note[40] = "";
+ui::Keyboard* g_kbp = nullptr;  // heap, see ui::lazy_keyboard
+ui::Keyboard& kbd() { return ui::lazy_keyboard(g_kbp); }
+::reader::search::Search g_search;
+char g_query[::reader::search::QUERY_MAX + 1] = "";  // last in-book search text (prefills the keyboard)
+void (*g_progress_hook)(int, int) = nullptr;
+MenuEntry g_entries[MAX_MENU_ENTRIES];
+int g_nentries = 0;
+::reader::select::Selector g_selector;  // Mode::Select: the word cursor on the current page
 bool g_cover_up = false;  // the cover is the frame on the panel: it stands in for "Working..." on a first open
 
 // ---------------------------------------------------------------------------------------------- state.json
@@ -300,6 +325,7 @@ void turn(bool forward) {
   g_pp = np;
   sync_cur();
   save_state();  // progress is written on every page turn
+  sys::readstats::on_page_turn(g_s.id8(), hal::clock::now());
   shell::mark_dirty();
 }
 
@@ -360,16 +386,18 @@ void delete_mark(int i) {
 
 // ---------------------------------------------------------------------------------------------- menu
 
-enum Act : uint8_t { kResume, kChapters, kAddMark, kMarks, kSize, kJustify, kClose };
-Act g_acts[7];
+enum Act : uint8_t { kResume, kChapters, kSearch, kAddMark, kMarks, kSize, kJustify, kClose, kEntry = 100 };
+uint8_t g_acts[16 + MAX_MENU_ENTRIES];  // an Act, or kEntry + index into g_entries
 int g_nacts = 0;
 
 void build_acts() {
   g_nacts = 0;
   g_acts[g_nacts++] = kResume;
   if (g_s.toc_count() > 0) g_acts[g_nacts++] = kChapters;
+  g_acts[g_nacts++] = kSearch;
   g_acts[g_nacts++] = kAddMark;
   g_acts[g_nacts++] = kMarks;
+  for (int i = 0; i < g_nentries; i++) g_acts[g_nacts++] = (uint8_t)(kEntry + i);
   g_acts[g_nacts++] = kSize;
   g_acts[g_nacts++] = kJustify;
   g_acts[g_nacts++] = kClose;
@@ -405,8 +433,73 @@ void change_layout(int size, bool justify) {
   shell::mark_dirty();
 }
 
+// ---------------------------------------------------------------------------------------------- search
+
+void working_frame(void*);
+
+void open_search_kb() {
+  kbd().open("Search in book", g_query, ::reader::search::QUERY_MAX, false);
+  g_note[0] = 0;
+  g_mode = Mode::Search;
+  shell::mark_dirty();
+}
+
+void search_build_hook(void*) {}  // the search paints its own "Searching chapter N of M" frame, not "Laying out"
+
+// The Working frame (plan 2.4). The frame always lands in the framebuffer; it reaches the panel at most every
+// kSearchFrameMs so a book of many short chapters does not refresh the panel once per chapter.
+constexpr uint32_t kSearchFrameMs = 1500;
+void draw_searching(int chapter, int chapters, bool show) {
+  ui::chrome::Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, g_s.title());
+  char l1[40], l2[40];
+  snprintf(l1, sizeof l1, "Searching chapter %d of %d", chapter, chapters);
+  snprintf(l2, sizeof l2, "%d matches so far", g_search.count());
+  sysui::draw_note(p, ui::chrome::Painter::content_rect(), nullptr, "Working...", l1, l2);
+  sysui::hint_bar(p, "", "", "", "");
+  if (g_progress_hook) g_progress_hook(chapter, chapters);
+  if (show) {
+    shell::policy().on_key();
+    shell::policy().show(hal::display::Mode::Fast);
+  }
+}
+
+void run_search() {
+  snprintf(g_query, sizeof g_query, "%s", kbd().text());
+  g_search.release();
+  if (!g_search.begin(&g_s, g_query)) {
+    snprintf(g_note, sizeof g_note, "Cannot search for that");
+    shell::mark_dirty();
+    return;
+  }
+  g_s.set_build_hook(search_build_hook, nullptr);
+  uint32_t last = 0;
+  bool first = true;
+  do {
+    const uint32_t now = hal::clock::millis();
+    const bool show = first || now - last >= kSearchFrameMs;
+    draw_searching(g_search.chapter() + 1, g_search.chapters(), show);
+    if (show) last = now;
+    first = false;
+  } while (g_search.step());
+  g_s.set_build_hook(working_frame, nullptr);
+  g_mode = Mode::Results;
+  g_sel = g_scroll = 0;
+  shell::mark_dirty();
+}
+
 void activate_menu() {
-  switch (g_acts[g_sel]) {
+  const int idx = g_acts[g_sel] >= kEntry ? g_acts[g_sel] - kEntry : -1;
+  if (idx >= 0) {
+    g_mode = Mode::Page;
+    g_scroll = 0;
+    shell::mark_dirty();
+    if (idx < g_nentries && g_entries[idx].activate) g_entries[idx].activate();
+    return;
+  }
+  switch ((Act)g_acts[g_sel]) {
+    case kSearch: open_search_kb(); return;
     case kResume: g_mode = Mode::Page; break;
     case kChapters: open_chapters(); return;
     case kAddMark: add_mark(); break;
@@ -417,6 +510,7 @@ void activate_menu() {
     case kSize: change_layout((g_s.size_index() + 1) % ::reader::NUM_TEXT_SIZES, g_s.justify()); return;
     case kJustify: change_layout(g_s.size_index(), !g_s.justify()); return;
     case kClose: shell::pop(); return;
+    default: break;
   }
   shell::mark_dirty();
 }
@@ -460,21 +554,22 @@ void draw_cover() {
   g_s.scratch().release(mark);
   if (st != freeink::book::BookStatus::Ok || info.width == 0 || info.height == 0) return;
   // Fit inside the page body, keeping the aspect ratio (a small cover is scaled up to fit).
-  const int maxw = ::reader::PAGE_W - 2 * ::reader::MARGIN_X, maxh = ::reader::BODY_H - 2 * ::reader::MARGIN_TOP;
-  const int top = ::reader::BODY_TOP;
+  const ::reader::Geometry& geo = ::reader::geometry(g_s.orientation());
+  const int maxw = geo.page_w - 2 * geo.margin_x, maxh = geo.body_h() - 2 * geo.margin_top;
+  const int top = geo.body_top();
   int w = maxw, h = (int)((long)info.height * w / info.width);
   if (h > maxh) {
     h = maxh;
     w = (int)((long)info.width * h / info.height);
   }
   if (w < 1 || h < 1) return;
-  freeink::book::PageImage pi{href, (int16_t)((::reader::PAGE_W - w) / 2), (int16_t)(top + (::reader::BODY_H - h) / 2),
+  freeink::book::PageImage pi{href, (int16_t)((geo.page_w - w) / 2), (int16_t)(top + (geo.body_h() - h) / 2),
                               (uint16_t)w, (uint16_t)h};
   freeink::book::Page page{};
   page.images = &pi;
   page.imageCount = 1;
   ::reader::Source src{&g_s.source(), g_s.zip(), &g_s.scratch()};
-  ::reader::render(hal::display::fb(), page, g_s.fonts(), src, nullptr);
+  ::reader::render(hal::display::fb(), page, g_s.fonts(), src, nullptr, g_s.orientation());
   shell::policy().on_key();
   shell::policy().show(hal::display::Mode::Clean);
   g_cover_up = true;
@@ -493,7 +588,15 @@ void draw_page() {
   f.page = (int)g_pp.page + 1;
   f.pages = (int)g_pages;
   ::reader::Source src{&g_s.source(), g_s.zip(), &g_s.scratch()};
-  ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, &f);
+  rn::set_view_spine(g_pp.spine);
+  if (g_mode == Mode::Select && g_selector.active()) {
+    // The selection frame goes between the text and the bars.
+    ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, nullptr, g_s.orientation());
+    g_selector.draw(hal::display::fb());
+    ::reader::draw_chrome(hal::display::fb(), f, g_s.orientation());
+    return;
+  }
+  ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, &f, g_s.orientation());
 }
 
 // Sub-screens on the chrome (status bar with the book title, section header, rows of sysui's row sizes, key hints).
@@ -503,7 +606,7 @@ using RowFn = void (*)(int i, sysui::Row* r, char* buf, size_t cap);
 void draw_list(const char* section, int count, RowFn fn, bool two_line, const char* status, const char* const hints[4]) {
   ui::chrome::Painter p(hal::display::fb());
   p.target().clear();
-  const ui::chrome::Rect cr = ui::chrome::Painter::content_rect(status && status[0]);
+  const ui::chrome::Rect cr = ui::chrome::Painter::content_rect(true);
   int y = cr.y;
   y += sysui::draw_section(p, y, section);
   sysui::Row probe;
@@ -534,7 +637,14 @@ void draw_list(const char* section, int count, RowFn fn, bool two_line, const ch
 char g_val[24];
 
 void menu_row(int i, sysui::Row* r, char*, size_t) {
-  switch (g_acts[i]) {
+  if (g_acts[i] >= kEntry) {
+    const MenuEntry& e = g_entries[g_acts[i] - kEntry];
+    r->label = e.label;
+    r->trail = e.trail ? e.trail() : nullptr;
+    return;
+  }
+  switch ((Act)g_acts[i]) {
+    case kSearch: r->label = "Search"; break;
     case kResume: r->label = "Resume reading"; break;
     case kChapters: r->label = "Chapters"; break;
     case kAddMark: r->label = "Add bookmark"; break;
@@ -552,6 +662,7 @@ void menu_row(int i, sysui::Row* r, char*, size_t) {
       r->trail = g_s.justify() ? "on" : "off";
       break;
     case kClose: r->label = "Back to library"; break;
+    default: break;
   }
 }
 
@@ -566,6 +677,45 @@ void mark_row(int i, sysui::Row* r, char* buf, size_t cap) {
   snprintf(buf, cap, "%u%% through the book", (unsigned)g_st.marks[i].pct);
   r->label = g_st.marks[i].label;
   r->sub = buf;
+}
+
+void result_row(int i, sysui::Row* r, char* buf, size_t cap) {
+  const ::reader::search::Hit* h = g_search.hit(i);
+  if (!h) return;
+  snprintf(buf, cap, "%s", h->snippet);
+  r->label = g_s.chapter_title(h->spine);
+  r->sub = buf;
+}
+
+void draw_results() {
+  const int n = g_search.count();
+  const char* const hints[4] = {"edit", n ? "jump" : "", "up", "down"};
+  char st[48];
+  if (n > 0) {
+    if (g_search.capped()) snprintf(st, sizeof st, "First %d matches", n);
+    else snprintf(st, sizeof st, "%d of %d matches", g_sel + 1, n);
+    char head[64];
+    snprintf(head, sizeof head, "Search: %.40s", g_query);
+    draw_list(head, n, result_row, true, st, hints);
+    return;
+  }
+  ui::chrome::Painter p(hal::display::fb());
+  p.target().clear();
+  char l1[64];
+  snprintf(l1, sizeof l1, "Nothing found for \"%.40s\"", g_query);
+  sysui::draw_note(p, ui::chrome::Painter::content_rect(), nullptr, "No matches",
+                   g_search.err() != Err::Ok ? "The search stopped early." : l1);
+  sysui::top_bar(p, g_s.title());
+  sysui::hint_bar(p, hints[0], "", "", "");
+}
+
+void draw_search_kb() {
+  ui::Canvas c(hal::display::fb());
+  kbd().draw(c, ui::chrome::TOP_H, false);
+  ui::chrome::Painter p(hal::display::fb());
+  sysui::top_bar(p, g_s.title());
+  sysui::hint_bar(p, "cancel", "type", "", "");
+  if (g_note[0]) p.text(ui::layout::MARGIN, ui::layout::TOP_H + ui::layout::PROMPT_MSG_TOP + 64, g_note, ui::chrome::Font::SmallBold);
 }
 
 void draw_menu() {
@@ -604,14 +754,58 @@ void draw_error() {
 // ---------------------------------------------------------------------------------------------- screen
 
 void release_all() {
+  rn::close();
+  g_selector.end();
+  g_search.release();
   g_s.close();
   g_pages = 0;
 }
+
+// ---------------------------------------------------------------------------------------------- menu entries
+// Reader+ features that live in the reader menu (between Bookmarks and Text size). Registered once; duplicates refused.
+const char* lookup_trail() { return ::reader::is_landscape(g_s.orientation()) ? "portrait" : "hold Ok = highlight"; }
+char g_notes_trail[12];
+const char* notes_trail() {
+  snprintf(g_notes_trail, sizeof g_notes_trail, "%d", rn::count());
+  return g_notes_trail;
+}
+void notes_activate() { apps::notes::show_list(); }
+void lookup_activate() {
+  // ponytail: the selector replays the portrait page, so a lookup is portrait only, upgrade path: orientation-aware boxes.
+  if (::reader::is_landscape(g_s.orientation())) return;
+  freeink::book::Page pg;
+  if (g_s.page(g_pp, &pg) != Err::Ok) return;
+  if (!g_selector.begin(pg, g_s.fonts(), g_pp.spine)) return;
+  g_mode = Mode::Select;
+  shell::mark_dirty();
+}
+void stats_activate() { shell::push(&apps::shell::stats_screen); }
+const char* landscape_trail() { return ::reader::is_landscape(g_s.orientation()) ? "on" : "off"; }
+void landscape_activate() {
+  const ::reader::Orient o = ::reader::is_landscape(g_s.orientation()) ? ::reader::Orient::Portrait
+                                                                       : ::reader::Orient::Landscape;
+  g_s.set_orientation(o);
+  sys::settings::set_str("reader.orientation", o == ::reader::Orient::Portrait ? "portrait" : "landscape");
+  sys::settings::save();
+  relocate();  // same {spine, char} under the new geometry
+  shell::mark_dirty();
+}
+}  // namespace
+
+void register_builtin_entries() {
+  add_menu_entry({"Look up a word", lookup_trail, lookup_activate});
+  add_menu_entry({"Highlights & notes", notes_trail, notes_activate});
+  add_menu_entry({"Reading stats", nullptr, stats_activate});
+  add_menu_entry({"Landscape", landscape_trail, landscape_activate});
+}
+
+namespace {
 
 void enter() {
   release_all();
   g_st = State();
   g_note[0] = g_err[0] = 0;
+  g_query[0] = 0;
   g_sel = g_scroll = 0;
   g_mode = Mode::Error;
   shell::policy().set_config(shell::display_config());  // settings changed since boot apply now
@@ -622,9 +816,21 @@ void enter() {
     set_error(::reader::err_text(e));
     return;
   }
+  rn::open(g_s.id8(), g_s.title());  // overlay hook is only active while a store is open
   load_state();
+  sys::readstats::set_tz(shell::load_tz());
+  sys::readstats::set_title(g_s.id8(), g_s.title());
   g_cur = g_st.pos;
   if (g_cur.spine >= g_s.spine_count()) g_cur = Position();
+  {
+    uint16_t js = 0;
+    uint32_t jc = 0;
+    if (apps::notes::take_jump(&js, &jc) && js < g_s.spine_count()) {
+      g_cur = Position();
+      g_cur.spine = js;
+      g_cur.ch = jc;
+    }
+  }
   // First open of a book: its cover is shown while the first chapter paginates.
   if (!g_st.have) draw_cover();
   g_mode = Mode::Page;
@@ -636,6 +842,8 @@ void enter() {
 }
 
 void leave() {
+  g_selector.end();
+  sys::readstats::on_leave(hal::clock::now());
   if (g_s.is_open()) save_state();
   release_all();
   g_mode = Mode::Error;
@@ -650,6 +858,33 @@ void key(input::Key k, bool held) {
       else if (k == input::Key::Ok) open_menu();
       else if (k == input::Key::Back) shell::pop();
       return;
+    case Mode::Select: {
+      if (held && k != input::Key::Ok) return;
+      const ::reader::select::Event ev = g_selector.key(k, held);
+      if (ev == ::reader::select::Event::RangeDone) {
+        const ::reader::select::Range range = g_selector.range();
+        g_selector.end();
+        g_mode = Mode::Page;
+        shell::mark_dirty();
+        apps::notes::choose(range);
+        return;
+      }
+      if (ev == ::reader::select::Event::Selected) {
+        char w[::reader::select::WORD_TEXT_MAX + 1];
+        snprintf(w, sizeof w, "%s", g_selector.current_word());
+        g_selector.end();
+        g_mode = Mode::Page;
+        shell::mark_dirty();
+        apps::dictionary::lookup(w);
+        return;
+      }
+      if (ev == ::reader::select::Event::None && k == input::Key::Back) {
+        g_selector.end();
+        g_mode = Mode::Page;
+      }
+      shell::mark_dirty();
+      return;
+    }
     case Mode::Menu:
       if (held) return;
       if (k == input::Key::Back) g_mode = Mode::Page, g_scroll = 0, shell::mark_dirty();
@@ -681,6 +916,36 @@ void key(input::Key k, bool held) {
         move(g_st.n, k);
       }
       return;
+    case Mode::Search: {
+      const ui::Keyboard::Result r = kbd().key(k, held);
+      if (r == ui::Keyboard::Result::Cancel) {
+        open_menu();
+        return;
+      }
+      if (r == ui::Keyboard::Result::Submit) {
+        if (!kbd().text()[0]) {
+          snprintf(g_note, sizeof g_note, "Type a phrase first");
+          shell::mark_dirty();
+        } else {
+          run_search();
+        }
+        return;
+      }
+      if (r == ui::Keyboard::Result::Changed) g_note[0] = 0;
+      shell::mark_dirty();
+      return;
+    }
+    case Mode::Results:
+      if (held) return;
+      if (k == input::Key::Back) {
+        open_search_kb();
+      } else if (k == input::Key::Ok) {
+        const ::reader::search::Hit* h = g_search.hit(g_sel);
+        if (h) goto_position(Position{h->spine, h->ch});
+      } else if (is_up_down(k)) {
+        move(g_search.count(), k);
+      }
+      return;
     case Mode::Error:
       if (k == input::Key::Back && !held) shell::pop();
       return;
@@ -688,14 +953,16 @@ void key(input::Key k, bool held) {
 }
 
 void draw() {
-  if (g_mode == Mode::Page) {
+  if (g_mode == Mode::Page || g_mode == Mode::Select) {
     draw_page();
-    if (g_mode == Mode::Page) return;  // draw_page may have switched to the error screen
+    if (g_mode == Mode::Page || g_mode == Mode::Select) return;  // draw_page may have switched to the error screen
   }
   switch (g_mode) {
     case Mode::Menu: draw_menu(); break;
     case Mode::Chapters: draw_chapters(); break;
     case Mode::Marks: draw_marks(); break;
+    case Mode::Search: draw_search_kb(); break;
+    case Mode::Results: draw_results(); break;
     default: draw_error(); break;
   }
 }
@@ -749,10 +1016,20 @@ bool open(const char* path) {
   return true;
 }
 
+bool add_menu_entry(const MenuEntry& e) {
+  if (!e.label || !e.activate || g_nentries >= MAX_MENU_ENTRIES) return false;
+  for (int i = 0; i < g_nentries; i++)
+    if (!strcmp(g_entries[i].label, e.label)) return false;
+  g_entries[g_nentries++] = e;
+  return true;
+}
+void clear_menu_entries() { g_nentries = 0; }
+void set_search_progress_hook(void (*fn)(int, int)) { g_progress_hook = fn; }
+
 void reset() {
   release_all();
   g_st = State();
-  g_path[0] = g_err[0] = g_note[0] = 0;
+  g_path[0] = g_err[0] = g_note[0] = g_query[0] = 0;
   g_mode = Mode::Error;
   g_cur = Position();
   g_pp = PagePos();

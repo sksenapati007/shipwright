@@ -527,6 +527,82 @@ void test_style_change_uses_its_own_cache_generation() {
   TEST_ASSERT_TRUE(pg.runCount > 0);
 }
 
+void test_orientation_setting_read_at_open() {
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_EQUAL_INT((int)reader::Orient::Portrait, (int)s.orientation());  // unset = portrait
+  s.close();
+  sys::settings::set_str("reader.orientation", "landscape");
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_EQUAL_INT((int)reader::Orient::Landscape, (int)s.orientation());
+  s.close();
+  sys::settings::set_str("reader.orientation", "landscape-flip");
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_EQUAL_INT((int)reader::Orient::LandscapeFlip, (int)s.orientation());
+  s.close();
+  sys::settings::set_str("reader.orientation", "bogus");
+  open_ok("epub3_nav.epub");
+  TEST_ASSERT_EQUAL_INT((int)reader::Orient::Portrait, (int)s.orientation());
+}
+
+// Landscape pages use the 800 x 480 geometry, a generation of their own, and {spine, char} keeps the same text on screen
+// in both directions of the switch.
+void test_orientation_change_keeps_position() {
+  open_ok("epub3_nav.epub");
+  const uint32_t np = s.chapter_pages(1);
+  TEST_ASSERT_TRUE(np >= 4);
+  Position mid;
+  TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.toc_position(2, &mid));
+  PagePos at;
+  TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.locate(mid, &at));
+  TEST_ASSERT_NOT_NULL(strstr(page_text(at).c_str(), "Midpoint marker"));
+  // Remember the first character of every portrait page of chapter 1 (and one inside each page).
+  std::vector<uint32_t> probe;
+  for (uint32_t i = 0; i < np; i++) {
+    Position q;
+    TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.position_of(PagePos{1, i}, &q));
+    probe.push_back(q.ch);
+  }
+  const uint32_t built = s.chapters_built();
+  s.set_orientation(reader::Orient::Landscape);
+  const uint32_t nl = s.chapter_pages(1);
+  TEST_ASSERT_EQUAL_UINT32(built + 1, s.chapters_built());  // own layout generation
+  TEST_ASSERT_TRUE(nl > 0 && nl != np);
+  // Geometry: no run below the body, none left of the margin, all inside 800 wide.
+  const reader::Geometry& g = reader::geometry(reader::Orient::Landscape);
+  for (uint32_t i = 0; i < nl; i++) {
+    Page pg;
+    TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.page(PagePos{1, i}, &pg));
+    for (uint16_t k = 0; k < pg.runCount; k++) {
+      TEST_ASSERT_TRUE(pg.runs[k].baselineY <= g.body_bottom());
+      TEST_ASSERT_TRUE(pg.runs[k].x >= g.margin_x);
+      TEST_ASSERT_TRUE(pg.runs[k].x < g.page_w - g.margin_x);
+    }
+  }
+  // The marker sentence is still on the page that locate() picks.
+  TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.locate(mid, &at));
+  TEST_ASSERT_NOT_NULL(strstr(page_text(at).c_str(), "Midpoint marker"));
+  // Every old page start is covered by exactly the landscape page whose [start, next start) holds it.
+  for (uint32_t ch : probe) {
+    PagePos lp;
+    Position q;
+    TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.locate(Position{1, ch}, &lp));
+    TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.position_of(lp, &q));
+    TEST_ASSERT_TRUE(q.ch <= ch);
+    if (lp.page + 1 < nl) {
+      Position nx;
+      TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.position_of(PagePos{1, lp.page + 1}, &nx));
+      TEST_ASSERT_TRUE(nx.ch > ch);
+    }
+  }
+  // Back to portrait: the same pages and the same marker page as before.
+  s.set_orientation(reader::Orient::Portrait);
+  TEST_ASSERT_EQUAL_UINT32(np, s.chapter_pages(1));
+  PagePos back;
+  TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.locate(mid, &back));
+  TEST_ASSERT_EQUAL_UINT32(at.spine, back.spine);
+  TEST_ASSERT_NOT_NULL(strstr(page_text(back).c_str(), "Midpoint marker"));
+}
+
 void test_bottom_margin_reserves_room_above_the_hint_bar() {
   open_ok("plain.txt");
   const uint32_t n0 = s.chapter_pages(0);
@@ -626,6 +702,8 @@ int main(int, char**) {
   RUN_TEST(test_settings_select_layout);
   RUN_TEST(test_settings_select_face_and_spacing);
   RUN_TEST(test_style_change_uses_its_own_cache_generation);
+  RUN_TEST(test_orientation_setting_read_at_open);
+  RUN_TEST(test_orientation_change_keeps_position);
   RUN_TEST(test_bottom_margin_reserves_room_above_the_hint_bar);
   return UNITY_END();
 }

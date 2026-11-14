@@ -34,7 +34,7 @@ void test_lookup() {
                             "github", "code", "chart", "clock", "cloud", "sun", "moon", "cloud-sun", "rain", "snow",
                             "fog", "thunder", "mail", "gmail", "folder", "drive", "wifi", "usb", "settings",
                             "download", "upload", "transfer", "anchor", "ship", "flag", "pin", "chevron-right",
-                            "heart", "info", "battery"};
+                            "heart", "info", "battery", "timer", "focus", "add", "files", "stats"};
   for (const char* n : required) TEST_ASSERT_NOT_NULL_MESSAGE(gfx::icon(n), n);
   TEST_ASSERT_NULL(gfx::icon_at(-1));
   TEST_ASSERT_NULL(gfx::icon_at(gfx::icon_count()));
@@ -144,7 +144,7 @@ static void check_golden(const char* name) {
 void test_golden_sheet() {
   gfx::Target t(g_fb);
   t.clear();
-  const int cols = 4, cw = gfx::W / cols, ch = 72;  // 41 icons: 11 rows must fit the 800 px frame
+  const int cols = 5, cw = gfx::W / cols, ch = 72;  // 46 icons: 10 rows must fit the 800 px frame
   TEST_ASSERT_TRUE(((gfx::icon_count() + cols - 1) / cols) * ch <= gfx::H);
   for (int i = 0; i < gfx::icon_count(); i++) {
     const gfx::Icon* ic = gfx::icon_at(i);

@@ -16,7 +16,9 @@
 #include "hal/host/hooks.h"
 #include "hal/power.h"
 #include "sys/fsutil.h"
+#include "sys/perf.h"
 #include "sys/watchdog.h"
+#include "ui/widgets.h"
 
 namespace apps::shell {
 void library_set_open_handler(bool (*fn)(const char* path));
@@ -25,6 +27,10 @@ int library_count();
 const char* library_path(int i);
 const char* library_title(int i);
 int library_selected();
+int library_visible_count();
+const char* library_visible_path(int i);
+const char* library_filter();
+void library_open_search();
 const char* library_message();
 int library_rows_per_page();
 extern const ui::Screen library_screen;
@@ -334,6 +340,178 @@ void test_small_scan_shows_no_working_frame() {
   sh::library_screen.leave();
 }
 
+// ---- search (Phase 7.5 R1): hold Ok opens the keyboard; the list filters by title or author ----
+// A shadow keyboard fed the same presses knows where the focus is (see test_tz): each character is reached by the first
+// (Next rows, Right columns) path that types it from there.
+static ui::Keyboard g_shadow;
+static void press_both(Key k) {
+  press(k);
+  g_shadow.key(k);
+}
+static void type_text(const char* text) {
+  for (const char* c = text; *c; c++) {
+    const std::string want = std::string(g_shadow.text()) + *c;
+    bool found = false;
+    for (int dr = 0; dr < 8 && !found; dr++)
+      for (int dc = 0; dc < 16 && !found; dc++) {
+        ui::Keyboard t = g_shadow;
+        for (int i = 0; i < dr; i++) t.key(Key::Next);
+        for (int i = 0; i < dc; i++) t.key(Key::Right);
+        t.key(Key::Ok);
+        if (want != t.text()) continue;
+        for (int i = 0; i < dr; i++) press_both(Key::Next);
+        for (int i = 0; i < dc; i++) press_both(Key::Right);
+        press_both(Key::Ok);
+        found = true;
+      }
+    TEST_ASSERT_TRUE_MESSAGE(found, "key not found on the keyboard");
+  }
+}
+static void submit() {
+  for (int dr = 0; dr < 8; dr++)
+    for (int dc = 0; dc < 16; dc++) {
+      ui::Keyboard t = g_shadow;
+      for (int i = 0; i < dr; i++) t.key(Key::Next);
+      for (int i = 0; i < dc; i++) t.key(Key::Right);
+      if (t.key(Key::Ok) != ui::Keyboard::Result::Submit) continue;
+      for (int i = 0; i < dr; i++) press_both(Key::Next);
+      for (int i = 0; i < dc; i++) press_both(Key::Right);
+      press_both(Key::Ok);
+      return;
+    }
+  TEST_FAIL_MESSAGE("no OK key on the keyboard");
+}
+// Opens the search by holding Ok, types `q` and submits.
+static void search_for(const char* q, const char* initial = "") {
+  sh::library_screen.key(Key::Ok, true);
+  g_shadow.open("", initial, 95, false);
+  type_text(q);
+  submit();
+}
+static void put_book(const char* path, const char* title, const char* author, long updated) {
+  put(path, "x");
+  char id[9];
+  sys::fsutil::id8(path, 1, id);
+  char js[400];
+  snprintf(js, sizeof js, "{\"v\":1,\"path\":\"%s\",\"title\":\"%s\",\"author\":\"%s\",\"pct\":10,\"updated\":%ld}", path, title,
+           author, updated);
+  put(std::string("/data/books/") + id + "/state.json", js);
+}
+static void search_card() {
+  mount_card();
+  put_book("/books/a.txt", "Caf\xC3\xA9 \xC3\x89toile", "Zo\xC3\xAB M\xC3\xBCller", 300);
+  put_book("/books/b.txt", "The ODYSSEY", "Homer", 200);
+  put_book("/books/c.txt", "\xC3\x85ngstr\xC3\xB6m Notes", "\xC3\x98rsted", 100);
+}
+
+void test_search_by_title_and_author_ignores_case_and_accents() {
+  search_card();
+  sh::library_screen.enter();
+  TEST_ASSERT_EQUAL(3, sh::library_visible_count());
+  sh::library_screen.key(Key::Ok, true);
+  g_shadow.open("", "", 95, false);
+  sh::library_screen.draw();
+  check_golden("library_search_keyboard");
+  type_text("etoile");
+  submit();
+  TEST_ASSERT_EQUAL_STRING("etoile", sh::library_filter());
+  TEST_ASSERT_EQUAL(1, sh::library_visible_count());
+  TEST_ASSERT_EQUAL_STRING("/books/a.txt", sh::library_visible_path(0));
+  sh::library_screen.draw();
+  check_golden("library_search_results");
+  press(Key::Back);  // first Back drops the filter, the library stays
+  TEST_ASSERT_EQUAL(3, sh::library_visible_count());
+  TEST_ASSERT_EQUAL_STRING("", sh::library_filter());
+
+  search_for("muller");  // author, ASCII for u-umlaut
+  TEST_ASSERT_EQUAL(1, sh::library_visible_count());
+  TEST_ASSERT_EQUAL_STRING("/books/a.txt", sh::library_visible_path(0));
+  press(Key::Back);
+  search_for("odyssey");  // the title is upper case
+  TEST_ASSERT_EQUAL_STRING("/books/b.txt", sh::library_visible_path(0));
+  press(Key::Back);
+  search_for("angstrom");  // A-ring, o-umlaut
+  TEST_ASSERT_EQUAL_STRING("/books/c.txt", sh::library_visible_path(0));
+  press(Key::Back);
+  search_for("orsted");  // O-slash in the author
+  TEST_ASSERT_EQUAL_STRING("/books/c.txt", sh::library_visible_path(0));
+  press(Key::Back);
+  search_for("zoe etoile");  // every word must match, across title and author
+  TEST_ASSERT_EQUAL(1, sh::library_visible_count());
+  press(Key::Back);
+  search_for("homer etoile");
+  TEST_ASSERT_EQUAL(0, sh::library_visible_count());
+  sh::library_screen.draw();
+  check_golden("library_search_none");
+  sh::library_screen.leave();
+}
+
+void test_search_opens_the_filtered_book_and_back_leaves_after_clearing() {
+  search_card();
+  sh::library_set_open_handler(on_open);
+  sh::push(&sh::home_screen);
+  sh::push(&sh::library_screen);
+  search_for("homer");
+  press(Key::Ok);
+  TEST_ASSERT_EQUAL_STRING("/books/b.txt", g_opened.c_str());
+  press(Key::Back);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::library_screen);  // that Back cleared the filter
+  press(Key::Back);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+}
+
+void test_search_cancel_keeps_the_list_and_empty_submit_clears() {
+  search_card();
+  sh::library_screen.enter();
+  search_for("homer");
+  TEST_ASSERT_EQUAL(1, sh::library_visible_count());
+  sh::library_screen.key(Key::Ok, true);  // reopen with "homer" typed in
+  press(Key::Back);                      // Cancel
+  TEST_ASSERT_EQUAL_STRING("homer", sh::library_filter());
+  TEST_ASSERT_EQUAL(1, sh::library_visible_count());
+  sh::library_screen.key(Key::Ok, true);
+  g_shadow.open("", "homer", 95, false);
+  for (int i = 0; i < 5; i++) {  // delete the five letters, then submit empty
+    bool done = false;
+    for (int dr = 0; dr < 8 && !done; dr++)
+      for (int dc = 0; dc < 16 && !done; dc++) {
+        ui::Keyboard t = g_shadow;
+        for (int k = 0; k < dr; k++) t.key(Key::Next);
+        for (int k = 0; k < dc; k++) t.key(Key::Right);
+        const size_t before = strlen(g_shadow.text());
+        t.key(Key::Ok);
+        if (strlen(t.text()) + 1 != before) continue;
+        for (int k = 0; k < dr; k++) press_both(Key::Next);
+        for (int k = 0; k < dc; k++) press_both(Key::Right);
+        press_both(Key::Ok);
+        done = true;
+      }
+    TEST_ASSERT_TRUE_MESSAGE(done, "no delete key");
+  }
+  submit();
+  TEST_ASSERT_EQUAL_STRING("", sh::library_filter());
+  TEST_ASSERT_EQUAL(3, sh::library_visible_count());
+  sh::library_screen.leave();
+}
+
+void test_search_filter_of_500_books_feeds_the_watchdog_and_boosts() {
+  sys::watchdog::set_feed(count_feed);
+  for (int i = 0; i < 500; i++) {
+    char rel[64];
+    snprintf(rel, sizeof rel, "/books/tome%c%c.txt", (char)('a' + i / 26), (char)('a' + i % 26));
+    put(rel, "x");
+  }
+  mount_card();
+  sh::library_screen.enter();
+  g_feeds = 0;
+  const uint32_t boosts = sys::perf::boosts_started();
+  search_for("tomeb");
+  TEST_ASSERT_EQUAL(26, sh::library_visible_count());  // tomeba..tomebz
+  TEST_ASSERT_TRUE(g_feeds >= 7);
+  TEST_ASSERT_TRUE(sys::perf::boosts_started() > boosts);
+  sh::library_screen.leave();
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_scan_recursive_sorted_recent_first);
@@ -347,5 +525,9 @@ int main() {
   RUN_TEST(test_overlong_path_says_so_instead_of_ignoring_ok);
   RUN_TEST(test_large_scan_shows_working_and_feeds_the_watchdog);
   RUN_TEST(test_small_scan_shows_no_working_frame);
+  RUN_TEST(test_search_by_title_and_author_ignores_case_and_accents);
+  RUN_TEST(test_search_opens_the_filtered_book_and_back_leaves_after_clearing);
+  RUN_TEST(test_search_cancel_keeps_the_list_and_empty_submit_clears);
+  RUN_TEST(test_search_filter_of_500_books_feeds_the_watchdog_and_boosts);
   return UNITY_END();
 }

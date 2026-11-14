@@ -111,6 +111,11 @@ class Session {
   bool mono() const { return mono_; }
   bool roomy() const { return roomy_; }
   void set_style(bool mono, bool roomy);
+  // Reading orientation (setting reader.orientation, read at open(); default portrait). Part of the geometry, so of the
+  // layout generation: a change paginates again, and {spine, char} positions stay valid (locate() finds the page that
+  // holds the same character). The caller draws with reader::render(..., orientation()).
+  Orient orientation() const { return orient_; }
+  void set_orientation(Orient o) { orient_ = o; }
   // Extra pixels reserved above the hint bar (the browser's "cached" status line), added to the bottom margin. Kept
   // across close()/open(); part of the layout generation, so a changed value paginates the chapter again. Set it
   // before open() (or before the next page()/locate()): positions stay valid.
@@ -154,6 +159,7 @@ class Session {
   uint32_t generation() const;
   void layout_params(freeink::book::LayoutParams* p);
 
+  Orient orient_ = Orient::Portrait;
   bool open_ = false, txt_ = false, justify_ = true, mono_ = false, roomy_ = false;
   FontSet serif_, mono_set_;
   bool init_fonts();

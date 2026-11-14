@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <string>
+#include <vector>
 
 #include "apps/reader.h"
 #include "apps/shell.h"
@@ -22,9 +23,12 @@
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/power.h"
+#include "reader/search.h"
+#include "sys/perf.h"
 #include "sys/fsutil.h"
 #include "sys/watchdog.h"
 #include "ui/chrome.h"
+#include "ui/widgets.h"
 
 namespace apps {
 namespace shell {
@@ -36,6 +40,10 @@ int library_count();
 const char* library_path(int i);
 const char* library_title(int i);
 int library_selected();
+int library_visible_count();        // rows of the current view (the filtered list, else all books)
+const char* library_visible_path(int i);
+const char* library_filter();       // the applied search text ("" = none)
+void library_open_search();         // what holding Ok does
 const char* library_message();
 int library_rows_per_page();
 extern const ui::Screen library_screen;
@@ -60,7 +68,13 @@ struct Rec {
 
 uint8_t* g_arena = nullptr;
 Rec* g_books = nullptr;
-size_t g_n = 0;
+uint16_t* g_view = nullptr;  // indices into g_books of the rows shown (all of them, or the search matches); same arena
+size_t g_n = 0;     // books scanned
+size_t g_vn = 0;    // rows in the view
+char g_filter[ui::Keyboard::TEXT_CAP] = "";  // applied search text
+bool g_kb_open = false;
+ui::Keyboard* g_kbp = nullptr;  // heap, see ui::lazy_keyboard
+ui::Keyboard& kbd() { return ui::lazy_keyboard(g_kbp); }
 char* g_pool = nullptr;
 size_t g_front = 0, g_back = 0, g_pool_size = 0;
 int g_sel = 0, g_top = 0;
@@ -284,6 +298,8 @@ int stem_cmp(const char* pa, const char* pb) {
   }
 }
 
+void rebuild_view();
+
 void rescan() {
   g_scan_ms = hal::clock::millis();
   g_working_shown = false;
@@ -302,6 +318,8 @@ void rescan() {
     return strcmp(pstr(a.path), pstr(b.path)) < 0;
   });
   g_sel = g_top = 0;
+  g_filter[0] = 0;
+  rebuild_view();
 }
 
 int rows_per_page() {
@@ -310,52 +328,131 @@ int rows_per_page() {
 }
 
 void clamp_window() {
-  const int n = (int)g_n, rows = rows_per_page();
+  const int n = (int)g_vn, rows = rows_per_page();
   if (g_sel < g_top) g_top = g_sel;
   if (g_sel >= g_top + rows) g_top = g_sel - rows + 1;
   if (g_top > n - rows) g_top = n - rows;
   if (g_top < 0) g_top = 0;
 }
 
+// The rows shown: every book, or those whose title and author contain every word of the search text (case and accent
+// insensitive for Latin, reader::search::fold).
+void rebuild_view() {
+  g_vn = 0;
+  if (!g_view) return;
+  const std::string q = ::reader::search::fold_query(g_filter);
+  if (q.empty()) {
+    for (size_t i = 0; i < g_n; i++) g_view[g_vn++] = (uint16_t)i;
+    return;
+  }
+  std::vector<std::string> words;
+  for (size_t a = 0; a < q.size();) {
+    size_t b = q.find(' ', a);
+    if (b == std::string::npos) b = q.size();
+    if (b > a) words.push_back(q.substr(a, b - a));
+    a = b + 1;
+  }
+  sys::perf::Boost boost;
+  std::string hay, f;
+  for (size_t i = 0; i < g_n; i++) {
+    if ((i & 63) == 0) sys::watchdog::feed();
+    hay = pstr(g_books[i].title);
+    if (g_books[i].author != NO_AUTHOR) {
+      hay += ' ';
+      hay += pstr(g_books[i].author);
+    }
+    ::reader::search::fold(hay.data(), hay.size(), &f);
+    bool all = true;
+    for (const std::string& w : words)
+      if (f.find(w) == std::string::npos) {
+        all = false;
+        break;
+      }
+    if (all) g_view[g_vn++] = (uint16_t)i;
+  }
+}
+
+void open_search() {
+  if (!g_n) return;
+  kbd().open("Search library", g_filter, ::reader::search::QUERY_MAX, false);
+  g_kb_open = true;
+  mark_dirty();
+}
+
+void key_search(input::Key k, bool held) {
+  const ui::Keyboard::Result r = kbd().key(k, held);
+  if (r == ui::Keyboard::Result::Cancel) {
+    g_kb_open = false;
+  } else if (r == ui::Keyboard::Result::Submit) {
+    snprintf(g_filter, sizeof g_filter, "%s", kbd().text());
+    rebuild_view();
+    g_sel = g_top = 0;
+    g_kb_open = false;
+  }
+  mark_dirty();
+}
+
 void free_arena() {
   if (g_arena) hal::power::psram_free_block(g_arena);
   g_arena = nullptr;
   g_books = nullptr;
+  g_view = nullptr;
   g_pool = nullptr;
   g_n = 0;
+  g_vn = 0;
 }
 
 void enter() {
   g_msg[0] = 0;
   g_ready = true;
+  g_kb_open = false;
+  g_filter[0] = 0;
   const size_t recs = budget::LIBRARY_MAX_BOOKS * sizeof(Rec);
+  const size_t view = budget::LIBRARY_MAX_BOOKS * sizeof(uint16_t);  // ponytail: carved from LIBRARY_ARENA's pool, which stays far larger than a card's string needs
   g_arena = (uint8_t*)hal::power::psram_alloc(budget::LIBRARY_ARENA);
   if (!g_arena) {  // no PSRAM: an empty list rather than a crash
     g_books = nullptr;
-    g_n = 0;
+    g_n = g_vn = 0;
     mark_dirty();
     return;
   }
   g_books = (Rec*)g_arena;
-  g_pool = (char*)g_arena + recs;
-  g_pool_size = budget::LIBRARY_ARENA - recs;
+  g_view = (uint16_t*)(g_arena + recs);
+  g_pool = (char*)g_arena + recs + view;
+  g_pool_size = budget::LIBRARY_ARENA - recs - view;
   rescan();
   mark_dirty();
 }
 void leave() {
   g_ready = false;
+  g_kb_open = false;
   free_arena();
 }
 
 void key(input::Key k, bool held) {
-  if (held) return;
+  if (g_kb_open) {
+    key_search(k, held);
+    return;
+  }
+  if (held) {
+    if (k == input::Key::Ok) open_search();  // hold Ok: search (Ok alone opens the book)
+    return;
+  }
   g_msg[0] = 0;
-  const int n = (int)g_n;
+  const int n = (int)g_vn;
   switch (k) {
-    case input::Key::Back: pop(); return;
+    case input::Key::Back:
+      if (g_filter[0]) {  // first Back drops the search, the next leaves
+        g_filter[0] = 0;
+        rebuild_view();
+        g_sel = g_top = 0;
+        break;
+      }
+      pop();
+      return;
     case input::Key::Ok:
       if (n && g_open) {
-        const char* path = pstr(g_books[g_sel].path);
+        const char* path = pstr(g_books[g_view[g_sel]].path);
         // The one path validator caps card paths at 120 bytes (sys/fsutil.h); say so instead of ignoring Ok.
         if (strlen(path) > sys::fsutil::PATH_MAX_LEN) snprintf(g_msg, sizeof g_msg, "Path too long");
         else if (!g_open(path)) snprintf(g_msg, sizeof g_msg, "Cannot open this book");
@@ -405,13 +502,28 @@ void draw_row(ui::chrome::Painter& pt, const Rec& b, int y, bool sel) {
   sysui::draw_row(pt, y, r);
 }
 
+void draw_search() {
+  ui::Canvas c(hal::display::fb());
+  kbd().draw(c, ui::chrome::TOP_H, false);
+  ui::chrome::Painter pt(hal::display::fb());
+  ui::chrome::TopBar tb;
+  tb.title = "Library";
+  book_reader::fill_top_bar(&tb);
+  pt.top_bar(tb);
+  sysui::hint_bar(pt, "cancel", "type", "", "");
+}
+
 void draw() {
   if (!g_ready) return;
+  if (g_kb_open) {
+    draw_search();
+    return;
+  }
   using ui::chrome::Font;
   uint8_t* fb = hal::display::fb();
   ui::chrome::Painter pt(fb);
   pt.target().clear();
-  const int n = (int)g_n;
+  const int n = (int)g_vn;
   ui::chrome::TopBar tb;
   tb.title = "Library";
   book_reader::fill_top_bar(&tb);
@@ -419,6 +531,10 @@ void draw() {
   const ui::chrome::Rect r = ui::chrome::Painter::content_rect(true);
   if (!n && !hal::fs::mounted()) {
     sysui::draw_card_state(pt, r, sys::cardcheck::state());
+  } else if (!n && g_n) {
+    char l2[ui::layout::SCREEN_W / 4];
+    snprintf(l2, sizeof l2, "for \"%.30s\"", g_filter);
+    sysui::draw_note(pt, r, nullptr, "No matching books", l2, "Hold Ok to search again.");
   } else if (!n) {
     const bool card = true;
     const char* l1 = card ? "No books yet" : "No SD card";
@@ -430,13 +546,15 @@ void draw() {
   } else {
     clamp_window();
     const int rows = rows_per_page();
-    for (int i = g_top; i < n && i < g_top + rows; i++) draw_row(pt, g_books[i], r.y + (i - g_top) * ROW_H, i == g_sel);
+    for (int i = g_top; i < n && i < g_top + rows; i++) draw_row(pt, g_books[g_view[i]], r.y + (i - g_top) * ROW_H, i == g_sel);
   }
   char st[48] = "";
   if (g_msg[0]) snprintf(st, sizeof st, "%s", g_msg);
-  else if (n) snprintf(st, sizeof st, "%d of %d", g_sel + 1, n);
+  else if (!n && g_n) snprintf(st, sizeof st, "No match: back to clear");
+  else if (g_filter[0]) snprintf(st, sizeof st, "%d of %d for \"%.16s\"", g_sel + 1, n, g_filter);
+  else if (n) snprintf(st, sizeof st, "%d of %d  -  hold Ok to search", g_sel + 1, n);
   pt.status_line(st);
-  const char* hints[ui::chrome::HINT_SLOTS] = {"home", n ? "open" : "", "prev", "next"};
+  const char* hints[ui::chrome::HINT_SLOTS] = {g_filter[0] ? "clear" : "home", n ? "open" : "", "prev", "next"};
   pt.hint_bar(hints);
 }
 
@@ -451,6 +569,10 @@ int library_count() { return (int)g_n; }
 const char* library_path(int i) { return i >= 0 && i < (int)g_n ? pstr(g_books[i].path) : nullptr; }
 const char* library_title(int i) { return i >= 0 && i < (int)g_n ? pstr(g_books[i].title) : nullptr; }
 int library_selected() { return g_sel; }
+int library_visible_count() { return (int)g_vn; }
+const char* library_visible_path(int i) { return i >= 0 && i < (int)g_vn ? pstr(g_books[g_view[i]].path) : nullptr; }
+const char* library_filter() { return g_filter; }
+void library_open_search() { open_search(); }
 const char* library_message() { return g_msg; }
 int library_rows_per_page() { return rows_per_page(); }
 

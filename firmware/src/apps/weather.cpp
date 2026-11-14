@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "budget.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "apps/wifi.h"
@@ -21,6 +22,8 @@
 #include "sys/radio.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
+
+static_assert(net::openmeteo::kMaxDoc == budget::OPENMETEO_MAX_DOC, "openmeteo document cap matches budget.h");
 
 namespace apps {
 namespace shell {
@@ -266,7 +269,8 @@ void draw() {
   }
   if (g_msg[0]) snprintf(st, sizeof st, "%s", g_msg);
   pt.status_line(st);
-  sysui::hint_bar(pt, g_busy ? "" : "home", g_busy ? "" : "refresh", g_busy ? "" : "earlier", g_busy ? "" : "later");
+  const bool scroll = !g_busy && max_top() > 0;  // earlier/later only when there is something to scroll
+  sysui::hint_bar(pt, g_busy ? "" : "home", g_busy ? "" : "refresh", scroll ? "earlier" : "", scroll ? "later" : "");
 }
 
 }  // namespace

@@ -29,7 +29,25 @@ bool resume_open(int32_t arg);  // false: no state file, bad path or stack full 
 // Shared with the library screen so both bars read the same way.
 void fill_top_bar(ui::chrome::TopBar* tb);
 
-enum class Mode : uint8_t { Page, Menu, Chapters, Marks, Error };
+// Search and Results are the in-book search (reader/search.h): the keyboard, then the list of matches.
+enum class Mode : uint8_t { Page, Menu, Chapters, Marks, Error, Search, Results, Select };
+
+// Extra reader-menu entries that other Reader+ features register (Look up a word, Highlights & notes, Reading stats,
+// Landscape). The entry shows between Bookmarks and Text size. Ok closes the menu back to the page and then calls
+// activate(), which may push its own screen. `trail` (optional) gives the small right-column text, e.g. "on".
+// Labels are borrowed and must outlive the registration. Registrations survive across books.
+struct MenuEntry {
+  const char* label;
+  const char* (*trail)();
+  void (*activate)();
+};
+constexpr int MAX_MENU_ENTRIES = 8;
+bool add_menu_entry(const MenuEntry& e);  // false when full or the label is already registered
+void register_builtin_entries();          // Look up a word, Reading stats, Landscape (shell::boot calls it once)
+void clear_menu_entries();                // tests
+
+// Search progress observer (tests): called after the "Searching chapter N of M" frame is drawn into the framebuffer.
+void set_search_progress_hook(void (*fn)(int chapter, int chapters));
 
 // ---- tests ----
 void reset();  // forget the session and all screen state (the shell's own reset does not know this screen)

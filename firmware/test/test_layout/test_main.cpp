@@ -342,6 +342,9 @@ static void check_list_screen(const Opts& o = Opts()) {
 }
 
 // ---------------------------------------------------------------------------------------------- screens
+namespace apps::shell {
+int home_builtin_count();  // apps/home.cpp test hook
+}
 void test_home_with_ships_and_pins() {
   sh::push(&sh::home_screen);  // enter() scans /ships (built-ins are installed by the shell at boot; add one here)
   put("/ships/aaa.lua", "-- @ship Alpha\n-- @api 1\n-- @version 1.0\nship.render = function() end\n");
@@ -354,14 +357,14 @@ void test_home_with_ships_and_pins() {
   sh::home_screen.key(Key::Right, false);
   draw(sh::home_screen);
   check_list_screen();
-  bool saw_pin = false, saw_divider = false;
+  bool saw_pin = false, saw_ships_heading = false;
   for (const rec::Event& e : g_ev) saw_pin |= e.kind == rec::Kind::Row && e.pin.ok;
-  for (int i = 0; i < 13; i++) sh::home_screen.key(Key::Next, false);  // scroll to the first ship (the divider sits above it)
+  for (int i = 0; i < sh::home_builtin_count(); i++) sh::home_screen.key(Key::Next, false);  // scroll to the first ship (the "Ships" heading sits above it)
   draw(sh::home_screen);
   check_list_screen();
-  for (const rec::Event& e : g_ev) saw_divider |= e.kind == rec::Kind::Divider;
+  for (const rec::Event& e : g_ev) saw_ships_heading |= e.kind == rec::Kind::Section && !strcmp(e.text, "Ships");
   TEST_ASSERT_TRUE(saw_pin);
-  TEST_ASSERT_TRUE(saw_divider);
+  TEST_ASSERT_TRUE(saw_ships_heading);
 }
 
 void test_home_without_card_has_trailing_values_on_one_edge() {
@@ -610,7 +613,8 @@ void test_reader_menu_chapters_marks_and_error() {
   rkey(Key::Back);  // back to the menu
   TEST_ASSERT_EQUAL((int)br::Mode::Menu, (int)br::mode());
   rkey(Key::Next);
-  rkey(Key::Next);  // Add bookmark
+  rkey(Key::Next);
+  rkey(Key::Next);  // Add bookmark (Resume, Chapters, Search, Add)
   rkey(Key::Ok);
   TEST_ASSERT_EQUAL(1, br::mark_count());
   draw(br::reader_screen);

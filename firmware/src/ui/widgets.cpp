@@ -462,4 +462,9 @@ void Keyboard::draw(Canvas& c, int top, bool footer) {
   widgets::draw_footer(t, "Ok type   Hold Ok alternate   Back cancel");
 }
 
+Keyboard& lazy_keyboard(Keyboard*& slot) {
+  if (!slot) slot = new Keyboard();
+  return *slot;
+}
+
 }  // namespace ui

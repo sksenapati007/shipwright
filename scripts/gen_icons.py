@@ -34,6 +34,7 @@ ICONS = [
     ("upload", "upload"), ("transfer", "arrows-horizontal"), ("anchor", "anchor"), ("ship", "ship"),
     ("flag", "flag"), ("pin", "map-pin"), ("chevron-right", "chevron-right"), ("heart", "heart"),
     ("info", "circle-info"), ("battery", "battery"), ("invert", "invert"),
+    ("timer", "hourglass"), ("focus", "target"), ("add", "plus-box"), ("files", "files"), ("stats", "chart-line"),
 ]
 N = 24
 

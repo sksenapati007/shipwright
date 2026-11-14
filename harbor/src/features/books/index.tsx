@@ -1,11 +1,11 @@
 // Books panel: list /books on the device with reading progress (from each book's state.json), add EPUB/TXT files
 // with a progress bar, delete. ponytail: only the top level of /books is listed, sub-folders are shown but not opened.
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
-import { describeError, type Client, type Entry } from '../../proto/client';
+import { describeError, ProtoError, type Client, type Entry } from '../../proto/client';
 import { Icon } from '../../lib/icon';
 import { registerPanel } from '../../lib/panels';
 import { getClient, useConnection } from '../device/connection';
-import { bookPath, fmtSize, isBookFile, parseState, stateFile, type BookState } from './logic';
+import { bookPath, fmtSize, isBookFile, NO_NOTES_MESSAGE, notesDownloadName, notesFile, parseState, stateFile, type BookState } from './logic';
 
 interface Row {
   entry: Entry;
@@ -35,6 +35,18 @@ async function loadRows(c: Client): Promise<Row[]> {
   return rows;
 }
 
+/** Hands the Markdown to the browser as a file download. */
+function saveMarkdown(name: string, bytes: Uint8Array): void {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'text/markdown' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 function BooksPanel() {
   const conn = useConnection();
   const [rows, setRows] = useState<Row[] | null>(null);
@@ -42,6 +54,7 @@ function BooksPanel() {
   const [up, setUp] = useState<{ name: string; sent: number; total: number } | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
   const connected = conn.status === 'connected';
 
@@ -103,6 +116,21 @@ function BooksPanel() {
     }
   };
 
+  // Export notes: the device writes notes.md (reader menu, Highlights & notes, Export); this fetches it.
+  const exportNotes = async (r: Row) => {
+    const c = getClient();
+    if (!c) return;
+    setErr(null);
+    setNotice(null);
+    try {
+      const bytes = await c.get(notesFile(r.path, r.entry.size));
+      saveMarkdown(notesDownloadName(r.state?.title || r.entry.name.replace(/\.[^.]*$/, '')), bytes);
+      setNotice('Notes downloaded.');
+    } catch (e) {
+      setErr(e instanceof ProtoError && e.code === 'not_found' ? NO_NOTES_MESSAGE : describeError(e));
+    }
+  };
+
   return (
     <div data-testid="books-panel">
       <h2>
@@ -145,6 +173,11 @@ function BooksPanel() {
               {err}
             </p>
           )}
+          {notice && (
+            <p role="status" data-testid="books-notice">
+              {notice}
+            </p>
+          )}
           {rows && rows.length === 0 && !up && <p class="muted" data-testid="books-empty">No books on the device yet.</p>}
           {rows && rows.length > 0 && (
             <ul class="plain list" data-testid="books-list">
@@ -164,6 +197,11 @@ function BooksPanel() {
                       )}
                     </div>
                   </div>
+                  {!r.entry.dir && (
+                    <button class="btn btn-ghost" data-testid="book-export-notes" aria-label={`Export notes for ${r.entry.name}`} onClick={() => void exportNotes(r)}>
+                      <Icon name="download" /> Export notes
+                    </button>
+                  )}
                   {!r.entry.dir &&
                     (armed === r.path ? (
                       <span class="row">

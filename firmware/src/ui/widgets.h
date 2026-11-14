@@ -134,4 +134,8 @@ class Keyboard {
   freeink::ui::KeyboardNavigator nav_;
 };
 
+// A Keyboard (about 1.4 KB) kept on the heap instead of in static DRAM: created on first use and stored in `slot`.
+// For screens that type text rarely, so internal DRAM stays under the size_gate ceiling.
+Keyboard& lazy_keyboard(Keyboard*& slot);
+
 }  // namespace ui

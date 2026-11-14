@@ -13,13 +13,17 @@ static ui::Orientation orientation(board::UiOrientation o) {
   return o == board::UiOrientation::Portrait ? ui::Orientation::Portrait : ui::Orientation::PortraitInverted;
 }
 
-Target::Target(uint8_t* fb, board::UiOrientation o) : t_(fb, NATIVE_W, NATIVE_H, NATIVE_STRIDE, orientation(o)) {
+Target::Target(uint8_t* fb, board::UiOrientation o) : Target(fb, orientation(o)) {}
+
+Target::Target(uint8_t* fb, ui::Orientation o) : t_(fb, NATIVE_W, NATIVE_H, NATIVE_STRIDE, o) {
+  w_ = is_landscape(o) ? NATIVE_W : NATIVE_H;
+  h_ = is_landscape(o) ? NATIVE_H : NATIVE_W;
   t_.setFont(0, ui::kJetBrains20Font);
   t_.setFont(1, ui::kJetBrains16Font);
   t_.setFont(2, ui::kJetBrains20BoldFont);
 }
 
-void Target::clear() { t_.fill(ui::Rect{0, 0, W, H}, ui::Paint::solid(ui::Color::White)); }
+void Target::clear() { t_.fill(ui::Rect{0, 0, (int16_t)w_, (int16_t)h_}, ui::Paint::solid(ui::Color::White)); }
 
 static ui::Color color_of(Ink i) {
   switch (i) {
@@ -58,7 +62,7 @@ void Target::frame(int x, int y, int w, int h, int th) {
 void Target::hline(int x, int y, int w, int th) { fill(x, y, w, th, Ink::Black); }
 
 void Target::pixel(int x, int y, Ink ink) {
-  if (x < 0 || y < 0 || x >= W || y >= H) return;
+  if (x < 0 || y < 0 || x >= w_ || y >= h_) return;
   fill(x, y, 1, 1, ink);
 }
 

@@ -354,3 +354,42 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 
 ### 7Z BLE
 - [ ] An unpaired central is dropped after 30 s (BLE auth timeout).
+
+## Phase 7.5
+### R1 Search and library filter
+- [ ] Search a large real EPUB (hundreds of chapters, over 1 MB) from the reader menu: the 'Searching chapter N of M' frames appear, the 30 s task watchdog never trips, the CPU boosts and drops back to base, and the first search on an uncached book finishes in acceptable time.
+- [ ] Library: hold Ok and confirm the hold time feels right and the on-screen keyboard is readable. Type 'cafe' and 'angstrom' and confirm they find books with accented titles or authors. Back clears the filter before leaving; a 2000-book card filters without a visible stall.
+- [ ] Results list: the snippet fits the two-line row, Ok jumps to the page with the match, Back returns to the keyboard with the query prefilled.
+- [ ] A running search cannot be cancelled (blocking loop): note whether long searches need an abort key.
+- [ ] Panel ghosting after the search Working frame and after the jump to the result page.
+
+### R2 Dictionary and word select
+- [ ] Reader menu > Look up a word: the cursor box sits exactly over the drawn word on the real panel; Ok on a word shows its definition from a real StarDict dictionary on the card (/dict).
+- [ ] Dictionary screen: paging with Left/Right is readable, Ok cycles dictionaries when two are installed, and the choice survives a reboot (key dict.name).
+- [ ] A large StarDict index (tens of MB) opens without a watchdog trip and the first lookup finishes in acceptable time.
+
+### R4 Reading stats
+- [ ] Read for a few minutes, leave the book, open Home > Stats and check the session time, pages and book title are plausible. Check the day boundaries with a non-UTC time zone.
+
+### R5 Landscape reading
+- [ ] Reader menu > Landscape on: the text is upright, nothing is clipped at the 800x480 edges, and the top and hint bars span the full width. Check the 'landscape-flip' variant (set reader.orientation via Harbor settings) is upright with the device held the other way up and suits left-handed holding.
+- [ ] In landscape, Right moves to the next page and Left to the previous one; decide which button edge feels natural and swap the key mapping in apps/reader.cpp if not.
+- [ ] Switch orientation mid-chapter and check the same sentence stays on screen, and again when switching back.
+- [ ] Check the hint-bar legend in landscape (labels sit in key order along the bottom, not above the physical buttons) and decide if acceptable.
+- [ ] Every other screen (home, library, settings, etc.) stays portrait after leaving the reader in landscape.
+- [ ] Look up a word is portrait only: confirm the menu row shows 'portrait' in landscape and does nothing.
+
+### R6 Files
+- [ ] Files: open from Home on a real card. Folders and files list, item counts show, and the free space in the status line matches the card.
+- [ ] Delete a folder with files and subfolders on the real card. Confirm hal::fs::remove removes empty directories on the device (SdMan.remove); if not, folder delete fails with 'Card error'.
+- [ ] Hold Ok (about 0.6 s) on a folder opens its menu. Delete, rename and move a file, create a folder. The Working frame appears for a big folder delete and the device does not reset.
+- [ ] Browse /data and confirm the lock badge. Deleting a /data file asks twice; /data itself offers no Delete, Rename or Move. Use a throwaway file, not real settings.
+- [ ] A folder with more than 300 entries shows the first 300 and the status line shows 'N of M+'. A long file name (over 111 bytes) is shown cut and offers no actions.
+- [ ] Rename with the on-screen keyboard to a name with spaces and a dot; the card reads back on a PC.
+
+
+### R3 Highlights and notes
+- [ ] Highlights: in a book, menu > Look up a word, hold Ok on a word, move, short Ok; choose Highlight or Add note. Page shows underlines after reopen.
+- [ ] Menu > Highlights & notes: list shows count, jump-to lands on the right page, edit and delete work, export writes /data/books/<id8>/notes.md (check it over USB or Dock).
+- [ ] Underline overlay does not appear in the file browser or another book after leaving the reader.
+- [ ] Landscape: selection is portrait only; confirm highlights drawn in landscape look acceptable.

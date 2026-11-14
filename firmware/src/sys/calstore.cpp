@@ -1,3 +1,4 @@
+#include "budget.h"
 #include "sys/calstore.h"
 
 #include <stdlib.h>
@@ -21,7 +22,10 @@ struct Entry {
 };
 static_assert(sizeof(Entry) == 24, "index entries are 24 bytes");
 
-constexpr size_t BLOCK = sizeof(Entry) * MAX_EVENTS + LINE_CAP + CHUNK;
+constexpr size_t BLOCK = sizeof(Entry) * MAX_EVENTS + LINE_CAP + 1 + CHUNK;
+static_assert(MAX_EVENTS == budget::CALSTORE_MAX_EVENTS && LINE_CAP == budget::CALSTORE_LINE_CAP && CHUNK == budget::CALSTORE_CHUNK &&
+                  BLOCK == budget::CALSTORE_BLOCK,
+              "calstore sizes match budget.h");
 
 uint8_t* g_block = nullptr;
 Entry* g_ev = nullptr;
@@ -307,7 +311,7 @@ State load(const timeutil::Tz& tz) {
   }
   g_ev = (Entry*)g_block;
   g_line = (char*)(g_block + sizeof(Entry) * MAX_EVENTS);
-  g_chunk = g_block + sizeof(Entry) * MAX_EVENTS + LINE_CAP;
+  g_chunk = g_block + sizeof(Entry) * MAX_EVENTS + LINE_CAP + 1;  // g_line has room for the NUL at LINE_CAP
   size_t ll = 0;          // bytes in the current line
   bool over = false;      // the current line passed LINE_CAP
   bool first = true;      // no complete line seen yet

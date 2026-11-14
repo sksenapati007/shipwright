@@ -1,5 +1,5 @@
-// Home: the launcher (plan 2.4, 3.1, Phase 4 task 4F, Phase 4.5 L6a). Status bar, the built-in apps with icons, a
-// hairline, then the ships found in /ships (icon from the @icon header when it names a built-in icon, else a gamepad)
+// Home: the launcher (plan 2.4, 3.1, Phase 4 task 4F, Phase 4.5 L6a, Phase 7.5 R7). Status bar, the built-in apps with icons
+// grouped under section headings (pinned entries on top), then the ships found in /ships (icon from the @icon header when it names a built-in icon, else a gamepad)
 // with a right chevron; the selected row is inverted. Right pins / unpins the selected entry to the top (persisted
 // as settings key home.pins, at most 8). Built-in ships are written to /ships when absent. Drawn straight on the
 // framebuffer through ui::chrome::Painter (sysui), so Home needs no display-list arena.
@@ -12,8 +12,10 @@
 #include "apps/reminders.h"
 #include "apps/timer.h"
 #include "apps/harbor.h"
+#include "apps/files.h"
 #include "apps/focus.h"
 #include "apps/shell.h"
+#include "apps/stats.h"
 #include "apps/sysui.h"
 #include "apps/wifi.h"
 #include "gfx/target.h"
@@ -38,6 +40,8 @@ int home_ship_count();
 const char* home_ship_path(int i);
 int home_selected();
 int home_pin_count();
+int home_builtin_count();
+int home_position_of(const char* label);
 
 namespace {
 
@@ -46,24 +50,33 @@ struct Item {
   const char* icon;
   const ui::Screen* screen;
   bool needs_card;
+  uint8_t sec;  // index into kSecName
 };
+
+// Section headings. Unpinned built-ins are grouped by Item::sec, in table order; pinned entries come first under
+// "Pinned", ships last under "Ships".
+const char* const kSecName[] = {"Reading", "Tools", "Connect", "System", "Ships", "Pinned"};
+constexpr int kSecShips = 4;
+constexpr int kSecPinned = 5;
 
 // ponytail: static table, replace by a registry the apps add to. Only apps that exist are listed (no "soon" rows).
 const Item kItems[] = {
-    {"Library", "library", &library_screen, true},
-    {"Dock", "download", &dock_screen, true},
-    {"Browser", "globe", &apps::browser::browser_screen, true},
-    {"Transfer", "transfer", &transfer_screen, true},
-    {"Harbor", "anchor", &apps::shell::harbor_screen, true},
-    {"Calendar", "calendar", &apps::calendar::calendar_screen, true},
-    {"Weather", "cloud-sun", &weather_screen, true},
-    {"Clock", "clock", &apps::clock::shell_screens::clock_screen, false},
-    {"Timer", "clock", &timer_screen, false},
-    {"Reminders", "bell", &reminders_screen, true},
-    {"Focus", "clock", &apps::shell::focus_screen, true},
-    {"Wi-Fi", "wifi", &wifi_screen, false},
-    {"Settings", "settings", &settings_screen, false},
-    {"Diagnostics", "info", &diagnostics_screen, false},
+    {"Library", "library", &library_screen, true, 0},
+    {"Browser", "globe", &apps::browser::browser_screen, true, 0},
+    {"Dock", "download", &dock_screen, true, 0},
+    {"Calendar", "calendar", &apps::calendar::calendar_screen, true, 1},
+    {"Weather", "cloud-sun", &weather_screen, true, 1},
+    {"Clock", "clock", &apps::clock::shell_screens::clock_screen, false, 1},
+    {"Timer", "timer", &timer_screen, false, 1},
+    {"Reminders", "bell", &reminders_screen, true, 1},
+    {"Focus", "focus", &apps::shell::focus_screen, true, 1},
+    {"Files", "files", &apps::shell::files_screen, true, 1},
+    {"Stats", "stats", &apps::shell::stats_screen, true, 1},
+    {"Wi-Fi", "wifi", &wifi_screen, false, 2},
+    {"Transfer", "transfer", &transfer_screen, true, 2},
+    {"Harbor", "anchor", &apps::shell::harbor_screen, true, 2},
+    {"Settings", "settings", &settings_screen, false, 3},
+    {"Diagnostics", "info", &diagnostics_screen, false, 3},
 };
 constexpr int kBuiltin = (int)(sizeof kItems / sizeof kItems[0]);
 constexpr int kMaxPins = 8;
@@ -169,11 +182,16 @@ int pos_of(int e) {
   return 0;
 }
 
-// The divider goes above the first unpinned ship (when something precedes it).
-int divider_pos() {
-  for (int i = 1; i < g_nord; i++)
-    if (g_ord[i] >= kBuiltin && pin_index(g_ord[i]) < 0) return g_ord[i - 1] >= kBuiltin && pin_index(g_ord[i - 1]) < 0 ? -1 : i;
-  return -1;
+int sec_of(int e) {
+  if (pin_index(e) >= 0) return kSecPinned;
+  return e < kBuiltin ? kItems[e].sec : kSecShips;
+}
+
+// The heading drawn above display position `pos` (first row of a group), else nullptr.
+const char* heading_at(int pos) {
+  if (pos < 0 || pos >= g_nord) return nullptr;
+  const int s = sec_of(g_ord[pos]);
+  return pos == 0 || sec_of(g_ord[pos - 1]) != s ? kSecName[s] : nullptr;
 }
 
 void scan_ships() {
@@ -257,7 +275,7 @@ void key(input::Key k, bool held) {
   }
 }
 
-int height_of(int pos, int divider) { return sysui::ROW1_H + (pos == divider ? sysui::DIVIDER_H : 0); }
+int height_of(int pos) { return sysui::ROW1_H + (heading_at(pos) ? sysui::SECTION_H : 0); }
 
 void draw() {
   if (!g_ready) return;
@@ -267,20 +285,19 @@ void draw() {
   sysui::top_bar(p, "Shipwright");
   const bool card = has_card();
   const ui::chrome::Rect r = Painter::content_rect(!card);
-  const int divider = divider_pos();
   // Keep the selection on screen: scroll by whole rows.
   if (g_sel < g_top) g_top = g_sel;
   for (;;) {
     int used = 0;
-    for (int i = g_top; i <= g_sel; i++) used += height_of(i, i == g_top ? -1 : divider);
+    for (int i = g_top; i <= g_sel; i++) used += height_of(i);
     if (used <= r.h || g_top >= g_sel) break;
     g_top++;
   }
   int y = r.y;
   for (int i = g_top; i < g_nord; i++) {
-    const bool gap = i == divider && i > g_top;
-    if (y + (gap ? sysui::DIVIDER_H : 0) + sysui::ROW1_H > r.y + r.h) break;
-    if (gap) y += sysui::draw_divider(p, y);
+    const char* head = heading_at(i);
+    if (y + (head ? sysui::SECTION_H : 0) + sysui::ROW1_H > r.y + r.h) break;
+    if (head) y += sysui::draw_section(p, y, head);
     const int e = g_ord[i];
     sysui::Row row;
     row.selected = i == g_sel;
@@ -310,6 +327,12 @@ int home_ship_count() { return g_nships; }
 const char* home_ship_path(int i) { return i >= 0 && i < g_nships ? g_ships[i].path : nullptr; }
 int home_selected() { return g_sel; }
 int home_pin_count() { return g_npin; }
+int home_builtin_count() { return kBuiltin; }
+// Display position (the number of Next presses from the top) of a built-in or ship file name; -1 when absent.
+int home_position_of(const char* label) {
+  const int e = find_entry(label);
+  return e < 0 ? -1 : pos_of(e);
+}
 
 void home_refresh() {
   if (!g_ready) return;  // Home is not the entered screen: enter() scans

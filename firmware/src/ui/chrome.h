@@ -90,6 +90,11 @@ void emit_icon(int x, int y, int w, int h);
 class Painter {
  public:
   explicit Painter(uint8_t* native_fb);
+  // Landscape variant (reader): the bars span the logical width (800 px in landscape) and the hint slots are the four
+  // quarters of it. The portrait constructor is this one with the board orientation.
+  Painter(uint8_t* native_fb, freeink::ui::Orientation o);
+  int width() const { return w_; }
+  int height() const { return h_; }
   gfx::Target& target() { return tg_; }
 
   int text(int x, int y, const char* s, Font f = Font::Small, gfx::Ink ink = gfx::Ink::Black);
@@ -109,7 +114,7 @@ class Painter {
   void status_line(const char* text);
 
   // Free area for screens: below the top bar, above the hint bar (and above the status line when has_status_line).
-  static Rect content_rect(bool has_status_line = false);
+  static Rect content_rect(bool has_status_line = false, int w = gfx::W, int h = gfx::H);
 
   // Indicator pieces (drawn into the top bar; public for tests and reuse). Each returns the width used.
   int wifi_icon(int x, int y, int bars, gfx::Ink ink = gfx::Ink::Black);  // top-left at (x, y); 22 x 14
@@ -117,6 +122,7 @@ class Painter {
 
  private:
   int place(int x, int y, const char* s, Font f, gfx::Ink ink, rec::Align a, int anchor);
+  int w_, h_;
   gfx::Target tg_;
   freeink::ui::DisplayTarget dt_;
 };

@@ -39,6 +39,7 @@ typedef std::vector<uint8_t> Bytes;
 namespace apps::shell {
 int home_ship_count();
 int home_selected();
+int home_position_of(const char* label);
 int home_pin_count();
 }
 namespace H = hal::host;
@@ -491,7 +492,7 @@ void test_card_rw_test_cleans_up() {
 
 // ======================= shell: helpers =======================
 static void goto_settings_row(int row) {
-  for (int i = 0; i < 12; i++) tap(hal::input::Next);
+  for (int i = 0, n = sh::home_position_of("Settings"); i < n; i++) tap(hal::input::Next);
   tap(hal::input::Ok);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
   for (int i = 0; i < row; i++) tap(hal::input::Next);

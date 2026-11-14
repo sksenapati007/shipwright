@@ -1,4 +1,4 @@
-// Built-in icon set (Phase 4.5 L2): 41 glyphs from pixelarticons v2.4.2 (MIT, Gerrit Halfmann), rasterised exactly to
+// Built-in icon set (Phase 4.5 L2): 46 glyphs from pixelarticons v2.4.2 (MIT, Gerrit Halfmann), rasterised exactly to
 // 1-bit 24x24 by scripts/gen_icons.py plus a 2x (48x48) nearest-neighbour scale. icons.cpp is generated and committed;
 // the firmware build needs no Python. Bits are stored 1 = white, MSB first (the frame / .sbm convention), so
 // Target::blit(..., transparent=true) draws only the ink. Portable.
@@ -45,6 +45,11 @@
 //   info        circle-info        Diagnostics
 //   battery     battery            battery
 //   invert      invert             Settings: Invert colours
+//   timer       hourglass          Timer
+//   focus       target             Focus
+//   add         plus-box           Focus: Add task
+//   files       files              Files
+//   stats       chart-line         Reading stats
 #pragma once
 #include <stdint.h>
 

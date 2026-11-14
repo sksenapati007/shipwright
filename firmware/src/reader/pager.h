@@ -37,8 +37,32 @@ constexpr int DEFAULT_TEXT_SIZE = 1;
 constexpr uint16_t SPACING_NORMAL_PCT = 100;
 constexpr uint16_t SPACING_ROOMY_PCT = 140;
 
+// ---- orientation (setting reader.orientation = "portrait" | "landscape" | "landscape-flip"; reader only) ----
+// Landscape is the panel's native 800 x 480 frame (SDK LandscapeCounterClockwise, FrameRotation::None); the flipped
+// variant is the same turned 180 degrees (LandscapeClockwise, FrameRotation::UpsideDown), for holding the device with
+// the other hand. Keys: the logical keys do not change (Right/Down-style = next page, Left/Up-style = prev, Back, Ok);
+// the physical front buttons sit on one short edge in landscape, so the hint bar is a legend in key order along the
+// bottom, not a row above the buttons. The browser and every other screen stay portrait.
+enum class Orient : uint8_t { Portrait, Landscape, LandscapeFlip };
+inline bool is_landscape(Orient o) { return o != Orient::Portrait; }
+// Parses the setting value (unset or unknown = portrait).
+Orient orient_from_setting(const char* v);
+// SDK orientation the chrome and gfx::Target draw in for `o` (portrait follows the board mounting).
+freeink::ui::Orientation ui_orientation(Orient o);
+
+// THE geometry table: logical page size, bar bands and text margins per orientation.
+struct Geometry {
+  int page_w, page_h;
+  int top_h, hint_h;
+  int margin_x, margin_top, margin_bottom;
+  int body_top() const { return top_h; }
+  int body_bottom() const { return page_h - hint_h; }
+  int body_h() const { return body_bottom() - body_top(); }
+};
+const Geometry& geometry(Orient o);
+
 // Page geometry (width, height, margins) for layout; leaves every other field untouched.
-void apply_geometry(freeink::book::LayoutParams& p);
+void apply_geometry(freeink::book::LayoutParams& p, Orient o = Orient::Portrait);
 
 // Everything the chrome bars show; the caller fills the live values (battery, clock, Wi-Fi) from the HAL.
 struct Footer {
@@ -59,12 +83,19 @@ struct Result {
   uint32_t missing_glyphs = 0;  // codepoints no font could draw
 };
 
-// Clears `native_fb` (white), draws the page, then the top and hint bars when `footer` is non-null.
+// Clears `native_fb` (white), draws the page, then the top and hint bars when `footer` is non-null. The page must have
+// been laid out with apply_geometry(p, o) for the same `o`. This is the ONE page-drawing function (R3 hooks here).
 Result render(uint8_t* native_fb, const freeink::book::Page& page, freeink::book::FontChain& fonts, const Source& src,
-              const Footer* footer);
+              const Footer* footer, Orient o = Orient::Portrait);
+
+// Overlay hook (Phase 7.5 R3, highlights): when set, render() calls it after the page text and images are drawn and
+// before the chrome bars, with the page's own geometry. It draws 1-bit marks over the page without touching layout.
+// One hook at a time; nullptr clears it. reader/notes installs and removes its own while a book's notes are open.
+using OverlayFn = void (*)(uint8_t* native_fb, const freeink::book::Page& page, freeink::book::FontChain& fonts, Orient o);
+void set_overlay(OverlayFn fn);
 
 // Chrome bars only (also used by the browser). Does not clear the text area.
-void draw_chrome(uint8_t* native_fb, const Footer& f);
+void draw_chrome(uint8_t* native_fb, const Footer& f, Orient o = Orient::Portrait);
 
 // Percent text for a permille value: "0%".."100%" (written into out, cap >= 5).
 void percent_text(int permille, char* out, int cap);
