@@ -67,8 +67,8 @@ hint bar above the front keys, and a grouped Home list (Reading, Tools, Connect,
 - `scripts/safety_gate.sh` checks all of this in every phase gate, including eFuse, raw flash-write, RAM-loader and
   GPIO0 deep-sleep-wake patterns, and has a self-test that plants one violation per rule.
 - Hold Back while waking to boot the other firmware.
-- If the device does not respond, hold the upper side key during a reset to enter download mode. The owner has
-  verified this method on this unit.
+- If the device does not respond, the installer puts the chip into download mode over USB by itself (verified on
+  this unit). If the port is absent, press Power and retry.
 
 Read [docs/RECOVERY.md](docs/RECOVERY.md) before you install.
 

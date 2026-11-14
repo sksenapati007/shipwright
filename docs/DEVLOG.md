@@ -40,7 +40,7 @@ default I used so work could continue. Change any default and I will apply it.
    board. The Phase 1 checklist has a non-destructive test. Please run it before relying on USB Drive.
 
 ### Accounts, services and hosting
-    **Answer (14 Nov):** VERIFIED by the user: holding the upper side key during reset and then flashing over USB recovered the device from a non-booting SnailOS to CrossPoint. Remove the UNVERIFIED label from this step.
+    **Answer (14 Nov), CORRECTED the same evening:** first recorded as verified by the user: holding the upper side key during reset and then flashing over USB recovered the device from a non-booting SnailOS to CrossPoint. Remove the UNVERIFIED label from this step.
 8. **Where should Dock (the ship catalogue) and Harbor (the companion web app) be hosted?** Plan default is
    GitHub Pages of your repository; the code uses `https://example.invalid/dock/` until you name one.
    *Default:* placeholder; tell me the repo or domain.
@@ -162,6 +162,7 @@ default I used so work could continue. Change any default and I will apply it.
 - 2026-11-14: Factory reset never deletes books or ships on the SD card. It only resets Shipwright settings, and
   on "Erase everything" also saved Wi-Fi networks and account secrets (5.5b).
 - 2026-11-14: Crash reports are read-only. The firmware never erases the core dump partition (safety rule S2).
+- 2026-11-14 ~19:15: First on-device session (read-only). `check` passed on the real device (preflight ok, eFuses all 0, table MD5 valid, app0 CrossPoint live, app1 SnailOS C3 image). `backup --verify-existing` matched every region except nvs (sha256 978295b0..., kept as the original). GPIO0 manual download mode did NOT work with a USB core reset or a deep-sleep wake (the strap is read only at a full chip reset); RECOVERY.md step 4 is back to UNVERIFIED. The automatic USB download method is verified (5 times). The owner's SnailOS recovery most likely used the USB method. Port on this Mac socket: /dev/cu.usbmodem101.
 - 2026-11-14 18:4x: All 17 commits rewritten to author catchshubu <12647032+sksenapati007@users.noreply.github.com> (answer to Q36), before any push. Hashes in this file are the new ones. File contents unchanged.
 - 2026-11-14: Sunrise and sunset times follow the 12/24-hour clock setting; AQI is fetched at most once an hour and clamped to 0-999 (Phase 9.1 review, applied in 9.2).
 - 2026-11-14: Phase 8 agents 8A, 8B, 8D, 8G, 8L and 8X wrote some code before their tests (test-first order not followed). The tests exist and are not weakened.

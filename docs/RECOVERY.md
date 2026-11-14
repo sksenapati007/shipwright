@@ -3,7 +3,7 @@
 Shipwright never writes the bootloader or the partition table, and never touches eFuses. The original firmware sits in its own
 OTA bank. Work down this ladder; stop at the first step that works.
 
-Paths below are for the author's Mac: repo `/Users/admin/Documents/snailos-rea/shipwright`, port `/dev/cu.usbmodem1101`,
+Paths below are for the author's Mac: repo `/Users/admin/Documents/snailos-rea/shipwright`, port `/dev/cu.usbmodem1101` (or `/dev/cu.usbmodem101` in another USB socket; run `ls /dev/cu.usbmodem*`),
 backup `/Users/admin/Documents/snailos-rea/backup/x4s3-backup-1.bin`. Activate the venv first: `source .venv/bin/activate`.
 
 ## The ladder
@@ -21,10 +21,17 @@ python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 revert
 3. **Port is absent because the device is asleep.** Press the power key (from idle light sleep this may put the device into deep sleep; if the port is still absent press it again, and the boot keeps the device awake for 5 s), wait for the port to appear (`ls /dev/cu.usbmodem*`),
 and retry step 2.
 
-4. **Manual download mode. Verified by the owner on this unit (14 Nov 2026).** Hold the upper side key (GPIO0) while the
-chip takes a hardware reset, then run step 2. The owner used this method to recover the device from a SnailOS image that did
-not boot and reflash CrossPoint. FreeInk documents GPIO0 as a strap pin but does not document this procedure, and documents
-no reset pinhole. A harmless re-check is in the first on-device session (enter the mode, run `check`, reset).
+4. **Manual download mode. UNVERIFIED on this board.** Hold the upper (left) side key (GPIO0) while the chip takes a
+full chip reset (power-on or brown-out), then run step 2. The ESP32-S3 reads the GPIO0 strap only at a full chip reset.
+A wake from deep sleep and the core reset that esptool sends over USB do not read it. This was tested on 14 Nov 2026:
+holding the key during a USB reset and during a wake from deep sleep did NOT enter download mode. The X4 Classic keeps
+its power latch on in CrossPoint's "off" state, and FreeInk documents no reset pinhole, so a full chip reset is hard to
+make by hand. The owner's earlier recovery from a SnailOS image that did not boot used the automatic USB method of step 2.
+
+**Verified on this unit (14 Nov 2026):** the automatic USB method of step 2. The installer entered download mode over
+USB-Serial/JTAG and reset the chip back to CrossPoint five times in the first on-device session, with no key held.
+Shipwright protects this path: `setup()` restores the USB-Serial/JTAG PHY first, the device does not light-sleep while a
+USB host is present, and a failed USB Drive start hands the port back and restarts.
 
 ```
 python tools/shipwright_flash.py --port /dev/cu.usbmodem1101 check
