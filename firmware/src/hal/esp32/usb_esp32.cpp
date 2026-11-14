@@ -112,6 +112,11 @@ bool g_msc_on = false;
 }  // namespace
 
 static bool sof_present();
+bool usb_debug_sample(uint32_t* frame, bool* plugged) {
+  *frame = REG_GET_FIELD(USB_SERIAL_JTAG_FRAM_NUM_REG, USB_SERIAL_JTAG_SOF_FRAME_INDEX);
+  *plugged = HWCDC::isPlugged();
+  return true;
+}
 
 bool usb_host_present() {
   // While USB Drive owns the PHY the host is, by definition, there.

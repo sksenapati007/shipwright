@@ -40,8 +40,21 @@ void setup() {
   if (apps::shell::boot() == apps::Flow::Restart) hal::power::restart();
 }
 
+bool usb_host_present();
+bool usb_debug_sample(uint32_t* frame, bool* plugged);
 void loop() {
   wdt_feed();
+  {  // USB host detection log for the first 90 s after boot (on-device session 1: the port drops ~20 s after boot)
+    static uint32_t s_next = 0;
+    const uint32_t now = millis();
+    if (now < 90000 && now >= s_next) {
+      s_next = now + 2000;
+      uint32_t fr = 0;
+      bool pl = false;
+      usb_debug_sample(&fr, &pl);
+      Serial.printf("usb: frame=%lu plugged=%d host=%d\n", (unsigned long)fr, pl ? 1 : 0, usb_host_present() ? 1 : 0);
+    }
+  }
   if (apps::shell::loop_once() == apps::Flow::Restart) hal::power::restart();
   hal::power::idle(board::KEY_SAMPLE_MS);
 }

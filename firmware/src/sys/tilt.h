@@ -14,15 +14,15 @@ namespace sys::tilt {
 enum class Gesture : uint8_t { None, Next, Prev };
 
 struct Config {
-  float threshold_deg = 27.0f;  // lateral tilt from rest that fires a gesture
-  float rearm_deg = 12.0f;      // must come back within this of rest before the next gesture (hysteresis)
+  float threshold_deg = 18.0f;  // session 1: real tilts measured 17-22 deg; was 27  // lateral tilt from rest that fires a gesture
+  float rearm_deg = 8.0f;       // must come back within this of rest before the next gesture (hysteresis)
   uint32_t cooldown_ms = 600;   // minimum gap between two gestures
   uint32_t recapture_ms = 3000; // a pose held this long outside the rearm band becomes the new rest (auto_rest only)
   float dead_deg = 6.0f;        // continuous value: zero inside this
   float full_deg = 30.0f;       // continuous value: +-1 at and beyond this
   float lateral_sign = 1.0f;    // +1: positive lateral angle = Next. Flip per board mount (on-device calibration)
   float pitch_sign = 1.0f;
-  uint32_t max_gesture_ms = 500; // rearm band to threshold within this, or it is a slow lean and does not fire
+  uint32_t max_gesture_ms = 900; // rearm band to threshold within this, or it is a slow lean and does not fire
   float alpha = 0.4f;           // low-pass weight of a new sample (about 25 Hz input)
   bool auto_rest = true;        // follow slow posture changes; the service turns it off while a ship holds the IMU
 };

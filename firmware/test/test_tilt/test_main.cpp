@@ -134,10 +134,10 @@ void test_cooldown_blocks_a_quick_second_tilt() {
 }
 
 void test_rest_pose_is_the_start_pose_not_level() {
-  // The reader holds the device already rolled 15 degrees: rest is that pose, so +27 from it is needed.
+  // The reader holds the device already rolled 15 degrees: rest is that pose, so +18 from it is needed.
   Detector d;
   hold(d, 15, 400);
-  TEST_ASSERT_EQUAL(0, ramp(d, 15, 36, 300));  // 21 deg from rest
+  TEST_ASSERT_EQUAL(0, ramp(d, 15, 30, 300));  // 15 deg from rest
   Detector e;
   hold(e, 15, 400);
   Gesture g = Gesture::None;
@@ -148,7 +148,7 @@ void test_rest_pose_is_the_start_pose_not_level() {
 void test_rest_recapture_after_a_steady_new_pose() {
   Detector d;
   hold(d, 0, 400);
-  TEST_ASSERT_EQUAL(0, ramp(d, 0, 40, 2400));  // a slow lean is a posture change, not a gesture
+  TEST_ASSERT_EQUAL(0, ramp(d, 0, 40, 6000));  // a slow lean (under ~11 deg/s) is a posture change, not a gesture
   hold(d, 40, 3600);  // user settled into the new posture: it becomes the rest pose (>= 3 s)
   TEST_ASSERT_TRUE(d.armed());
   TEST_ASSERT_TRUE(fabsf(d.lateral_deg()) < 3.0f);
@@ -171,9 +171,9 @@ void test_tilt_hold_long_and_return_is_exactly_one_gesture() {
 void test_slow_lean_and_back_is_no_gesture() {
   Detector d;
   hold(d, 0, 400);
-  int n = ramp(d, 0, 30, 2000);
+  int n = ramp(d, 0, 30, 5000);
   n += hold(d, 30, 500);
-  n += ramp(d, 30, 0, 2000);
+  n += ramp(d, 30, 0, 5000);
   n += hold(d, 0, 1000);
   TEST_ASSERT_EQUAL(0, n);
 }

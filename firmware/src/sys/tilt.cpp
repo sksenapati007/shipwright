@@ -206,6 +206,17 @@ void tick() {
          mag > 0 ? asinf(fmaxf(-1.f, fminf(1.f, ax / mag))) * 57.2958f : 0.f, atan2f(ay, az) * 57.2958f,
          mag > 0 ? asinf(fmaxf(-1.f, fminf(1.f, ay / mag))) * 57.2958f : 0.f, g_det.x());
   }
+  {  // peak lateral angle of each excursion past 8 deg (tuning log)
+    static float s_peak = 0.f;
+    const float mag = sqrtf(ax * ax + ay * ay + az * az);
+    const float lat = mag > 0 ? asinf(fmaxf(-1.f, fminf(1.f, ax / mag))) * 57.2958f : 0.f;
+    if (fabsf(lat) > 8.f) {
+      if (fabsf(lat) > fabsf(s_peak)) s_peak = lat;
+    } else if (s_peak != 0.f) {
+      live("tilt: excursion peak %.0f deg", s_peak);
+      s_peak = 0.f;
+    }
+  }
   if (g != Gesture::None) {
     live("tilt: gesture %s", g == Gesture::Next ? "next" : "prev");
     g_pending = g;
