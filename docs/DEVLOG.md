@@ -38,6 +38,9 @@ default I used so work could continue. Change any default and I will apply it.
     **Answer (14 Nov):** Keep USB Drive (the one GPIO19/20 exception in usb_esp32.cpp).
 7. **Manual download mode (plan R8).** Holding the upper side key during a hardware reset is UNVERIFIED on this
    board. The Phase 1 checklist has a non-destructive test. Please run it before relying on USB Drive.
+   **Tested 14 Nov (session 1):** holding the left (upper) side key during a USB core reset and during a wake from deep
+   sleep did NOT enter download mode, because the chip reads GPIO0 only at a full chip reset. Still UNVERIFIED. The
+   automatic USB download method is verified and is the recovery path.
 
 ### Accounts, services and hosting
     **Answer (14 Nov), CORRECTED the same evening:** first recorded as verified by the user: holding the upper side key during reset and then flashing over USB recovered the device from a non-booting SnailOS to CrossPoint. Remove the UNVERIFIED label from this step.
@@ -148,6 +151,30 @@ default I used so work could continue. Change any default and I will apply it.
     default? *Default:* US AQI. Options in Settings: Indian AQI (CPCB, calculated from pollutant values, an estimate)
     or European AQI.
     **Answer (14 Nov):** US AQI is the default (recommended option). Indian (CPCB estimate) and European stay in Settings.
+
+38. **Tilt to turn the page.** The X4 Classic has a QMI8658 motion sensor (I2C 0x6B) that Shipwright does not use
+    yet. Proposed: a quick flick to one side turns forward, to the other side turns back; off by default, on/off and
+    sensitivity in Settings; sensor on only while the reader is open (wake-on-motion low-power mode); a clear flick plus
+    a short pause to avoid false turns while walking. Thresholds can be tuned only on the real device.
+    **Answer (14 Nov):** requested by the user (pasted note). Queued as a follow-up task after the first device sessions.
+
+## On-device sessions
+
+### Session 1 — 14 Nov 2026, about 19:00-19:20 (read-only)
+
+Port: `/dev/cu.usbmodem101` (another USB socket than the docs' `1101`). Nothing was written to the device.
+
+| Step | Command | Result |
+|---|---|---|
+| 1 | `check` | **Passed** in 56 s. ESP32-S3, 16 MB flash, 8 MB PSRAM, MAC 98:c3:77:be:8c:b4. All 8 security eFuse fields are 0 (the 9.2 fix F1 reads the real espefuse 5.6 output). Partition table MD5 valid, same layout as the backup. otadata seq 5 VALID, live bank app0 = CrossPoint x4c (chip id 9). app1 = the SnailOS C3 image (chip id 5, cannot boot). Board tag confirmed. Chip reset back to CrossPoint. |
+| 2 | `backup --verify-existing backup/x4s3-backup-1.bin` | **Passed** in 2 min 16 s. Every region except nvs matches. Kept as the original backup (sha256 978295b0..., in `shipwright/backups/98-c3-77-be-8c-b4/`, git-ignored). |
+| 3 | Manual download mode (GPIO0) | **Not reproducible.** First try: "off" in CrossPoint is deep sleep, so pressing Power with the key held only woke CrossPoint (the held key cycled the Home menu). Second try: key held, esptool USB hard reset, then a probe with `--before no-reset`: no download mode, CrossPoint started. The ESP32-S3 reads GPIO0 only at a full chip reset (power-on, brown-out). RECOVERY.md step 4 changed back to UNVERIFIED. |
+| — | Automatic USB download | **Verified** five times (check, backup, the reset test). This is the recovery path of RECOVERY.md step 2. |
+| 4 | Install the bring-up image | Not done yet. Waiting for the owner's OK. |
+
+Lessons:
+- When the port is absent, the device is asleep. Press Power and retry (RECOVERY.md step 3).
+- The owner's earlier recovery from SnailOS most likely used the automatic USB method, not the GPIO0 key.
 
 ## Decisions taken without you (autonomous run)
 
