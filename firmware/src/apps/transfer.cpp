@@ -13,10 +13,12 @@
 #include "apps/wifi.h"
 #include "sys/radio.h"
 #include "sys/transfer_http.h"
+#include "input/keys.h"
 
 namespace apps {
 
-Transfer::Action Transfer::key(input::Key k, bool) {
+Transfer::Action Transfer::key(input::Key k, bool held) {
+  if (held && input::press_on_down(k)) return Action::Stay;  // the arrow already moved on key-down
   switch (k) {
     case input::Key::Prev:
     case input::Key::Left: sel_ = (sel_ + COUNT - 1) % COUNT; break;

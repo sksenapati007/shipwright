@@ -21,7 +21,10 @@ class Keys {
   // Power pressed at wake (the press that woke the device) is ignored until it is released.
   void set_wake_hold(bool v) { wake_hold_ = v; }
   // Feed the raw mask. Samples at most every SAMPLE_MS; returns at most one event per call.
-  // A short press is delivered on release (held=false); a long press at HOLD_MS (held=true), once, no repeat.
+  // Left, Right, Prev and Next deliver their short press (held=false) on key-down, after debounce, so list moves and
+  // page turns start without waiting for the release. Back, Ok and Power deliver it on release, because their long
+  // press is a different action. Every key delivers a long press at HOLD_MS (held=true), once, no repeat; for the
+  // four arrow keys it comes after the short press that key-down already gave.
   // On a chord the first-seen key wins; the others are ignored until everything is released.
   Event poll(uint8_t raw, uint32_t now_ms);
 
@@ -36,10 +39,13 @@ class Keys {
   Key active_ = Key::None;   // the key that owns the current press
   uint32_t active_since_ = 0;
   bool held_sent_ = false;
+  bool short_sent_ = false;  // the short press went out on key-down (arrow keys)
   bool locked_ = false;      // chord leftovers: wait for all-released
 };
 
 Key key_from_bit(uint8_t bit);
+// True for the keys that deliver the short press on key-down: Left, Right, Prev, Next (logical keys).
+bool press_on_down(Key k);
 
 // Button remap (settings keys.layout). Applied in the mapping layer only: Keys::poll remaps the raw mask, so every
 // screen sees logical keys. default = identity; swap_sides = Prev/Next swapped; left_handed = also Left/Right swapped.

@@ -12,6 +12,7 @@
 #include <unity.h>
 #include <vector>
 
+#include "input/keys.h"
 #include "apps/calendar.h"
 #include "apps/shell.h"
 #include "gfx/png_out.h"
@@ -143,7 +144,11 @@ static void check_golden(const char* name) {
   }
 }
 
-static void press(Key k, bool held = false) { cal::calendar_screen.key(k, held); }
+// A held arrow key arrives as the device sends it: the key-down short press, then the hold (input::Keys).
+static void press(Key k, bool held = false) {
+  if (held && input::press_on_down(k)) cal::calendar_screen.key(k, false);
+  cal::calendar_screen.key(k, held);
+}
 static void open_cal() {
   mount_card();
   sh::push(&sh::home_screen);

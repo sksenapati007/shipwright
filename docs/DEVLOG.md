@@ -183,6 +183,19 @@ Lessons:
 
 ## Decisions taken without you (autonomous run)
 
+- 2026-11-14 (session 1, owner asked "fix keys, then install full"): the arrow keys (Left, Right, Prev, Next) give
+  their short press on key-down. Back, Ok and Power still act on release, because they have a long-press action. A
+  held arrow sends one more `held` event after the key-down press. Calendar, Timer and Reminders reduce their big step
+  by one so the total of a hold does not change. The keyboard, Update, Transfer, Timer focus and Reminders field keys
+  ignore the extra `held` event. Ships never get `held` for an arrow key (ship-api.md updated).
+- 2026-11-14: a screen change now uses a Fast refresh (about 0.5 s on the UC8279), not a Clean one (about 1.3 s). The
+  policy still makes every 8th fast refresh a Clean one. The reader, ships, the clock and the exits from the lock
+  screen and from the flat-battery screen keep a Clean refresh. An Opus review found no HIGH issue; its 4 fixable
+  findings are fixed. Accepted: hold Next in Wi-Fi moves the row and then rescans; in the stopwatch a held Left/Right
+  switches to the timer and moves the focus once.
+- 2026-11-14: one `check.sh firmware` run had a native test failure that did not repeat in two later runs (1302/1302).
+  The log of that run was not kept. Watch for a flaky test.
+
 - 2026-11-14: Phase 5.5 split into 5.5a (fonts, size, alignment, status bar, relative time, invert, remap) and
   5.5b (power, CPU, idle, memory, reset, safe mode, crash reports, battery/charging, SD errors, redirects).
 - 2026-11-14: HTTP redirects on the device will follow up to 5 hops with the watchdog fed between hops (5.5b).

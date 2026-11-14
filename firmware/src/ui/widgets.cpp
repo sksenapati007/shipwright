@@ -8,6 +8,7 @@
 #include "gfx/fonts/JetBrains16Font.h"
 #include "gfx/fonts/JetBrains20BoldFont.h"
 #include "gfx/fonts/JetBrains20Font.h"
+#include "input/keys.h"
 
 namespace ui {
 namespace fu = freeink::ui;
@@ -383,6 +384,8 @@ const char* Keyboard::focused_output() {
 
 Keyboard::Result Keyboard::key(input::Key k, bool held) {
   const fu::KeyboardLayout& l = layout();
+  // An arrow key already moved on key-down (input::Keys): its hold adds nothing.
+  if (held && input::press_on_down(k)) return Result::None;
   switch (k) {
     case input::Key::Back: return Result::Cancel;
     case input::Key::Left: nav_.moveCol(l, -1); return Result::Changed;

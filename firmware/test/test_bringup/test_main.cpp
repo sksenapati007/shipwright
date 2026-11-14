@@ -254,11 +254,17 @@ void test_key_tester_highlights_each_key() {
     for (int i = 0; i < 48000; i++) {
       // Only the key tester block (logical y >= 340): the clock row above it ticks on its own.
       d[i] = (i % 100) >= 43 && s[i] != idle[i];
+    }
+    step(40);  // release, deliver the short press, let the screen settle
+    // The box: what the press changed and the release changed back. The "Last:" label is not part of it (an arrow
+    // key updates it on key-down, the other keys on release).
+    const std::vector<uint8_t> after = snapshot();
+    for (int i = 0; i < 48000; i++) {
+      d[i] = d[i] && s[i] != after[i];
       n += d[i];
     }
     TEST_ASSERT_TRUE_MESSAGE(n > 200, "pressed key box must change");
     diffs.push_back(d);
-    step(40);  // release, deliver the short press, let the screen settle
   }
   // The highlighted regions of different keys do not overlap.
   for (int a = 0; a < 7; a++)

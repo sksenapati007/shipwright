@@ -110,15 +110,23 @@ int wrap(int v, int lo, int hi) {
   const int n = hi - lo + 1;
   return lo + (((v - lo) % n) + n) % n;
 }
+// A held arrow key adds the big step minus the 1 that its key-down press already added.
 void pick_change(int dir, bool held) {
   Pick& p = g_pick;
+  // The key-down press may have clamped the day in a short month (Jan 31 -> Feb 28): the hold starts again from the
+  // day before that press, so the result is the same as one big step.
+  static int s_day_before = 0;
+  if (!held) s_day_before = p.day;
+  else if (p.field == 1 && s_day_before > 0) p.day = s_day_before;
   switch (p.field) {
-    case 0: p.year = wrap(p.year + dir * (held ? 5 : 1), 2000, 2099); break;
-    case 1: p.month = wrap(p.month + dir * (held ? 3 : 1), 1, 12); break;
-    case 2: p.day = wrap(p.day + dir * (held ? 7 : 1), 1, R::days_in_month(p.year, p.month)); break;
-    case 3: p.hour = wrap(p.hour + dir * (held ? 6 : 1), 0, 23); break;
-    case 4: p.minute = wrap(p.minute + dir * (held ? 15 : 1), 0, 59); break;
-    default: p.rep = wrap(p.rep + dir, 0, 2); break;
+    case 0: p.year = wrap(p.year + dir * (held ? 4 : 1), 2000, 2099); break;
+    case 1: p.month = wrap(p.month + dir * (held ? 2 : 1), 1, 12); break;
+    case 2: p.day = wrap(p.day + dir * (held ? 6 : 1), 1, R::days_in_month(p.year, p.month)); break;
+    case 3: p.hour = wrap(p.hour + dir * (held ? 5 : 1), 0, 23); break;
+    case 4: p.minute = wrap(p.minute + dir * (held ? 14 : 1), 0, 59); break;
+    default:
+      if (!held) p.rep = wrap(p.rep + dir, 0, 2);  // the key-down press already moved it
+      break;
   }
   const int dim = R::days_in_month(p.year, p.month);
   if (p.day > dim) p.day = dim;
@@ -238,8 +246,14 @@ void key_picker(input::Key k, bool held) {
       g_kb_ref().open("Reminder title", g_title, R::kTitleCap - 1, true);
       g_phase = Phase::Title;
       break;
-    case input::Key::Prev: g_pick.field = g_pick.field == 0 ? 5 : g_pick.field - 1; break;
-    case input::Key::Next: g_pick.field = g_pick.field == 5 ? 0 : g_pick.field + 1; break;
+    case input::Key::Prev:
+      if (held) return;  // the field already moved on key-down
+      g_pick.field = g_pick.field == 0 ? 5 : g_pick.field - 1;
+      break;
+    case input::Key::Next:
+      if (held) return;
+      g_pick.field = g_pick.field == 5 ? 0 : g_pick.field + 1;
+      break;
     case input::Key::Left: pick_change(-1, held); break;
     case input::Key::Right: pick_change(+1, held); break;
     case input::Key::Ok: {

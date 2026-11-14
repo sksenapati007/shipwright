@@ -376,7 +376,7 @@ void c_enter() {
   g_active = true;
   g_minute = hal::clock::rtc_ok() ? floor_div(local_now(), 60) : -1;
   g_clean_hour = g_minute < 0 ? -1 : floor_div(g_minute, 60);
-  apps::shell::mark_dirty();  // the shell draws it (Clean: the top screen changed)
+  apps::shell::request_clean();  // the always-on clock starts from a Clean frame (g_clean_hour counts it)
 }
 void c_leave() { g_active = false; }
 

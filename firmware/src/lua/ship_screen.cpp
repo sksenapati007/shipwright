@@ -19,6 +19,7 @@
 #include "ui/chrome.h"
 #include "ui/dl.h"
 #include "ui/dl_render.h"
+#include "input/keys.h"
 
 namespace lua::ship_screen {
 namespace {
@@ -171,6 +172,9 @@ void key(input::Key k, bool held) {
     leave_ship();
     return;
   }
+  // The arrow keys arrive on key-down (input::Keys); their hold is not sent, so a ship sees one press for one hold,
+  // as before. held=true reaches a ship only for "ok".
+  if (held && input::press_on_down(k)) return;
   g_last_key_ms = hal::clock::millis();
   const char* name = key_name(k);
   if (!name) return;

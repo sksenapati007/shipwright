@@ -67,6 +67,7 @@ alignas(Diagnostics) unsigned char g_diag_mem[sizeof(Diagnostics)];
 Diagnostics* g_diag = nullptr;
 Calibration g_cal;
 input::Keys g_keys;
+static bool g_clean_hint = false;  // the next draw is Clean (request_clean, lock-screen and flat-screen exits)
 uint32_t g_boot_ms = 0, g_last_activity = 0;
 const ui::Screen* g_last_top = nullptr;
 bool g_flat = false, g_flat_drawn = false, g_sleep_req = false;
@@ -248,7 +249,8 @@ bool external_power() {
 void quiet_cancel() {
   g_quiet = false;
   g_keys.set_wake_hold((hal::input::raw() & hal::input::Power) != 0);
-  g_last_top = nullptr;  // the frame on the panel is the lock screen: the next draw is a screen change (Clean)
+  g_last_top = nullptr;  // the frame on the panel is the lock screen: the next draw is a screen change
+  g_clean_hint = true;   // and a Clean one, so the lock picture leaves no ghost under Home
   g_stack.mark_dirty();
   g_last_activity = g_boot_ms = hal::clock::millis();
 }
@@ -411,7 +413,6 @@ void push(const ui::Screen* s) {
 void pop() {
   if (g_stack.pop()) g_stack.mark_dirty();
 }
-static bool g_clean_hint = false;
 void mark_dirty() { g_stack.mark_dirty(); }
 void request_clean() {
   g_clean_hint = true;
@@ -617,6 +618,7 @@ Flow loop_once() {
     // A USB host or charger showed up (the SOF is not seen at the very first poll): do not sleep, run the normal UI.
     g_flat = g_flat_drawn = false;
     g_last_top = nullptr;
+    g_clean_hint = true;  // the flat-battery screen leaves the panel: Clean, no ghost
     g_stack.mark_dirty();
   }
   if (g_flat) {  // the flat screen stays on the panel until sleep: never draw the stack over it
@@ -681,7 +683,12 @@ Flow loop_once() {
     g_last_top = g_stack.top();
     g_stack.draw();
     draw_overlays();
-    hal::display::Mode mode = changed ? hal::display::Mode::Clean : hal::display::Mode::Fast;
+    // A new screen gets a Fast (whole-panel partial, about 0.5 s) refresh, not a Clean one (about 1.3 s): the policy
+    // still inserts a Clean refresh every disp.clean_every fast ones to clear ghosting. The reader and ships keep a
+    // Clean refresh on open, because a page or a ship picture shows ghosting the most.
+    const bool clean_open = changed && (g_stack.top() == &book_reader::reader_screen ||
+                                        g_stack.top() == &lua::ship_screen::screen);
+    hal::display::Mode mode = clean_open ? hal::display::Mode::Clean : hal::display::Mode::Fast;
     // ship.refresh('clean') hint (plan 4B): only while a ship screen is on top.
     if (g_stack.top() == &lua::ship_screen::screen && lua::ship_screen::take_refresh() == lua::api::Refresh::Clean)
       mode = hal::display::Mode::Clean;

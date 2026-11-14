@@ -142,10 +142,12 @@ void key(input::Key k, bool held) {
             load_day_list();
           }
           break;
-        case Key::Left: set_day(held ? add_months(g_day, -1) : g_day - 1); break;
-        case Key::Right: set_day(held ? add_months(g_day, 1) : g_day + 1); break;
-        case Key::Prev: set_day(held ? add_months(g_day, -1) : g_day - 7); break;
-        case Key::Next: set_day(held ? add_months(g_day, 1) : g_day + 7); break;
+        // The arrow keys give their short press on key-down, so a hold first moved the day (or week): undo that
+        // step, then jump a month from the day the press started on.
+        case Key::Left: set_day(held ? add_months(g_day + 1, -1) : g_day - 1); break;
+        case Key::Right: set_day(held ? add_months(g_day - 1, 1) : g_day + 1); break;
+        case Key::Prev: set_day(held ? add_months(g_day + 7, -1) : g_day - 7); break;
+        case Key::Next: set_day(held ? add_months(g_day - 7, 1) : g_day + 7); break;
         default: return;
       }
       break;

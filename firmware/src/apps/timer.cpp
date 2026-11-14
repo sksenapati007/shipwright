@@ -163,13 +163,14 @@ void start_timer(int secs) {
   g_paused = false;
 }
 
+// A held arrow key adds the big step minus the 1 that its key-down press already added (10 min, 15 s in total).
 void adjust(int dir, bool held) {
   if (g_focus == kFocusMin) {
-    int m = g_set / 60 + dir * (held ? 10 : 1);
+    int m = g_set / 60 + dir * (held ? 9 : 1);
     m = ((m % 100) + 100) % 100;
     g_set = m * 60 + g_set % 60;
   } else if (g_focus == kFocusSec) {
-    int s = g_set % 60 + dir * (held ? 15 : 1);
+    int s = g_set % 60 + dir * (held ? 14 : 1);
     s = ((s % 60) + 60) % 60;
     g_set = g_set / 60 * 60 + s;
   }
@@ -184,8 +185,14 @@ void enter() {
 void key_set(input::Key k, bool held) {
   switch (k) {
     case input::Key::Back: shell::pop(); return;
-    case input::Key::Left: g_focus = (g_focus + kFocusN - 1) % kFocusN; break;
-    case input::Key::Right: g_focus = (g_focus + 1) % kFocusN; break;
+    case input::Key::Left:
+      if (held) return;  // the focus already moved on key-down
+      g_focus = (g_focus + kFocusN - 1) % kFocusN;
+      break;
+    case input::Key::Right:
+      if (held) return;
+      g_focus = (g_focus + 1) % kFocusN;
+      break;
     case input::Key::Prev: adjust(+1, held); break;
     case input::Key::Next: adjust(-1, held); break;
     case input::Key::Ok:

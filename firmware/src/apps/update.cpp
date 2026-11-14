@@ -16,6 +16,7 @@
 #include "sys/watchdog.h"
 #include "ui/layout.h"
 #include "version.h"
+#include "input/keys.h"
 
 namespace apps {
 namespace {
@@ -311,6 +312,7 @@ Update::Result Update::key(input::Key k, bool held) {
   using input::Key;
   switch (phase_) {
     case Phase::Menu:
+      if (held && input::press_on_down(k)) break;  // the arrow already moved on key-down
       if (k == Key::Prev || k == Key::Left) {
         sel_ = (sel_ + kRows - 1) % kRows;
         dirty_ = true;

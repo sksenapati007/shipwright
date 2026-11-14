@@ -17,6 +17,10 @@ Key key_from_bit(uint8_t bit) {
   }
 }
 
+bool press_on_down(Key k) {
+  return k == Key::Left || k == Key::Right || k == Key::Prev || k == Key::Next;
+}
+
 static uint8_t bit_of(Key k) {
   switch (k) {
     case Key::Back: return 1;
@@ -95,22 +99,24 @@ Event Keys::poll(uint8_t raw, uint32_t now_ms) {
     if (stable_ == 0) {
       // Everything released.
       locked_ = false;
-      if (active_ != Key::None && !held_sent_) {
+      if (active_ != Key::None && !held_sent_ && !short_sent_) {
         ev.key = active_;
         ev.held = false;
       }
       active_ = Key::None;
       held_sent_ = false;
+      short_sent_ = false;
       return ev;
     }
     if (active_ != Key::None && !(stable_ & bit_of(active_))) {
       // The owning key went up while others remain: deliver its short press, ignore the rest.
-      if (!held_sent_) {
+      if (!held_sent_ && !short_sent_) {
         ev.key = active_;
         ev.held = false;
       }
       active_ = Key::None;
       held_sent_ = false;
+      short_sent_ = false;
       locked_ = true;
       return ev;
     }
@@ -126,8 +132,13 @@ Event Keys::poll(uint8_t raw, uint32_t now_ms) {
         }
         active_since_ = cand_since_;
         held_sent_ = false;
-        if (stable_ != bit_of(active_)) {
-          // Chord seen in the same sample: the lowest bit wins; extras stay ignored.
+        short_sent_ = false;
+        // Chord seen in the same sample: the lowest bit wins; extras stay ignored.
+        if (press_on_down(active_)) {
+          short_sent_ = true;
+          ev.key = active_;
+          ev.held = false;
+          return ev;
         }
       } else {
         locked_ = true;  // only the wake-held Power is down

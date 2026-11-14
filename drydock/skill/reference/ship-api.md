@@ -54,7 +54,7 @@ function ship.dock()             -- on exit; the last chance to save
 end
 ```
 
-- `up` and `down` are the two side keys, `left` and `right` the front buttons. `held` is true for a long press.
+- `up` and `down` are the two side keys, `left` and `right` the front buttons. `held` is true for a long press of `ok`. The arrow keys arrive when the key goes down, and a hold sends nothing more.
 - A Lua error, or a callback that runs past its instruction budget, stops the ship and shows an error screen with
   the message and line. The ship is not called again.
 - `render` may run at any time and more than once. It must not call `ship.save`, `ship.stash`, `ship.every`,

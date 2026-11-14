@@ -11,6 +11,7 @@
 #include <unity.h>
 #include <vector>
 
+#include "input/keys.h"
 #include "apps/reminders.h"
 #include "apps/shell.h"
 #include "apps/timer.h"
@@ -107,7 +108,11 @@ void setUp() {
 void tearDown() { sh::reset(); }
 
 static const ui::Screen& top() { return *sh::stack().top(); }
-static void k(Key key, bool held = false) { top().key(key, held); }
+// A held arrow key arrives as the device sends it: the key-down short press, then the hold (input::Keys).
+static void k(Key key, bool held = false) {
+  if (held && input::press_on_down(key)) top().key(key, false);
+  top().key(key, held);
+}
 static void draw() { top().draw(); }
 static void tick() {
   if (top().tick) top().tick();
@@ -205,6 +210,13 @@ void test_timer_presets_start_at_once() {
   TEST_ASSERT_TRUE(A::get(A::Kind::Timer, &a));
   TEST_ASSERT_EQUAL_UINT32(25 * 60, a.dur_s);
   TEST_ASSERT_EQUAL(25 * 60, tmr::set_seconds());
+}
+
+void test_timer_held_arrow_moves_focus_once() {
+  open_screen(sh::timer_screen);
+  const int f0 = tmr::focus();
+  k(Key::Right, true);  // key-down press, then the hold: one step only
+  TEST_ASSERT_EQUAL(f0 + 1, tmr::focus());
 }
 
 void test_timer_zero_does_not_start() {
@@ -560,6 +572,7 @@ int main() {
   RUN_TEST(test_timer_start_counts_down_and_keeps_running_when_closed);
   RUN_TEST(test_timer_pause_resume_cancel);
   RUN_TEST(test_timer_presets_start_at_once);
+  RUN_TEST(test_timer_held_arrow_moves_focus_once);
   RUN_TEST(test_timer_zero_does_not_start);
   RUN_TEST(test_timer_finish_shows_dialog_while_the_screen_is_open);
   RUN_TEST(test_stopwatch_start_stop_reset_and_tabs);

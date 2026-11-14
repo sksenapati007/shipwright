@@ -294,7 +294,7 @@ void test_navigation_to_settings_and_back() {
   const int before = shows();
   open_settings();
   TEST_ASSERT_TRUE(shows() > before);
-  TEST_ASSERT_EQUAL((int)Mode::Clean, (int)H::display_calls().back().mode);  // a screen change is a Clean refresh
+  TEST_ASSERT_EQUAL((int)Mode::FastSafe, (int)H::display_calls().back().mode);  // a screen change: whole-panel Fast (FastSafe); the policy cleans every N
   check_golden("settings");
   tap(hal::input::Back);
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);

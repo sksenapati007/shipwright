@@ -71,9 +71,9 @@ void test_press_with_contact_bounce_still_one_event() {
 void test_hold_600ms_once_no_repeat() {
   run(0, 50);
   uint32_t t0 = T;
-  run(8, 2000);
+  run(2, 2000);  // Ok: no key-down press, one hold
   TEST_ASSERT_EQUAL(1, (int)ev.size());
-  TEST_ASSERT_EQUAL((int)Key::Right, (int)ev[0].key);
+  TEST_ASSERT_EQUAL((int)Key::Ok, (int)ev[0].key);
   TEST_ASSERT_TRUE(ev[0].held);
   TEST_ASSERT_GREATER_OR_EQUAL_UINT32(t0 + 600, ev[0].t);
   TEST_ASSERT_LESS_OR_EQUAL_UINT32(t0 + 600 + 20, ev[0].t);
@@ -83,7 +83,7 @@ void test_hold_600ms_once_no_repeat() {
 
 void test_not_held_just_under_600() {
   run(0, 50);
-  run(4, 560);
+  run(2, 560);
   TEST_ASSERT_EQUAL(0, (int)ev.size());
   run(0, 100);
   TEST_ASSERT_EQUAL(1, (int)ev.size());
@@ -117,9 +117,51 @@ void test_chord_held_reports_first_key_only() {
   run(16, 100);
   run(16 | 32, 1000);
   run(0, 100);
-  TEST_ASSERT_EQUAL(1, (int)ev.size());
+  TEST_ASSERT_EQUAL(2, (int)ev.size());  // Prev: the key-down press, then the hold; Next is ignored
   TEST_ASSERT_EQUAL((int)Key::Prev, (int)ev[0].key);
-  TEST_ASSERT_TRUE(ev[0].held);
+  TEST_ASSERT_FALSE(ev[0].held);
+  TEST_ASSERT_EQUAL((int)Key::Prev, (int)ev[1].key);
+  TEST_ASSERT_TRUE(ev[1].held);
+}
+
+// Arrow keys: the short press goes out on key-down (after the 30 ms debounce), the release gives nothing.
+void test_arrow_press_on_key_down() {
+  const uint8_t bits[4] = {4, 8, 16, 32};
+  const Key keys[4] = {Key::Left, Key::Right, Key::Prev, Key::Next};
+  for (int i = 0; i < 4; i++) {
+    ev.clear();
+    run(0, 50);
+    const uint32_t t0 = T;
+    run(bits[i], 100);
+    TEST_ASSERT_EQUAL(1, (int)ev.size());
+    TEST_ASSERT_EQUAL((int)keys[i], (int)ev[0].key);
+    TEST_ASSERT_FALSE(ev[0].held);
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(t0 + 40, ev[0].t);
+    run(0, 100);
+    TEST_ASSERT_EQUAL(1, (int)ev.size());
+  }
+}
+
+// An arrow hold: the key-down press, then one hold at 600 ms, then nothing on release.
+void test_arrow_hold_after_press() {
+  run(0, 50);
+  const uint32_t t0 = T;
+  run(8, 2000);
+  TEST_ASSERT_EQUAL(2, (int)ev.size());
+  TEST_ASSERT_FALSE(ev[0].held);
+  TEST_ASSERT_TRUE(ev[1].held);
+  TEST_ASSERT_EQUAL((int)Key::Right, (int)ev[1].key);
+  TEST_ASSERT_GREATER_OR_EQUAL_UINT32(t0 + 600, ev[1].t);
+  run(0, 100);
+  TEST_ASSERT_EQUAL(2, (int)ev.size());
+}
+
+// A bounce on an arrow key gives no press.
+void test_arrow_bounce_no_press() {
+  run(0, 50);
+  run(32, 19);
+  run(0, 100);
+  TEST_ASSERT_EQUAL(0, (int)ev.size());
 }
 
 void test_power_short_press() {
@@ -198,9 +240,11 @@ void test_layout_hold_follows_remap() {
   k = Keys();
   run(0, 50);
   run(16, 700);
-  TEST_ASSERT_EQUAL(1, (int)ev.size());
+  TEST_ASSERT_EQUAL(2, (int)ev.size());
   TEST_ASSERT_EQUAL((int)Key::Next, (int)ev[0].key);
-  TEST_ASSERT_TRUE(ev[0].held);
+  TEST_ASSERT_FALSE(ev[0].held);
+  TEST_ASSERT_EQUAL((int)Key::Next, (int)ev[1].key);
+  TEST_ASSERT_TRUE(ev[1].held);
   set_layout(Layout::Default);
 }
 void test_layout_strings() {
@@ -224,6 +268,9 @@ int main(int, char**) {
   RUN_TEST(test_chord_first_seen_wins);
   RUN_TEST(test_chord_first_key_released_first_ignores_rest);
   RUN_TEST(test_chord_held_reports_first_key_only);
+  RUN_TEST(test_arrow_press_on_key_down);
+  RUN_TEST(test_arrow_hold_after_press);
+  RUN_TEST(test_arrow_bounce_no_press);
   RUN_TEST(test_power_short_press);
   RUN_TEST(test_power_wake_hold_ignored_until_release);
   RUN_TEST(test_sampling_is_rate_limited);
