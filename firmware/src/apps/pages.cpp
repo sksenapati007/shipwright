@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "apps/reader.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "apps/wifi.h"
@@ -10,6 +11,7 @@
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/net.h"
+#include "lua/ship_screen.h"
 #include "net/ntfy.h"
 #include "sys/radio.h"
 #include "sys/settings.h"
@@ -24,6 +26,7 @@ namespace nt = net::ntfy;
 using ui::chrome::Font;
 using ui::chrome::Painter;
 namespace L = ui::layout;
+namespace sh = apps::shell;
 
 enum class Job : uint8_t { None, Check, Choice, Text };
 
@@ -37,6 +40,9 @@ int g_job_choice = 0;
 bool g_busy_drawn = false;
 uint32_t g_auto_last = 0;
 bool g_auto_started = false;
+enum class Bg : uint8_t { Idle, Send, Poll };  // background check: radio is held between the steps Send and Poll
+Bg g_bg = Bg::Idle;
+constexpr uint32_t kBgJoinMs = 6000;  // the longest the UI loop waits for the join step
 ui::Dialog g_menu;
 const char* const kDelOpts[2] = {"Delete", "Cancel"};
 
@@ -44,6 +50,17 @@ ui::Keyboard& kb() { return ui::shared_keyboard(); }
 int64_t now_s() { return hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0; }
 void say(const char* m) { snprintf(g_msg, sizeof g_msg, "%s", m ? m : ""); }
 bool auto_on() { return sys::settings::get_bool("pages.auto"); }
+
+// Screens the background check never interrupts: the reader (page turns) and a running ship.
+bool busy_screen() {
+  const ui::Screen* t = sh::stack().top();
+  return t == &book_reader::reader_screen || t == &lua::ship_screen::screen;
+}
+void bg_abort() {
+  if (g_bg == Bg::Idle) return;
+  sys::radio::wifi_release();
+  g_bg = Bg::Idle;
+}
 
 // Rows before the first page on the list.
 constexpr int kActionRows = 2;
@@ -423,14 +440,20 @@ void reset() {
   g_busy_drawn = false;
   g_auto_last = 0;
   g_auto_started = false;
+  g_bg = Bg::Idle;
   g_menu = ui::Dialog();
   kb() = ui::Keyboard();
   nt::reset();
 }
 
+// One step of the background check per call, so the UI loop never waits for a whole sync (join + POSTs + GET can take
+// many seconds): Join, one queued answer per Send step, Poll, Done. Nothing runs while the user is reading a book or
+// running a ship (the check stays due and starts at the next calm moment); a sequence the user walks into is aborted
+// and the radio released.
 int background_tick() {
   if (!auto_on()) {
     g_auto_started = false;  // the 15 minutes count from when auto-check is switched on
+    bg_abort();
     return 0;
   }
   const uint32_t now = hal::clock::millis();
@@ -439,15 +462,46 @@ int background_tick() {
     g_auto_last = now;
     return 0;
   }
-  if ((uint32_t)(now - g_auto_last) < kAutoEveryMs) return 0;
-  g_auto_last = now;
-  if (!hal::fs::mounted() || !nt::configured()) return 0;
-  char why[64];
-  if (!radio_up(why, sizeof why)) return 0;
-  int added = 0;
-  nt::sync(&added, nullptr);
-  sys::radio::wifi_release();
-  return added;
+  if (g_bg == Bg::Idle && (uint32_t)(now - g_auto_last) < kAutoEveryMs) return 0;
+  if (busy_screen()) {
+    bg_abort();  // due, but not now: g_auto_last is untouched, so it starts when the screen is calm
+    return 0;
+  }
+  switch (g_bg) {
+    case Bg::Idle: {
+      if (!hal::fs::mounted() || !nt::configured()) {
+        g_auto_last = now;
+        return 0;
+      }
+      if (sys::radio::wifi_acquire() != sys::radio::Status::Ok) {
+        g_auto_last = now;
+        return 0;
+      }
+      if (!hal::net::joined() && !apps::wifi::autojoin(kBgJoinMs)) {
+        sys::radio::wifi_release();
+        g_auto_last = now;
+        return 0;
+      }
+      g_bg = Bg::Send;
+      return 0;
+    }
+    case Bg::Send: {
+      int sent = 0;
+      const nt::Err e = nt::send_pending(&sent, 1);
+      if (e != nt::Err::Ok) g_bg = Bg::Poll;  // a failed delivery stays queued for the next check; look for pages anyway
+      else if (nt::pending_count() == 0) g_bg = Bg::Poll;
+      return 0;
+    }
+    case Bg::Poll: {
+      int added = 0;
+      nt::poll(&added);
+      sys::radio::wifi_release();
+      g_bg = Bg::Idle;
+      g_auto_last = hal::clock::millis();
+      return added;
+    }
+  }
+  return 0;
 }
 
 }  // namespace pages

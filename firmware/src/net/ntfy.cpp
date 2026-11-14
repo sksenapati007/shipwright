@@ -12,6 +12,7 @@
 #include "hal/kv.h"
 #include "hal/net.h"
 #include "hal/power.h"
+#include "hal/rng_dev.h"
 #include "net/http_util.h"
 #include "sys/fsutil.h"
 #include "sys/perf.h"
@@ -285,7 +286,8 @@ void put_page(std::string& out, const Page& p) {
     if (i) out += ',';
     esc(out, p.choice[i]);
   }
-  snprintf(b, sizeof b, "],\"f\":%d,\"r\":%d,\"a\":%d,\"p\":%d,\"ai\":%d,\"at\":", p.free_text, p.read, p.answered, p.pending, p.ans_i);
+  snprintf(b, sizeof b, "],\"f\":%d,\"e\":%d,\"r\":%d,\"a\":%d,\"p\":%d,\"ai\":%d,\"at\":", p.free_text, p.encrypted, p.read,
+           p.answered, p.pending, p.ans_i);
   out += b;
   esc(out, p.answer);
   out += "}\n";
@@ -330,6 +332,7 @@ bool parse_saved(const char* s, size_t n, Page& p) {
     p.n_choices = 1;
   }
   p.free_text = get_flag(s, n, "f") == 1;
+  p.encrypted = get_flag(s, n, "e") == 1;
   p.read = get_flag(s, n, "r") == 1;
   p.answered = get_flag(s, n, "a") == 1;
   p.pending = p.answered && get_flag(s, n, "p") == 1;
@@ -372,16 +375,36 @@ bool acc_sink(void* ctx, const uint8_t* p, size_t n) {
 }
 bool null_sink(void*, const uint8_t*, size_t) { return true; }
 
+void wipe(void* p, size_t n) {
+  volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+  while (n--) *v++ = 0;
+}
+
+struct CfgWipe {  // clears the key copy in a Config when the scope ends
+  Config& c;
+  ~CfgWipe() { wipe(c.key, sizeof c.key); }
+};
+
+// Random 12-byte nonce from the unseedable entropy source (never the seeded ship.random generator: GCM nonce reuse is fatal).
+void fresh_nonce(uint8_t n[aesgcm::kNonceBytes]) { hal::rng::secure_fill(n, aesgcm::kNonceBytes); }
+
+
 Err send_one(const Config& cfg, const Page& p) {
   std::string url = std::string(cfg.base) + "/" + cfg.topic + "-r";
-  char body[kAnswerCap * 2 + 120];
-  reply_body(p.id, p.ans_i, p.answer, body, sizeof body, p.thread);
-  if (g_observer) g_observer(url.c_str(), body);
+  char plain[kAnswerCap * 2 + 120];
+  reply_body(p.id, p.ans_i, p.answer, plain, sizeof plain, p.thread);
+  std::string body = plain;
+  if (cfg.has_key) {  // end-to-end: the relay sees only the envelope
+    uint8_t nonce[aesgcm::kNonceBytes];
+    fresh_nonce(nonce);
+    body = seal_envelope(cfg.key, nonce, kAadReply, plain, strlen(plain));
+  }
+  if (g_observer) g_observer(url.c_str(), body.c_str());
   hal::net::Req rq = {};
   rq.method = "POST";
   rq.url = url.c_str();
-  rq.body = (const uint8_t*)body;
-  rq.body_len = strlen(body);
+  rq.body = (const uint8_t*)body.data();
+  rq.body_len = body.size();
   const int st = hal::net::http(rq, null_sink, nullptr, 4096);
   if (st < 0) return Err::Offline;
   return st >= 200 && st < 300 ? Err::Ok : Err::Http;
@@ -426,17 +449,80 @@ bool config(Config& out) {
   if (!get_str(raw, n, "base", b) || b.empty()) b = kDefaultBase;
   while (!b.empty() && b.back() == '/') b.pop_back();
   if (b.size() >= sizeof out.base || !is_http_url(b.c_str())) return false;
+  std::string k;
+  if (get_str(raw, n, "key", k)) {  // present means valid: a broken key must not silently turn encryption off
+    if (!key_parse(k.c_str(), out.key)) {
+      wipe(out.key, sizeof out.key);
+      return false;
+    }
+    out.has_key = true;
+  }
   snprintf(out.base, sizeof out.base, "%s", b.c_str());
   snprintf(out.topic, sizeof out.topic, "%s", t.c_str());
   return true;
 }
 bool configured() {
   Config c;
-  return config(c);
+  const bool ok = config(c);
+  wipe(c.key, sizeof c.key);
+  return ok;
+}
+bool secret_valid(const char* json, size_t n) {
+  if (!json || n == 0 || n > budget::NVS_ACCOUNT_BYTES) return false;
+  std::string t, b, k;
+  if (!get_str(json, n, "topic", t) || !topic_ok(t.c_str())) return false;
+  if (get_str(json, n, "base", b) && !b.empty()) {
+    while (!b.empty() && b.back() == '/') b.pop_back();
+    if (b.size() >= sizeof(Config::base) || !is_http_url(b.c_str())) return false;
+  }
+  Cur v;
+  if (find_field(json, n, "key", v)) {
+    uint8_t key[aesgcm::kKeyBytes];
+    const bool ok = get_str(json, n, "key", k) && key_parse(k.c_str(), key);
+    wipe(key, sizeof key);
+    if (!ok) return false;
+  }
+  return true;
+}
+bool key_parse(const char* s, uint8_t key[aesgcm::kKeyBytes]) {
+  if (!s) return false;
+  std::string raw;
+  if (!aesgcm::b64_decode(s, strlen(s), raw) || raw.size() != aesgcm::kKeyBytes) {
+    wipe(&raw[0], raw.size());
+    return false;
+  }
+  memcpy(key, raw.data(), aesgcm::kKeyBytes);
+  wipe(&raw[0], raw.size());
+  return true;
+}
+
+// ---------------------------------------------------------------- encryption
+std::string seal_envelope(const uint8_t key[aesgcm::kKeyBytes], const uint8_t nonce[aesgcm::kNonceBytes], const char* aad,
+                          const char* plain, size_t n) {
+  std::string ct(n + aesgcm::kTagBytes, '\0');
+  aesgcm::seal(key, nonce, (const uint8_t*)aad, strlen(aad), (const uint8_t*)plain, n, (uint8_t*)&ct[0]);
+  return "{\"v\":2,\"n\":\"" + aesgcm::b64_encode(nonce, aesgcm::kNonceBytes) + "\",\"c\":\"" +
+         aesgcm::b64_encode((const uint8_t*)ct.data(), ct.size()) + "\"}";
+}
+
+bool open_envelope(const uint8_t key[aesgcm::kKeyBytes], const char* aad, const char* env, size_t n, std::string& plain) {
+  plain.clear();
+  long long ver = 0;
+  if (!get_num(env, n, "v", &ver) || ver != 2) return false;
+  std::string nb, cb, nonce, ct;
+  if (!get_str(env, n, "n", nb) || !get_str(env, n, "c", cb)) return false;
+  if (!aesgcm::b64_decode(nb.data(), nb.size(), nonce) || nonce.size() != aesgcm::kNonceBytes) return false;
+  if (!aesgcm::b64_decode(cb.data(), cb.size(), ct) || ct.size() < aesgcm::kTagBytes) return false;
+  std::string out(ct.size() - aesgcm::kTagBytes, '\0');
+  const bool ok = aesgcm::open(key, (const uint8_t*)nonce.data(), (const uint8_t*)aad, strlen(aad), (const uint8_t*)ct.data(), ct.size(),
+                               out.empty() ? nullptr : (uint8_t*)&out[0]);
+  if (ok) plain = out;
+  wipe(out.empty() ? nullptr : &out[0], out.size());
+  return ok;
 }
 
 // ---------------------------------------------------------------- parsing
-bool parse_line(const char* line, size_t n, Page& out) {
+bool parse_line(const char* line, size_t n, Page& out, const uint8_t* key) {
   std::string ev, id, title, msg;
   if (!get_str(line, n, "event", ev) || ev != "message") return false;
   if (!get_str(line, n, "id", id) || !id_ok(id.c_str())) return false;
@@ -450,7 +536,19 @@ bool parse_line(const char* line, size_t n, Page& out) {
   std::string body = msg;
   trim_str(body);
   long long ver = 0;
-  if (!body.empty() && body[0] == '{' && get_num(body.data(), body.size(), "v", &ver) && ver == 1) {
+  const bool is_json = !body.empty() && body[0] == '{' && get_num(body.data(), body.size(), "v", &ver);
+  if (is_json && ver == 2) {  // an envelope: opens with the key or is dropped
+    std::string plain;
+    if (!key || !open_envelope(key, kAadPage, body.data(), body.size(), plain)) return false;
+    trim_str(plain);
+    if (plain.empty() || plain[0] != '{' || !get_num(plain.data(), plain.size(), "v", &ver) || ver != 1) return false;
+    body = plain;
+    title.clear();  // the ntfy Title header is plaintext metadata (the relay can set it): never used for an encrypted page
+    out.encrypted = true;
+  } else if (key) {
+    return false;  // a key is set: a plaintext page could have been forged by anyone who can post to the topic
+  }
+  if (!body.empty() && body[0] == '{' && (out.encrypted || (is_json && ver == 1))) {
     std::string pt, pb;
     get_str(body.data(), body.size(), "title", pt);
     get_str(body.data(), body.size(), "body", pb);
@@ -474,7 +572,7 @@ bool parse_line(const char* line, size_t n, Page& out) {
         if (a.p < a.e && *a.p == ',') a.p++;
       }
     }
-    out.free_text = get_flag(body.data(), body.size(), "free") == 1;
+    out.free_text = get_flag(body.data(), body.size(), "text") == 1;
   } else {
     trim_to(out.title, sizeof out.title, title, true);
     trim_to(out.body, sizeof out.body, msg, false);
@@ -524,6 +622,7 @@ bool load() {
   g_since[0] = 0;
   g_loaded = false;
   if (!g_pages) {
+    static_assert(sizeof(Page) * kMaxPages <= budget::PAGES_TABLE_PSRAM, "the Pages table fits its budget entry");
     void* m = hal::power::psram_alloc(sizeof(Page) * kMaxPages);
     if (!m) return false;
     g_pages = new (m) Page[kMaxPages];
@@ -531,7 +630,7 @@ bool load() {
   if (!hal::fs::mounted()) return false;
   std::string text;
   if (hal::fs::exists(kPath) || hal::fs::exists("/data/pages/inbox.jsonl.tmp")) {
-    if (!sys::fsutil::read_file(kPath, text, 768 * 1024)) return false;
+    if (!sys::fsutil::read_file(kPath, text, budget::PAGES_INBOX_FILE_MAX)) return false;
   }
   size_t pos = 0;
   while (pos < text.size()) {
@@ -595,6 +694,9 @@ bool clear() {
 int ingest(const char* data, size_t n) {
   if (!ensure_loaded()) return 0;
   sys::perf::Boost boost;
+  Config cfg;
+  const bool have_cfg = config(cfg);
+  const uint8_t* key = have_cfg && cfg.has_key ? cfg.key : nullptr;
   int added = 0;
   bool changed = false;
   size_t pos = 0;
@@ -605,16 +707,22 @@ int ingest(const char* data, size_t n) {
     const size_t len = (size_t)(nlp - s);
     pos = (size_t)(nlp - data) + 1;
     Page p;
-    if (!parse_line(s, len, p)) continue;
+    const bool ok = parse_line(s, len, p, key);
+    if (!ok) {  // a message we refuse (forged plaintext, wrong key) still moves the mark, or it would come back every poll
+      std::string ev, mid;
+      if (!get_str(s, len, "event", ev) || ev != "message" || !get_str(s, len, "id", mid) || !id_ok(mid.c_str())) continue;
+      snprintf(p.id, sizeof p.id, "%s", mid.c_str());
+    }
     if (strcmp(g_since, p.id) != 0) {
       snprintf(g_since, sizeof g_since, "%s", p.id);
       changed = true;
     }
-    if (find_mut(p.id)) continue;
+    if (!ok || find_mut(p.id)) continue;
     add_page(p);
     added++;
     changed = true;
   }
+  wipe(cfg.key, sizeof cfg.key);
   if (changed) save();
   return added;
 }
@@ -639,6 +747,7 @@ Err reply(const char* id, int choice_i, const char* text) {
   p->read = true;
   if (!save()) return Err::Io;
   Config cfg;
+  CfgWipe wipe_cfg{cfg};
   if (!hal::net::joined() || !config(cfg)) return Err::Offline;
   const Err e = send_one(cfg, *p);
   if (e == Err::Ok) {
@@ -649,24 +758,25 @@ Err reply(const char* id, int choice_i, const char* text) {
 }
 
 // ---------------------------------------------------------------- network
-Err send_pending(int* sent) {
+Err send_pending(int* sent, int max_n) {
   if (sent) *sent = 0;
   if (!ensure_loaded()) return Err::Io;
   Config cfg;
   if (!config(cfg)) return Err::NotConfigured;
-  bool any = false;
-  for (int i = 0; i < g_n; i++) {
+  CfgWipe wipe_cfg{cfg};
+  int done = 0;
+  for (int i = 0; i < g_n && done < max_n; i++) {
     if (!g_pages[i].pending) continue;
     const Err e = send_one(cfg, g_pages[i]);
     if (e != Err::Ok) {
-      if (any) save();
+      if (done) save();
       return e;
     }
     g_pages[i].pending = false;
-    any = true;
-    if (sent) (*sent)++;
+    done++;
+    if (sent) *sent = done;
   }
-  if (any && !save()) return Err::Io;
+  if (done && !save()) return Err::Io;
   return Err::Ok;
 }
 

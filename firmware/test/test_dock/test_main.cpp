@@ -390,7 +390,7 @@ void test_catalog_url_setting() {
   char u[300];
   sys::settings::reset();
   dk::catalog_url(u, sizeof u);
-  TEST_ASSERT_EQUAL_STRING("https://example.invalid/dock/catalog.json", u);
+  TEST_ASSERT_EQUAL_STRING("https://sksenapati007.github.io/shipwright/dock/catalog.json", u);
   sys::settings::set_str("dock_url", "https://me.test/stuff");
   dk::catalog_url(u, sizeof u);
   TEST_ASSERT_EQUAL_STRING("https://me.test/stuff/catalog.json", u);

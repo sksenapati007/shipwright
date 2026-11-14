@@ -16,12 +16,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "budget.h"
+
 namespace net {
 namespace gsnap {
 
 constexpr int kMaxMail = 30;
 constexpr int kMaxFiles = 50;
-constexpr size_t kMaxDoc = 96 * 1024;
+constexpr size_t kMaxDoc = budget::GSNAP_DOC_MAX;
 constexpr const char* kMailPath = "/data/gmail.json";
 constexpr const char* kDrivePath = "/data/drive.json";
 

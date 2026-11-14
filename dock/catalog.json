@@ -1,7 +1,7 @@
 {
   "dock": 1,
   "updated": "2026-11-13T00:00:00Z",
-  "base": "https://example.invalid/dock/",
+  "base": "https://sksenapati007.github.io/shipwright/dock/",
   "items": [
     {
       "id": "analytics",
@@ -55,6 +55,50 @@
       "sha256": "ddb43ee1ef98e30445cede7ccd67b9ed785761f3aa0af3dd4e846ba75097bba1"
     },
     {
+      "id": "coin",
+      "kind": "ship",
+      "title": "Coin",
+      "summary": "Toss a coin: heads or tails with a pixel-art coin, a decide mode with your own words, and your last ",
+      "author": "Shipwright",
+      "version": "1.0.0",
+      "api": 1,
+      "tags": [
+        "game",
+        "tool"
+      ],
+      "accounts": [],
+      "path": "ships/coin.lua",
+      "size": 6770,
+      "sha256": "78b16b8c23aa35382705f8bc17fcd5f31091897cd3cc893f2f38ed732544ee6d",
+      "assets": [
+        {
+          "path": "art/coin_heads.sbm",
+          "size": 11408,
+          "sha256": "c0ee11395fb895e3da06be762a003fa12227e11df258fe94fb0cb6a730435161"
+        },
+        {
+          "path": "art/coin_tails.sbm",
+          "size": 11408,
+          "sha256": "e1b5c1082e0d2be0dd7127828e3225179148aa6842e2592a97fa53046a7fdb63"
+        },
+        {
+          "path": "art/coin_spin1.sbm",
+          "size": 8708,
+          "sha256": "af2b176711b7c2892df1341cc3a467d0821d011f7e7f44fba162b917f6359b0c"
+        },
+        {
+          "path": "art/coin_spin2.sbm",
+          "size": 1208,
+          "sha256": "d6b7828d038b86817b284ffb04c18a804e55b4db7d1bb8253425a278902fe6f1"
+        },
+        {
+          "path": "art/coin_spin3.sbm",
+          "size": 6308,
+          "sha256": "e6d17f2f652fd03e201fb0ec044e310e177b1d9076313e527862db411e98f7dc"
+        }
+      ]
+    },
+    {
       "id": "github",
       "kind": "ship",
       "title": "GitHub",
@@ -104,8 +148,8 @@
       ],
       "accounts": [],
       "path": "ships/stocks.lua",
-      "size": 10433,
-      "sha256": "ea8695f8ba414e9f75d2df08b25a2b83f88fc2a7a0ef6a34474d107234da2385"
+      "size": 10922,
+      "sha256": "d60e45e515adb99f45f714d11940ad3adf28b3ec48ce6a78b1b1b0256ea72619"
     }
   ]
 }

@@ -51,7 +51,7 @@ def test_schema_itself_is_valid():
 def test_committed_catalog_is_valid():
     assert errors(CATALOG) == []
     assert CATALOG["dock"] == 1
-    assert CATALOG["base"] == "https://example.invalid/dock/"
+    assert CATALOG["base"] == "https://sksenapati007.github.io/shipwright/dock/"
     assert len(json.dumps(CATALOG).encode()) <= 1 << 20
 
 

@@ -24,3 +24,7 @@ Clone with submodules: `git clone --recurse-submodules ...`
 (or `git submodule update --init`).
 
 Phase 0 is host-only. Anything touching the device is in `docs/ON-DEVICE-CHECKLIST.md`.
+
+## More docs
+
+Publishing Harbor and the Dock catalogue: [docs/PUBLISH.md](docs/PUBLISH.md). Step-by-step guides: [docs/guides/](docs/guides/).

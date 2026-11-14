@@ -6,8 +6,7 @@
 #include <new>
 #include <string>
 
-#include <epub/ImageProbe.h>
-
+#include "apps/nowreading.h"
 #include "apps/settings.h"
 #include "budget.h"
 #include "gfx/icons.h"
@@ -45,8 +44,6 @@ constexpr int kAfterRule = 14;       // rule to the first block
 constexpr int kItemGap = 16;         // between list items
 constexpr int kFooterRuleGap = 14;   // footer rule above the footer text
 constexpr int kBottomPad = 22;       // last content to the footer rule
-constexpr int kCoverW = 300, kCoverH = 400, kCoverTop = 40;  // book cover box
-constexpr int kBarH = 22;            // progress bar
 constexpr const char* kDot = " \xC2\xB7 ";  // U+00B7 MIDDLE DOT
 
 int footer_y(Painter& p) { return L::SCREEN_H - L::SLEEP_BOTTOM - p.line_h(Font::Small); }
@@ -322,226 +319,18 @@ int64_t page_news(Painter& p, int64_t now) {
 }
 
 // ---------------------------------------------------------------- current book
-struct Book {
-  char id[9];
-  char title[96];
-  char author[64];
-  int pct;
-  int64_t updated;
-  char path[128];
-};
-
-bool json_num(const char* j, const char* key, long* out) {
-  char pat[24];
-  snprintf(pat, sizeof pat, "\"%s\":", key);
-  const char* p = strstr(j, pat);
-  if (!p) return false;
-  char* end;
-  const long v = strtol(p + strlen(pat), &end, 10);
-  if (end == p + strlen(pat)) return false;
-  *out = v;
-  return true;
-}
-bool json_str(const char* j, const char* key, char* out, size_t cap) {
-  char pat[24];
-  snprintf(pat, sizeof pat, "\"%s\":", key);
-  const char* p = strstr(j, pat);
-  if (!p) return false;
-  p += strlen(pat);
-  if (*p != '"') return false;
-  size_t n = 0;
-  for (p++; *p && *p != '"'; p++) {
-    char c = *p;
-    if (c == '\\' && p[1]) {
-      p++;
-      c = (*p == 'n' || *p == 't') ? ' ' : *p;
-    }
-    if (n + 1 < cap) out[n++] = c;
-  }
-  out[n] = 0;
-  return true;
-}
-
-struct Scan {
-  Book best;
-  bool have = false;
-};
-bool scan_cb(void* ctx, const hal::fs::Ent& e) {
-  Scan* s = static_cast<Scan*>(ctx);
-  if (!e.dir || strlen(e.name) != 8) return true;
-  char sp[64];
-  snprintf(sp, sizeof sp, "/data/books/%s/state.json", e.name);
-  std::string j;
-  if (!sys::fsutil::read_file(sp, j, budget::STATE_JSON_MAX)) return true;
-  const size_t mk = j.find("\"marks\"");
-  if (mk != std::string::npos) j.resize(mk);
-  long up = 0, pct = 0;
-  if (!json_num(j.c_str(), "updated", &up) || up <= 0) return true;
-  if (s->have && up <= s->best.updated) return true;
-  Book& b = s->best;
-  memset(&b, 0, sizeof b);
-  snprintf(b.id, sizeof b.id, "%s", e.name);
-  b.updated = up;
-  if (json_num(j.c_str(), "pct", &pct)) b.pct = pct < 0 ? 0 : pct > 100 ? 100 : (int)pct;
-  json_str(j.c_str(), "title", b.title, sizeof b.title);
-  json_str(j.c_str(), "author", b.author, sizeof b.author);
-  json_str(j.c_str(), "path", b.path, sizeof b.path);
-  s->have = true;
-  return true;
-}
-// The most recently read book (state.json "updated"); false when none was opened yet.
-bool latest_book(Book* out) {
-  if (!hal::fs::mounted()) return false;
-  static_assert(sizeof(Book) < 400, "stack only");
-  Scan s;
-  hal::fs::list("/data/books", scan_cb, &s);
-  if (!s.have) return false;
-  *out = s.best;
-  return true;
-}
-
-void cover_path(const char* id, char* out, size_t cap) { snprintf(out, cap, "/cache/lock_cover_%s.sbm", id); }
-
-bool drop_other_covers_cb(void* ctx, const hal::fs::Ent& e) {
-  const char* keep = static_cast<const char*>(ctx);
-  if (e.dir || strncmp(e.name, "lock_cover_", 11) != 0 || strcmp(e.name, keep) == 0) return true;
-  char path[96];
-  snprintf(path, sizeof path, "/cache/%s", e.name);
-  hal::fs::remove(path);
-  return true;
-}
-
-// Renders the book's cover into the framebuffer (the same ::reader::render the reader's cover uses), crops the image to a
-// thumbnail and caches it as an .sbm. False when the book has no cover or anything fails.
-bool build_cover(const Book& b) {
-  if (!b.path[0] || !sys::fsutil::path_ok(b.path)) return false;
-  if (hal::power::psram_free() < budget::READER_BOOK_ARENA + budget::READER_SCRATCH_ARENA + budget::READER_GLYPH_CACHE +
-                                     budget::READER_PAGE_INDEX_ARENA + budget::PSRAM_FREE_FLOOR)
-    return false;
-  void* mem = hal::power::psram_alloc(sizeof(::reader::Session));
-  if (!mem) return false;
-  ::reader::Session* s = new (mem) ::reader::Session();
-  bool ok = false;
-  uint8_t* logical = nullptr;
-  uint8_t* crop = nullptr;
-  do {
-    if (s->open(b.path) != ::reader::Err::Ok) break;
-    const char* href = s->cover_href();
-    if (!href || !s->zip()) break;
-    const freeink::book::ZipEntry* ze = s->zip()->find(href);
-    if (!ze) break;
-    freeink::book::ImageInfo info;
-    const size_t mark = s->scratch().mark();
-    const freeink::book::BookStatus st = freeink::book::probeImage(s->source(), *ze, s->scratch(), &info);
-    s->scratch().release(mark);
-    if (st != freeink::book::BookStatus::Ok || info.width == 0 || info.height == 0) break;
-    int w = kCoverW, h = (int)((long)info.height * w / info.width);
-    if (h > kCoverH) {
-      h = kCoverH;
-      w = (int)((long)info.width * h / info.height);
-    }
-    if (w < 8 || h < 8) break;
-    const int x = L::center_x(w), y = kCoverTop;
-    freeink::book::PageImage pi{href, (int16_t)x, (int16_t)y, (uint16_t)w, (uint16_t)h};
-    freeink::book::Page page{};
-    page.images = &pi;
-    page.imageCount = 1;
-    ::reader::Source src{&s->source(), s->zip(), &s->scratch()};
-    ::reader::render(hal::display::fb(), page, s->fonts(), src, nullptr, ::reader::Orient::Portrait);
-    logical = static_cast<uint8_t*>(hal::power::psram_alloc(gfx::LOGICAL_STRIDE * gfx::H));
-    const size_t sbm_n = gfx::sbm_size(w, h);
-    crop = static_cast<uint8_t*>(hal::power::psram_alloc(sbm_n + (size_t)((w + 7) / 8) * h));
-    if (!logical || !crop) break;
-    gfx::to_logical(hal::display::fb(), logical);
-    uint8_t* rows = crop + sbm_n;
-    const int stride = (w + 7) / 8;
-    memset(rows, 0, (size_t)stride * h);
-    for (int yy = 0; yy < h; yy++)
-      for (int xx = 0; xx < w; xx++) {
-        const int sx = x + xx, sy = y + yy;
-        if (logical[sy * gfx::LOGICAL_STRIDE + sx / 8] & (0x80 >> (sx & 7))) rows[yy * stride + xx / 8] |= (uint8_t)(0x80 >> (xx & 7));
-      }
-    const size_t n = gfx::sbm_encode(rows, w, h, crop, sbm_n);
-    if (!n) break;
-    char path[64];
-    cover_path(b.id, path, sizeof path);
-    ok = sys::fsutil::write_atomic(path, crop, n);
-  } while (false);
-  if (logical) hal::power::psram_free_block(logical);
-  if (crop) hal::power::psram_free_block(crop);
-  s->~Session();
-  hal::power::psram_free_block(mem);
-  return ok;
-}
-
+// The Now Reading layout (apps/nowreading) without the bars and key hints. The cover and chapter cache is the one Now
+// Reading uses (/cache/books/<id8>/cover.sbm, toc.txt, reader/cover); prepare_for_sleep() fills it before the frame is drawn.
 int64_t page_book(Painter& p, int64_t now) {
-  Book b;
-  if (!latest_book(&b)) {
+  nowreading::Book b;
+  if (!nowreading::latest(&b)) {
     const int y = header(p, "Reading");
     empty_page(p, y, "No book yet", "Open one from the Library.");
     return now;
   }
-  int y = kCoverTop;
-  char cp[64];
-  cover_path(b.id, cp, sizeof cp);
-  std::string sbm;
-  gfx::Sbm cover;
-  if (hal::fs::mounted() && sys::fsutil::read_file(cp, sbm, 1u << 18) &&
-      gfx::sbm_parse(reinterpret_cast<const uint8_t*>(sbm.data()), sbm.size(), &cover)) {
-    const int x = L::center_x(cover.w);
-    gfx::sbm_draw(p.target(), x, y, cover);
-    p.target().frame(x - 2, y - 2, cover.w + 4, cover.h + 4, 2);
-    y += cover.h + 36;
-  } else {
-    y = 120;
-  }
-  const int axis = L::SCREEN_W / 2;
-  const int w = L::CONTENT_W - 40;
-  const char* title = b.title[0] ? b.title : "Untitled";
-  // centred wrapped title, up to two lines
-  {
-    const int step = p.line_h(Font::LargeBold) + 2;
-    char l1[200];
-    const char* r = title;
-    for (int ln = 0; ln < 2 && *r; ln++) {
-      char line[200] = "";
-      size_t ll = 0;
-      const char* q = r;
-      for (;;) {
-        const char* e = strchr(q, ' ');
-        const size_t wl = e ? (size_t)(e - q) : strlen(q);
-        char cand[200];
-        const int n = snprintf(cand, sizeof cand, "%.*s", (int)((size_t)(q - r) + wl), r);
-        if (n <= 0 || (size_t)n >= sizeof cand) break;
-        if (ll && p.text_width(cand, Font::LargeBold) > w) break;
-        memcpy(line, cand, (size_t)n + 1);
-        ll = (size_t)n;
-        q += wl;
-        if (!e) break;
-        while (*q == ' ') q++;
-      }
-      const char* start = r;
-      r += ll;
-      while (*r == ' ') r++;
-      if ((*r && ln == 1) || p.text_width(line, Font::LargeBold) > w) p.fit(start, Font::LargeBold, w, l1, sizeof l1);
-      else snprintf(l1, sizeof l1, "%s", line);
-      p.text_centered(axis, y, l1, Font::LargeBold);
-      y += step;
-    }
-  }
-  if (b.author[0]) {
-    char a[96];
-    p.fit(b.author, Font::Body, w, a, sizeof a);
-    p.text_centered(axis, y + 4, a, Font::Body);
-    y += p.line_h(Font::Body) + 10;
-  }
-  y += 18;
-  const int bx = L::MARGIN + 20, bw = L::CONTENT_W - 40;
-  p.target().frame(bx, y, bw, kBarH, 2);
-  p.target().fill(bx + 3, y + 3, (bw - 6) * b.pct / 100, kBarH - 6, gfx::Ink::Black);
-  char pc[16];
-  snprintf(pc, sizeof pc, "%d%% read", b.pct);
-  p.text_centered(axis, y + kBarH + 8, pc, Font::Small);
+  static nowreading::Data d;  // ponytail: about 0.8 KB of static RAM, upgrade path: heap while the page is drawn
+  nowreading::fill(&d, b, now);
+  nowreading::draw(p, d, nowreading::lock_frame(content_bottom(p)));
   return now;
 }
 
@@ -551,15 +340,9 @@ bool custom() { return Q::mode() != Q::Mode::Ship; }
 
 void prepare_for_sleep() {
   if (Q::mode() != Q::Mode::Book || !hal::fs::mounted()) return;
-  Book b;
-  if (!latest_book(&b)) return;
-  char path[64];
-  cover_path(b.id, path, sizeof path);
-  char keep[48];
-  snprintf(keep, sizeof keep, "lock_cover_%s.sbm", b.id);
-  hal::fs::list("/cache", drop_other_covers_cb, keep);  // one cover on the card at a time
-  if (hal::fs::exists(path)) return;
-  build_cover(b);
+  nowreading::Book b;
+  if (!nowreading::latest(&b)) return;
+  nowreading::prepare(b, false);  // cached after the first time; a book that cannot be opened just has no cover
 }
 
 void footer_text(int64_t now, int64_t updated, bool offline, char* out, size_t cap) {

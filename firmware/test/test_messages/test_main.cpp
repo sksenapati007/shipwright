@@ -264,7 +264,7 @@ static std::string status_text() {
   return g_status;
 }
 
-static const char* kRefactor = "{\"v\":1,\"title\":\"Refactor agent\",\"body\":\"Done with the parser. Should I also rename the helper modules?\",\"choices\":[\"yes\",\"no\"],\"free\":true}";
+static const char* kRefactor = "{\"v\":1,\"title\":\"Refactor agent\",\"body\":\"Done with the parser. Should I also rename the helper modules?\",\"choices\":[\"yes\",\"no\"],\"text\":true}";
 
 // Two threads: "Refactor agent" (one answered page, then a new question with choices) and "Backup bot" (plain, unread).
 static void seed() {

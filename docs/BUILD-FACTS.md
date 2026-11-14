@@ -64,10 +64,10 @@ Board marker `SHIPWRIGHT-BOARD-V1:x4c;` present in the image: **yes**.
 
 | Region | Sections | Bytes | Ceiling |
 |---|---|---|---|
-| Internal DRAM | `.dram0.data` 27980 + `.dram0.bss` 97744 | 125724 | 140000 |
+| Internal DRAM | `.dram0.data` 28796 + `.dram0.bss` 93832 | 122628 | 130000 |
 | IRAM code | `.iram0.text` | 104735 | 120000 |
 
-DRAM margin: 14276 bytes (ceiling 140000 minus 125724).
+DRAM margin: 7372 bytes (ceiling 130000 minus 122628; the gate requires at least 4000).
 
 `scripts/size_gate.py` fails the build over either ceiling. Re-record with `python3 scripts/size_gate.py firmware/.pio/build/x4c/firmware.bin --record-facts`.
 <!-- static-ram:end -->
@@ -86,4 +86,22 @@ the prebuilt core, so `EXT_RAM_BSS_ATTR` is not an option: moves are allocate-on
 | `apps::notes` chapter titles (`TitleEnt g_titles[16]`) | 16 x 34 = 544 | 4 (pointer) | PSRAM table of `MAX_NOTES` (500) x 66, freed in `reset()`: the export keeps every chapter heading |
 
 DRAM margin: .dram0.data + .bss went 139,980 -> 125,724 bytes (-14,256), a margin of **14,276 bytes** (gate requires 12,000 head-room by the lead).
+
+## DRAM ceiling 130,000 and the N6 moves (Phase 8.5)
+
+The user lowered the internal DRAM ceiling from 140,000 to 130,000 bytes. `scripts/size_gate.py` now has `DRAM_MAX = 130000` and also
+fails when the margin under it is below `DRAM_MARGIN_MIN = 4000` (DRAM at most 126,000). DRAM was about 127,220 at the start of 8.5
+(128,212 with the other tasks' additions in the tree). N6 moved these buffers (linker map symbol sizes, bytes), all in files it owns:
+
+| Symbol | Before | After | Where it lives now |
+|---|---|---|---|
+| `apps::shell` crash page: `g_cnames` + `g_ctitle` + `g_chead` + `g_ctext` (settings.cpp) | 1440 | 4 (pointer) | one PSRAM block, allocated by the page's `enter`, freed by its `leave` |
+| `apps::shell` backup restore list: `g_bnames` + `g_btitle` (settings.cpp) | 640 | 4 (pointer) | one PSRAM block, allocated by `brestore_enter`, freed by `brestore_leave` |
+| `apps::shell` city picker results `g_pres` (settings.cpp) | 800 | 4 (pointer) | PSRAM block of `kCityMax` uint16, allocated by `pick_enter`, freed by `pick_leave` |
+| `g_vals`, `g_tvals`, `g_lvals`, `g_bvals` (settings.cpp row value strings) | 912 + 320 + 144 + 128 | 48 + 64 + 48 + 64 | one slot each: a row is formatted and drawn at once |
+| `backup_count()::all` (settings.cpp static local) | 400 | 0 | on the stack |
+| `load_pins()::buf`, `save_pins()::buf` (home.cpp static locals) | 2 x 520 | 0 | on the stack |
+
+Result: .dram0.data + .bss 122,628 bytes, a margin of 7,372 bytes under 130,000 (the requirement is 4,000). Not moved: `apps::shell::g_order`
+(2000, dock.cpp), `_transfer_buf` (4096, transfer.cpp), the Wi-Fi list (`g_aps`, `g_rows`, wifi.cpp): not N6 files.
 

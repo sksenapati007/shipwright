@@ -752,8 +752,42 @@ char* slurp_psram(const char* path, size_t max, size_t* len) {
 }
 }  // namespace
 
+int default_feeds(Feed* out, int max) {
+  // ponytail: fixed publisher URLs verified 2026-11-14, publishers may move them; Manage feeds or Harbor edits the list.
+  static const struct {
+    const char* name;
+    const char* url;
+  } kPreset[] = {
+      {"The Hindu", "https://www.thehindu.com/news/national/feeder/default.rss"},
+      {"Times of India", "https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms"},
+      {"Hindustan Times", "https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml"},
+      {"BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml"},
+      {"Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"},
+      {"NYT World", "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"},
+      {"Ars Technica", "https://feeds.arstechnica.com/arstechnica/index"},
+      {"The Verge", "https://www.theverge.com/rss/index.xml"},
+      {"Wired", "https://www.wired.com/feed/rss"},
+  };
+  int n = 0;
+  for (const auto& p : kPreset) {
+    if (n >= max || n >= kMaxFeeds) break;
+    snprintf(out[n].name, sizeof out[n].name, "%s", p.name);
+    snprintf(out[n].url, sizeof out[n].url, "%s", p.url);
+    n++;
+  }
+  return n;
+}
+
 int load_feeds(Feed* out, int max) {
   if (!hal::fs::mounted()) return 0;
+  if (!hal::fs::exists(kFeedsPath)) {
+    Feed d[kMaxFeeds];
+    const int n = default_feeds(d, kMaxFeeds);
+    (void)save_feeds(d, n);  // best effort: a failed write just means the presets are offered again next time
+    const int k = n < max ? n : max;
+    for (int i = 0; i < k; i++) out[i] = d[i];
+    return k;
+  }
   size_t n = 0;
   char* b = slurp_psram(kFeedsPath, kMaxFeedsDoc, &n);
   if (!b) return 0;

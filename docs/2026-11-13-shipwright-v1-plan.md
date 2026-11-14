@@ -660,7 +660,7 @@ A static file at the configurable `DOCK_URL` (`/data/settings.json` key `dock_ur
 {
 "dock": 1,
 "updated": "2026-11-13T00:00:00Z",
-"base": "https://example.invalid/dock/",
+"base": "https://sksenapati007.github.io/shipwright/dock/",
 "firmware": { "board": "x4c", "version": "1.0.0", "path": "fw/shipwright-x4c-1.0.0.bin",
               "size": 3200000, "sha256": "<64 hex>", "notes": "..." },
 "items": [
@@ -964,6 +964,19 @@ Phase gate: `scripts/check.sh all`.
 
 On-device, manual, by user: push a GitHub token from Harbor and run the GitHub ship; optional QR device-flow sign-in; `shipwright-page ask` from a terminal, answer on the device, the CLI prints the answer.
 
+### Phase 8.5 — Polish, Coin, Pages encryption (added after Phase 8)
+
+Scope: Now Reading and Reading Stats redesign; the Coin toss ship (`ship.random`); every answered DEVLOG item (Dock/Harbor hosting, Pages end-to-end encryption, defaults, Home Connect folder); internal DRAM gate lowered to 130 KB.
+
+Security rules: Pages replies use AES-GCM with a fresh 12-byte nonce from `hal::rng::secure_fill` (device `esp_fill_random`, host OS entropy), never from the seedable `ship.random` generator (`hal::rng::next32`).
+
+Verify:
+- `cd firmware && pio test -e native` (includes `test_pages`, `test_pages_crypto`, which asserts nonces differ even after `hal::rng::seed(1)` between replies)
+- `scripts/safety_gate.sh`
+- `scripts/check.sh all`
+
+On-device, manual, by user: see `docs/ON-DEVICE-CHECKLIST.md`, section "Phase 8.5".
+
 ### Phase 9 — On-device update, docs, release
 
 All tasks parallel.
@@ -1025,7 +1038,7 @@ On-device, manual, by user: the full `docs/ON-DEVICE-CHECKLIST.md`: verify backu
 | R13 | Secrets are unencrypted in the shared NVS, readable by any firmware flashed to the device and present in flash backups. | Accept for a personal device; never on the removable card, never exposed to Lua or BLE reads. Document that backups contain credentials. |
 | R14 | NVS is small and shared; it may fill. | Caps of 6 + 6 secrets at 384 bytes; `kv::set` failure surfaces as "storage full"; Diagnostics shows free entries; Phase 1 records the real number. |
 | R15 | CrossPoint's self-update would overwrite Shipwright. | Document in INSTALL.md; `install` restores it in one command. |
-| R16 | Dock and Harbor hosting is undecided. | Any static HTTPS host; default GitHub Pages of the user's repository. `example.invalid` placeholder until the user names it. |
+| R16 | Dock and Harbor hosting is undecided. | Any static HTTPS host; default GitHub Pages of the user's repository. Decided: `https://sksenapati007.github.io/shipwright/` (Phase 8.5). |
 | R17 | Stock Lua uses software doubles on this chip. | Accept; ships are turn-based. If a ship needs fast float math, revisit with `LUA_FLOAT_FLOAT` only. |
 | R18 | The 2M instruction budget and 250 ms pulse floor are guesses. | Tune from `bench.lua` on the device in Phase 4; both are single constants. |
 | R19 | The SDK is young and moves fast; the pin may miss later fixes for this board. | Pin `e637713a` for v1. Bump only as its own change with the full gate and an on-device display check. |

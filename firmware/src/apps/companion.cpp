@@ -11,6 +11,7 @@
 #include "apps/settings.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
+#include "budget.h"
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
@@ -41,6 +42,7 @@ struct Item {
   char ref[messages::kKeyCap];  // chat: thread key
 };
 
+static_assert(sizeof(Item) * kMaxItems <= budget::COMPANION_ITEMS_MAX_BYTES, "update budget::COMPANION_ITEMS_MAX_BYTES");
 Item* g_items = nullptr;  // PSRAM, allocated on enter, freed on leave
 int g_n = 0;
 int g_sel = 0, g_top = 0;

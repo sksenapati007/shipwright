@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#include "hal/clock.h"
+
 #include "gfx/fonts/JetBrains16Font.h"
 #include "gfx/fonts/JetBrains20BoldFont.h"
 #include "gfx/fonts/JetBrains20Font.h"
@@ -356,6 +358,7 @@ void Keyboard::open(const char* prompt, const char* initial, size_t max_len, boo
     }
   }
   shifted_ = symbols_ = false;
+  masked_ = revealing_ = false;
   number_row_ = number_row;
   nav_.reset();
   rebuild();
@@ -399,6 +402,8 @@ Keyboard::Result Keyboard::key(input::Key k, bool held) {
       memcpy(text_ + len_, a.text, n);  // copied before any further alternate lookup reuses the static buffer
       len_ += n;
       text_[len_] = 0;
+      revealing_ = true;
+      typed_ms_ = hal::clock::millis();
       if (shifted_) {
         shifted_ = false;
         rebuild();
@@ -411,10 +416,36 @@ Keyboard::Result Keyboard::key(input::Key k, bool held) {
       if (len_ == 0) return Result::None;
       len_ = held ? 0 : fu::utf8PreviousBoundary(text_, len_, len_);
       text_[len_] = 0;
+      revealing_ = false;
       return Result::Changed;
     case fu::KeyboardActivationKind::Submit: return Result::Submit;
     default: return Result::None;
   }
+}
+
+Keyboard::MaskedView Keyboard::masked_view() const {
+  MaskedView v = {0, {0, 0, 0, 0, 0}};
+  size_t last_start = 0;
+  for (size_t i = 0; i < len_; i++)
+    if (((unsigned char)text_[i] & 0xC0) != 0x80) {
+      last_start = i;
+      v.chars++;
+    }
+  if (revealing_ && v.chars > 0) {
+    const size_t n = len_ - last_start;
+    if (n < sizeof v.last) {
+      memcpy(v.last, text_ + last_start, n);
+      v.last[n] = 0;
+    }
+  }
+  return v;
+}
+
+Keyboard::Result Keyboard::tick() {
+  if (!masked_ || !revealing_) return Result::None;
+  if ((uint32_t)(hal::clock::millis() - typed_ms_) < kRevealMs) return Result::None;
+  revealing_ = false;
+  return Result::Changed;
 }
 
 void Keyboard::draw(Canvas& c, int top, bool footer) {
@@ -428,13 +459,35 @@ void Keyboard::draw(Canvas& c, int top, bool footer) {
   ps.font = fu::FONT_SLOT_TITLE;
   c.target().text(fu::Rect{16, (int16_t)(16 + top), gfx::W - 32, 34}, prompt_, ps);
 
-  fu::TextFieldProps tf;
-  tf.text = text_;
-  tf.textStyle.font = fu::FONT_SLOT_BODY;
-  tf.cursor = (uint16_t)len_;
-  tf.cursorVisible = true;
-  tf.styles = fu::defaultThemeTokens().textField;  // white box with a border (the selected style is inverted)
-  textField(frame, fu::Rect{16, (int16_t)(60 + top), gfx::W - 32, 52}, tf);
+  if (masked_) {
+    // Dots instead of text: a bordered box, one dot per character, the revealed last character drawn as itself.
+    gfx::Target t(c.fb());
+    const int bx = 16, by = 60 + top, bw = gfx::W - 32, bh = 52;
+    t.frame(bx, by, bw, bh, 2);
+    const MaskedView v = masked_view();
+    constexpr int kPitch = 16, kDot = 8;
+    const int fit = (bw - 24) / kPitch;  // longer passwords show their last `fit` characters
+    const int first = v.chars > fit ? v.chars - fit : 0;
+    const int dots = v.chars - (v.last[0] ? 1 : 0);
+    int x = bx + 14;
+    for (int i = first; i < v.chars; i++, x += kPitch) {
+      if (i < dots) {
+        t.fill(x + 2, by + bh / 2 - kDot / 2 + 1, kDot - 4, kDot - 2, gfx::Ink::Black);  // a rounded dot: a plus of two bars
+        t.fill(x + 1, by + bh / 2 - kDot / 2 + 2, kDot - 2, kDot - 4, gfx::Ink::Black);
+      } else {
+        const int tw = t.text_width(v.last, gfx::Font::Body);
+        t.text(x + (kDot - tw) / 2, by + (bh - t.line_h(gfx::Font::Body)) / 2, v.last, gfx::Font::Body);
+      }
+    }
+  } else {
+    fu::TextFieldProps tf;
+    tf.text = text_;
+    tf.textStyle.font = fu::FONT_SLOT_BODY;
+    tf.cursor = (uint16_t)len_;
+    tf.cursorVisible = true;
+    tf.styles = fu::defaultThemeTokens().textField;  // white box with a border (the selected style is inverted)
+    textField(frame, fu::Rect{16, (int16_t)(60 + top), gfx::W - 32, 52}, tf);
+  }
 
   fu::QwertyKeyboardProps kp;
   kp.keyAction = 1;

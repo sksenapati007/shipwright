@@ -44,6 +44,7 @@ extern const ui::Screen calibration_screen;
 extern const ui::Screen transfer_screen;
 extern const ui::Screen usbdrive_screen;
 extern const ui::Screen library_screen;
+extern const ui::Screen now_reading_screen;  // library.cpp: Library opened on Now Reading
 extern const ui::Screen dock_screen;
 extern const ui::Screen weather_screen;  // weather.cpp
 void weather_reset();                    // shell::reset
@@ -57,6 +58,7 @@ void dock_reset();  // forget the Dock state (shell::reset)
 void home_refresh();    // rescan /ships (and install the built-ins) once the card is mounted: shell::boot calls it after the mount
 void home_reset();      // selection back to the first row (shell::reset)
 void settings_reset();
+void settings_open_reading();  // pushes Settings with the Reading group selected (Now Reading's 'settings' key)
 void transfer_reset();  // releases the Transfer / USB Drive frame arena (shell::reset)
 uint32_t screen_id(const ui::Screen* s);
 

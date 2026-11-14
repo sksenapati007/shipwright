@@ -239,7 +239,7 @@ static std::string status_text() {
   return g_status;
 }
 
-static const char* kRefactor = "{\"v\":1,\"title\":\"Refactor agent\",\"body\":\"Done with the parser. Rename the helpers too?\",\"choices\":[\"yes\",\"no\"],\"free\":true}";
+static const char* kRefactor = "{\"v\":1,\"title\":\"Refactor agent\",\"body\":\"Done with the parser. Rename the helpers too?\",\"choices\":[\"yes\",\"no\"],\"text\":true}";
 static const int64_t MIDNIGHT = T0 - 9 * 3600;  // 2026-11-13 00:00 UTC
 
 static void seed_chats() {

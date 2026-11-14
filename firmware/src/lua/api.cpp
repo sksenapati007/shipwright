@@ -22,6 +22,7 @@ extern "C" {
 #include "hal/kv.h"
 #include "hal/net.h"
 #include "hal/power.h"
+#include "hal/rng_dev.h"
 #include "net/jsonfilter.h"
 #include "sys/fsutil.h"
 #include "sys/log.h"
@@ -1306,6 +1307,20 @@ int ship_now(lua_State* L) {
   return 1;
 }
 
+// ship.random(n): an integer in 1..n from the hardware RNG (device) or the seeded host generator (drydock --seed).
+// Rejection sampling, so every value is equally likely. n is 1..2^31-1; anything else raises.
+int ship_random(lua_State* L) {
+  const lua_Integer n = luaL_checkinteger(L, 1);
+  luaL_argcheck(L, n >= 1 && n <= 0x7FFFFFFF, 1, "interval is empty or too large (1..2147483647)");
+  const uint32_t un = (uint32_t)n;
+  const uint32_t limit = 0xFFFFFFFFu - (0xFFFFFFFFu % un + 1) % un;  // largest multiple of n minus one
+  uint32_t r;
+  do r = hal::rng::next32();
+  while (r > limit);
+  lua_pushinteger(L, (lua_Integer)(r % un) + 1);
+  return 1;
+}
+
 int ship_date(lua_State* L) {
   const int64_t t = (int64_t)luaL_optinteger(L, 1, (lua_Integer)hal::clock::now());
   const timeutil::Civil c = timeutil::civil_from_unix(timeutil::local_time(g_tz, t));
@@ -1326,6 +1341,7 @@ const luaL_Reg ship_funcs[] = {{"save", ship_save},       {"restore", ship_resto
                                {"every", ship_every},     {"later", ship_later},     {"fetch", ship_fetch},
                                {"account", ship_account}, {"link", ship_link},       {"refresh", ship_refresh},
                                {"now", ship_now},         {"date", ship_date},       {"exit", ship_exit},
+                               {"random", ship_random},
                                {nullptr, nullptr}};
 
 void register_api(lua_State* L) {
@@ -1431,6 +1447,7 @@ int64_t g_seed = 0;
 void set_seed(int64_t seed) {
   g_have_seed = true;
   g_seed = seed;
+  hal::rng::seed((uint64_t)seed);
 }
 
 bool open(const char* path) {
@@ -1451,6 +1468,7 @@ bool open(const char* path) {
   vm::set_print_sink(g_vm, g_sink ? g_sink : default_sink, g_sink ? g_sink_ctx : nullptr);
   register_api(g_vm.L);
   if (g_have_seed) {
+    hal::rng::seed((uint64_t)g_seed);  // ship.random repeats per open, like math.random below
     lua_State* L = g_vm.L;
     lua_getglobal(L, "math");
     if (lua_istable(L, -1)) {

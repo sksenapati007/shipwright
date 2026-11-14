@@ -1,7 +1,7 @@
 // Settings (plan 2.6, 2.5): the knobs this phase has, as two-line rows (bold label, value under it) with icons on
 // the Shipwright chrome, grouped General / Reading / System. Prev/Next (or Left/Right) move, Ok changes the value, Back
-// returns. Reading keys (read by the reader): reader.font "mono"|"serif" (default mono), reader.spacing
-// "normal"|"roomy" (default roomy). Every change is saved at once (no card: kept in memory only). "Calibrate fast ink" opens the calibration.
+// returns. Reading keys (read by the reader): reader.font "mono"|"serif" (default serif), reader.spacing
+// "normal"|"roomy" (default normal). Every change is saved at once (no card: kept in memory only). "Calibrate fast ink" opens the calibration.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +18,7 @@
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/net.h"
+#include "hal/power.h"
 #include "apps/wifi.h"
 #include "sys/backup.h"
 #include "sys/cardcheck.h"
@@ -83,7 +84,7 @@ namespace {
 // Keys written here for other apps: cal.week_start (int 0 = Sunday, 1 = Monday, 6 = Saturday; default Sunday) and
 // weather.units ("metric" | "us"; absent = metric).
 enum TimeRow { kTimeTz, kTimeFmt, kTimeSync, kTimeWeek, kTimeUnits, kTimeRows };
-char g_tvals[kTimeRows][64];
+char g_tvals[1][64];  // one slot: a row is formatted and drawn at once (DRAM, N6)
 char g_sync_msg[40];  // result of the last "Set from internet" this visit
 ui::ListView g_tlist;
 
@@ -138,7 +139,7 @@ bool units_us() {
 void time_row(int i, ui::ListView::Row* out) {
   static const char* const labels[kTimeRows] = {"Time zone", "Clock format", "Set from internet", "Week starts on", "Weather units"};
   out->label = labels[i];
-  char* v = g_tvals[i];
+  char* v = g_tvals[0];
   v[0] = 0;
   switch (i) {
     case kTimeTz: tz_text(v, sizeof g_tvals[0]); break;
@@ -218,7 +219,7 @@ const ui::Screen time_screen = {time_enter, time_key, nullptr, time_draw, nullpt
 // The list is every city (alphabetical) or the search matches. Ok on a city stores its POSIX rule, so daylight saving
 // follows by itself; the manual row is the fallback (whole hours, no daylight saving).
 constexpr int kPickFixed = 2;  // Search, Manual offset
-uint16_t g_pres[tzdb::kCityMax];
+uint16_t* g_pres = nullptr;  // PSRAM while the picker is open (DRAM, N6)
 int g_pn = 0;
 char g_pq[32];
 bool g_pkb = false;
@@ -227,11 +228,16 @@ ui::ListView g_plist;
 ui::Keyboard& g_pkeys_ref() { return ui::shared_keyboard(); }  // shared heap keyboard (8M DRAM move)
 
 void pick_filter() {
-  const size_t n = tzdb::search(g_pq, g_pres, tzdb::kCityMax);
+  const size_t n = g_pres ? tzdb::search(g_pq, g_pres, tzdb::kCityMax) : 0;
   g_pn = (int)(n < tzdb::kCityMax ? n : tzdb::kCityMax);
   g_plist.set(kPickFixed + g_pn, [](void*, int, ui::ListView::Row*) {}, nullptr);
 }
+void pick_leave() {
+  if (g_pres) hal::power::psram_free_block(g_pres);
+  g_pres = nullptr;
+}
 void pick_enter() {
+  if (!g_pres) g_pres = (uint16_t*)hal::power::psram_alloc(sizeof(uint16_t) * tzdb::kCityMax);
   g_pq[0] = 0;
   g_pkb = false;
   g_pscroll = 0;
@@ -341,7 +347,7 @@ void pick_draw() {
   }
   sysui::hint_bar(p, "back", sel == 0 ? "search" : "pick", "up", "down");
 }
-const ui::Screen tzpick_screen = {pick_enter, pick_key, nullptr, pick_draw, nullptr};
+const ui::Screen tzpick_screen = {pick_enter, pick_key, nullptr, pick_draw, pick_leave};
 
 // ---- Check card (Settings > System): size, free space, file system, read/write test; the unified card states ----
 struct CardPage {
@@ -417,25 +423,37 @@ void card_draw() {
 const ui::Screen card_screen = {card_enter, card_key, nullptr, card_draw, nullptr};
 
 // ---- Crash reports (Settings > System): the newest five from /data/crash, Ok shows one ----
-char g_cnames[sys::crash::kListMax][sys::crash::kNameCap];
-char g_ctitle[sys::crash::kListMax][24];
-char g_chead[sys::crash::kListMax][96];
+struct CrashBuf {  // PSRAM while the page is open (DRAM, N6)
+  char names[sys::crash::kListMax][sys::crash::kNameCap];
+  char title[sys::crash::kListMax][24];
+  char head[sys::crash::kListMax][96];
+  char text[640];
+};
+CrashBuf* g_cb = nullptr;
 int g_cn = 0, g_csel = 0;
 bool g_cdetail = false;
-char g_ctext[640];
 
 void crash_refresh() {
-  g_cn = sys::crash::list_reports(g_cnames, sys::crash::kListMax);
+  if (!g_cb) {
+    g_cn = 0;
+    return;
+  }
+  g_cn = sys::crash::list_reports(g_cb->names, sys::crash::kListMax);
   for (int i = 0; i < g_cn; i++) {
-    const char* n = g_cnames[i];
+    const char* n = g_cb->names[i];
     if (strlen(n) >= 15 && n[8] == '-' && strncmp(n, "00000000", 8) != 0)
-      snprintf(g_ctitle[i], sizeof g_ctitle[i], "%.4s-%.2s-%.2s %.2s:%.2s:%.2s", n, n + 4, n + 6, n + 9, n + 11, n + 13);
-    else snprintf(g_ctitle[i], sizeof g_ctitle[i], "Time unknown");
-    if (!sys::crash::report_headline(n, g_chead[i], sizeof g_chead[i])) snprintf(g_chead[i], sizeof g_chead[i], "unreadable");
+      snprintf(g_cb->title[i], sizeof g_cb->title[i], "%.4s-%.2s-%.2s %.2s:%.2s:%.2s", n, n + 4, n + 6, n + 9, n + 11, n + 13);
+    else snprintf(g_cb->title[i], sizeof g_cb->title[i], "Time unknown");
+    if (!sys::crash::report_headline(n, g_cb->head[i], sizeof g_cb->head[i])) snprintf(g_cb->head[i], sizeof g_cb->head[i], "unreadable");
   }
   if (g_csel >= g_cn) g_csel = g_cn ? g_cn - 1 : 0;
 }
+void crash_leave() {
+  if (g_cb) hal::power::psram_free_block(g_cb);
+  g_cb = nullptr;
+}
 void crash_enter() {
+  if (!g_cb) g_cb = (CrashBuf*)hal::power::psram_alloc(sizeof(CrashBuf));
   g_csel = 0;
   g_cdetail = false;
   crash_refresh();
@@ -457,7 +475,7 @@ void crash_key(input::Key k, bool held) {
     g_csel = g_csel == g_cn - 1 ? 0 : g_csel + 1;
     mark_dirty();
   } else if (k == input::Key::Ok) {
-    if (!sys::crash::read_report(g_cnames[g_csel], g_ctext, sizeof g_ctext)) snprintf(g_ctext, sizeof g_ctext, "Report unreadable.");
+    if (!sys::crash::read_report(g_cb->names[g_csel], g_cb->text, sizeof g_cb->text)) snprintf(g_cb->text, sizeof g_cb->text, "Report unreadable.");
     g_cdetail = true;
     mark_dirty();
   }
@@ -470,7 +488,7 @@ void crash_draw() {
   const ui::chrome::Rect cr = Painter::content_rect();
   if (g_cdetail) {
     int y = cr.y + ui::layout::INTRO_GAP;
-    char* line = g_ctext;
+    char* line = g_cb->text;
     while (*line) {
       char* nl = strchr(line, '\n');
       if (nl) *nl = 0;
@@ -492,8 +510,8 @@ void crash_draw() {
   for (int i = 0; i < g_cn; i++) {
     sysui::Row r;
     r.icon = "info";
-    r.label = g_ctitle[i];
-    r.sub = g_chead[i];
+    r.label = g_cb->title[i];
+    r.sub = g_cb->head[i];
     r.two_line = true;
     r.selected = i == g_csel;
     r.chevron = false;
@@ -502,7 +520,7 @@ void crash_draw() {
   }
   sysui::hint_bar(p, "back", "open", "up", "down");
 }
-const ui::Screen crash_screen = {crash_enter, crash_key, nullptr, crash_draw, nullptr};
+const ui::Screen crash_screen = {crash_enter, crash_key, nullptr, crash_draw, crash_leave};
 
 // ---- Reset (Settings > System): "Reset settings" and "Erase everything", each behind a confirm dialog ----
 enum class RStage : uint8_t { Choose, Confirm, Done };
@@ -590,7 +608,7 @@ const ui::Screen reset_screen = {reset_enter, reset_key, nullptr, reset_draw, nu
 // ---- Backup & restore (Settings > System): settings to a file on the card and back (sys/backup.h) ----
 // Wi-Fi networks and accounts are never part of a backup. Restore merges the file into the settings, then restarts.
 char g_bmsg[48];  // result of the last "Back up" this visit
-char g_bvals[2][64];
+char g_bvals[1][64];
 int g_bcount = 0;
 ui::ListView g_blist;
 
@@ -601,13 +619,13 @@ void backup_stamp_text(const char* name, char* out, size_t cap) {  // settings-Y
 }
 char g_bnewest[24];  // title of the newest backup (valid when g_bcount > 0)
 void backup_count() {
-  static char all[sys::backup::kListMax][sys::backup::kNameCap];
+  char all[sys::backup::kListMax][sys::backup::kNameCap];
   g_bcount = sys::backup::list(all, sys::backup::kListMax);
   if (g_bcount) backup_stamp_text(all[0], g_bnewest, sizeof g_bnewest);
 }
 void backup_row(void*, int i, ui::ListView::Row* o) {
   o->label = i == 0 ? "Back up settings to card" : "Restore from card";
-  char* v = g_bvals[i];
+  char* v = g_bvals[0];
   if (i == 0) {
     snprintf(v, sizeof g_bvals[0], "%s", g_bmsg[0] ? g_bmsg : "Writes a file to the card");
   } else if (!hal::fs::mounted()) {
@@ -646,8 +664,11 @@ void backup_do() {
 // The list of backups and the confirm / restart / failure stages.
 enum class BStage : uint8_t { List, Confirm, Done, Failed };
 BStage g_bstage = BStage::List;
-char g_bnames[sys::backup::kListMax][sys::backup::kNameCap];
-char g_btitle[sys::backup::kListMax][24];
+struct BackupBuf {  // PSRAM while the restore list is open (DRAM, N6)
+  char names[sys::backup::kListMax][sys::backup::kNameCap];
+  char title[sys::backup::kListMax][24];
+};
+BackupBuf* g_bb = nullptr;
 int g_bn = 0;
 ui::ListView g_bflist;
 ui::Dialog g_bdlg;
@@ -665,13 +686,18 @@ const char* backup_reason(sys::backup::Err e) {
   }
 }
 void brow(void*, int i, ui::ListView::Row* o) {
-  o->label = g_btitle[i];
-  o->value = g_bnames[i];
+  o->label = g_bb->title[i];
+  o->value = g_bb->names[i];
+}
+void brestore_leave() {
+  if (g_bb) hal::power::psram_free_block(g_bb);
+  g_bb = nullptr;
 }
 void brestore_enter() {
   g_bstage = BStage::List;
-  g_bn = sys::backup::list(g_bnames, sys::backup::kListMax);
-  for (int i = 0; i < g_bn; i++) backup_stamp_text(g_bnames[i], g_btitle[i], sizeof g_btitle[i]);
+  if (!g_bb) g_bb = (BackupBuf*)hal::power::psram_alloc(sizeof(BackupBuf));
+  g_bn = g_bb ? sys::backup::list(g_bb->names, sys::backup::kListMax) : 0;
+  for (int i = 0; i < g_bn; i++) backup_stamp_text(g_bb->names[i], g_bb->title[i], sizeof g_bb->title[i]);
   g_bflist.set(g_bn, brow, nullptr);
   mark_dirty();
 }
@@ -690,7 +716,7 @@ void brestore_key(input::Key k, bool held) {
     if (r.kind == ui::Dialog::Kind::None) return;
     g_bstage = BStage::List;
     if (r.kind == ui::Dialog::Kind::Chosen && r.index == 1) {
-      g_berr = sys::backup::restore(g_bnames[g_bflist.selected()]);
+      g_berr = sys::backup::restore(g_bb->names[g_bflist.selected()]);
       if (g_berr == sys::backup::Err::Ok) {
         sys::reset::request_restart();  // the new values are read at start-up
         g_bstage = BStage::Done;
@@ -749,7 +775,7 @@ void brestore_draw() {
     g_bdlg.draw(c);
   }
 }
-const ui::Screen brestore_screen = {brestore_enter, brestore_key, nullptr, brestore_draw, nullptr};
+const ui::Screen brestore_screen = {brestore_enter, brestore_key, nullptr, brestore_draw, brestore_leave};
 
 void backup_key(input::Key k, bool held) {
   if (held) return;
@@ -793,17 +819,124 @@ void backup_draw() {
 }
 const ui::Screen backup_screen = {backup_enter, backup_key, nullptr, backup_draw, nullptr};
 
+// ---- Quiet hours page (Settings > Lock screen > Quiet hours): on/off and the start and end times ----
+// Keys: lock.quiet (bool, sys/quietwake.h), lock.qfrom and lock.qto (minutes after midnight, local time; default 23:00 and
+// 07:00). The sleep-time refresh skips fetches between the two times (N4 reads the same keys). Ok on a time opens its
+// picker: Left/Right move it 15 minutes, Prev/Next an hour (wrapping), Ok sets it, Back cancels.
+constexpr int kQuietFromDef = 23 * 60, kQuietToDef = 7 * 60, kQuietStep = 15;
+enum QuietRow { kQuietOn, kQuietFrom, kQuietTo, kQuietRows };
+ui::ListView g_qlist;
+int g_qedit = -1;  // kQuietFrom / kQuietTo while its picker is open
+int g_qval = 0;    // the picker's minutes after midnight
+
+int quiet_minutes(int row) {
+  const int v = sys::settings::get_int(row == kQuietFrom ? "lock.qfrom" : "lock.qto", row == kQuietFrom ? kQuietFromDef : kQuietToDef);
+  return v >= 0 && v < 24 * 60 ? v : (row == kQuietFrom ? kQuietFromDef : kQuietToDef);
+}
+void time_text(int m, char* v, size_t n) {
+  ui::chrome::format_clock(v, n, m / 60, m % 60, sys::settings::get_bool("clock.24h"));
+}
+void quiet_summary(char* v, size_t n) {  // "On, 23:00 to 07:00" or "Off"
+  if (!sys::quietwake::quiet_hours_enabled()) {
+    snprintf(v, n, "Off");
+    return;
+  }
+  char a[16], b[16];
+  time_text(quiet_minutes(kQuietFrom), a, sizeof a);
+  time_text(quiet_minutes(kQuietTo), b, sizeof b);
+  snprintf(v, n, "On, %s to %s", a, b);
+}
+void quiet_value(int row, char* v, size_t n) {
+  char t[16];
+  switch (row) {
+    case kQuietOn: snprintf(v, n, "%s", sys::quietwake::quiet_hours_enabled() ? "On" : "Off"); break;
+    default:
+      time_text(g_qedit == row ? g_qval : quiet_minutes(row), t, sizeof t);
+      if (g_qedit == row) snprintf(v, n, "< %s >", t);
+      else snprintf(v, n, "%s", t);
+      break;
+  }
+}
+void quiet_enter() {
+  g_qedit = -1;
+  g_qlist.set(kQuietRows, [](void*, int, ui::ListView::Row*) {}, nullptr);
+  mark_dirty();
+}
+void quiet_key(input::Key k, bool held) {
+  if (held) return;
+  if (g_qedit >= 0) {  // the picker
+    switch (k) {
+      case input::Key::Back: g_qedit = -1; break;
+      case input::Key::Left: g_qval = (g_qval + 24 * 60 - kQuietStep) % (24 * 60); break;
+      case input::Key::Right: g_qval = (g_qval + kQuietStep) % (24 * 60); break;
+      case input::Key::Prev: g_qval = (g_qval + 24 * 60 - 60) % (24 * 60); break;
+      case input::Key::Next: g_qval = (g_qval + 60) % (24 * 60); break;
+      case input::Key::Ok:
+        sys::settings::set_int(g_qedit == kQuietFrom ? "lock.qfrom" : "lock.qto", g_qval);
+        sys::settings::save();
+        g_qedit = -1;
+        break;
+      default: return;
+    }
+    mark_dirty();
+    return;
+  }
+  if (k == input::Key::Back) {
+    pop();
+    return;
+  }
+  if (g_qlist.key(k)) mark_dirty();
+  if (k != input::Key::Ok) return;
+  const int sel = g_qlist.selected();
+  if (sel == kQuietOn) {
+    sys::quietwake::set_quiet_hours(!sys::quietwake::quiet_hours_enabled());
+    sys::settings::save();
+  } else {
+    g_qedit = sel;
+    g_qval = quiet_minutes(sel);
+  }
+  mark_dirty();
+}
+void quiet_draw() {
+  using ui::chrome::Painter;
+  static const char* const kLabels[kQuietRows] = {"Quiet hours", "Starts at", "Ends at"};
+  static const char* const kIcons[kQuietRows] = {"bell", "moon", "sun"};
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Quiet hours");
+  int y = Painter::content_rect().y;
+  y = sysui::draw_para(p, ui::layout::MARGIN, y + ui::layout::INTRO_GAP, ui::layout::CONTENT_W,
+                       "No lock screen updates between these times, so the device does not wake in the night.") +
+      ui::layout::INTRO_GAP;
+  for (int i = 0; i < kQuietRows; i++) {
+    char v[32];
+    quiet_value(i, v, sizeof v);
+    sysui::Row sr;
+    sr.icon = kIcons[i];
+    sr.label = kLabels[i];
+    sr.sub = v;
+    sr.two_line = true;
+    sr.selected = i == g_qlist.selected();
+    sr.chevron = false;
+    sr.rule = true;
+    y += sysui::draw_row(p, y, sr);
+  }
+  if (g_qedit >= 0) sysui::hint_bar(p, "cancel", "set", "-15 min", "+15 min");
+  else sysui::hint_bar(p, "back", g_qlist.selected() == kQuietOn ? "toggle" : "change", "up", "down");
+}
+const ui::Screen quiet_screen = {quiet_enter, quiet_key, nullptr, quiet_draw, nullptr};
+
 // ---- Lock screen page (Settings > Lock screen): what the sleep screen shows, how often live pages refresh ----
 // Keys: lock.mode, lock.every, lock.quiet (sys/quietwake.h). Ship art is the original sleep screen and the default.
 enum LockRow { kLockMode, kLockEvery, kLockQuiet, kLockRows };
-char g_lvals[kLockRows][48];
+char g_lvals[1][48];
 ui::ListView g_llist;
 
 void lock_row(int i, ui::ListView::Row* out) {
   namespace Q = sys::quietwake;
   static const char* const labels[kLockRows] = {"Show on lock screen", "Update every", "Quiet hours"};
   out->label = labels[i];
-  char* v = g_lvals[i];
+  char* v = g_lvals[0];
   v[0] = 0;
   const Q::Mode m = Q::mode();
   switch (i) {
@@ -813,7 +946,7 @@ void lock_row(int i, ui::ListView::Row* out) {
       else Q::every_text(m, Q::every_setting(), v, sizeof g_lvals[0]);
       break;
     case kLockQuiet:
-      snprintf(v, sizeof g_lvals[0], "%s", Q::quiet_hours_enabled() ? "On, no updates 22:00 to 07:00" : "Off");
+      quiet_summary(v, sizeof g_lvals[0]);
       break;
     default: break;
   }
@@ -838,7 +971,7 @@ void lock_key(input::Key k, bool held) {
       if (!Q::is_live(Q::mode())) return;
       Q::set_every(Q::next_every(Q::every_setting()));
       break;
-    case kLockQuiet: Q::set_quiet_hours(!Q::quiet_hours_enabled()); break;
+    case kLockQuiet: push(&quiet_screen); return;
     default: return;
   }
   sys::settings::save();
@@ -863,11 +996,11 @@ void lock_draw() {
     sr.sub = r.value;
     sr.two_line = true;
     sr.selected = i == g_llist.selected();
-    sr.chevron = false;
+    sr.chevron = i == kLockQuiet;  // opens its own page
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);
   }
-  sysui::hint_bar(p, "back", "change", "up", "down");
+  sysui::hint_bar(p, "back", g_llist.selected() == kLockQuiet ? "open" : "change", "up", "down");
 }
 const ui::Screen lock_page_screen = {lock_enter, lock_key, nullptr, lock_draw, nullptr};
 
@@ -876,7 +1009,7 @@ constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
 enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kRows };
 
-char g_vals[kRows][48];
+char g_vals[1][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
 bool g_active = false;
 int g_scroll = 0;  // first drawn row of the Settings list
@@ -902,7 +1035,7 @@ void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
                                             "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen"};
   out->label = labels[i];
-  char* v = g_vals[i];
+  char* v = g_vals[0];
   v[0] = 0;
   switch (i) {
     case kTime: {
@@ -983,11 +1116,16 @@ void activate(int i) {
   mark_dirty();
 }
 
+bool g_open_reading = false;  // settings_open_reading(): the next enter() lands on the Reading group
+
 void enter() {
   g_active = true;
   g_scroll = 0;
-  g_cn = sys::crash::list_reports(g_cnames, sys::crash::kListMax);  // the "Crash reports" row says whether there are any
+  char names[sys::crash::kListMax][sys::crash::kNameCap];
+  g_cn = sys::crash::list_reports(names, sys::crash::kListMax);  // the "Crash reports" row says whether there are any
   g_list.set(kRows, row, nullptr);
+  if (g_open_reading) g_list.select(kFont);
+  g_open_reading = false;
   mark_dirty();
 }
 
@@ -1048,6 +1186,11 @@ void draw() {
 
 }  // namespace
 
+void settings_open_reading() {
+  g_open_reading = true;
+  push(&settings_screen);
+}
+
 void settings_reset() {
   g_list = ui::ListView();
   g_tlist = ui::ListView();
@@ -1061,6 +1204,11 @@ void settings_reset() {
   g_bn = g_bcount = 0;
   g_cn = g_csel = 0;
   g_cdetail = false;
+  g_qlist = ui::ListView();
+  g_qedit = -1;
+  g_pres = nullptr;  // a shell reset may follow a PSRAM reset: drop the PSRAM pointers, never free them
+  g_cb = nullptr;
+  g_bb = nullptr;
   g_active = false;
 }
 

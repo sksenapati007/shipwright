@@ -43,4 +43,17 @@ struct Builtin {
 // Returns how many files were written.
 int install_builtin(const Builtin* list, size_t n);
 
+// Built-in ship art (N2's generated lua::kBuiltinArt: {name, data, len} rows, the name is a file in /ships/art).
+// install_art_file writes /ships/art/<name> when that file is absent (an edited or replaced copy is never touched; art
+// comes back on its own when only the file was deleted). True when written. install_builtin_art does it for a table of
+// any row type with name / data / len members and returns how many files were written.
+bool install_art_file(const char* name, const void* data, size_t len);
+template <class Row>
+int install_builtin_art(const Row* list, size_t n) {
+  int wrote = 0;
+  for (size_t i = 0; i < n; i++)
+    if (list[i].name && install_art_file(list[i].name, list[i].data, list[i].len)) wrote++;
+  return wrote;
+}
+
 }  // namespace lua::ship_meta

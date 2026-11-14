@@ -352,7 +352,7 @@ void Diagnostics::draw() {
   // Chrome: top bar and key-hint bar (direct draw kept, see the ponytail above); content sits between them.
   ui::chrome::Painter chrome(hal::display::fb());
   sysui::top_bar(chrome, "Diagnostics");
-  sysui::hint_bar(chrome, "back", "", "", "");
+  sysui::hint_bar(chrome, "back", "", "", "hold: power");  // hold Right: the Power page (Q27). No arrow: the hint font has no U+2192, and "hold > power" does not fit the slot
 
   int y = L::TOP_H + L::DIAG_TOP;
   const int step = L::DIAG_STEP, vx = L::DIAG_VALUE_X;

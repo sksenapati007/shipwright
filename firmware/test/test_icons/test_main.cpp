@@ -144,7 +144,7 @@ static void check_golden(const char* name) {
 void test_golden_sheet() {
   gfx::Target t(g_fb);
   t.clear();
-  const int cols = 5, cw = gfx::W / cols, ch = 72;  // 46 icons: 10 rows must fit the 800 px frame
+  const int cols = 5, cw = gfx::W / cols, ch = 72;  // 48 icons: 10 rows must fit the 800 px frame
   TEST_ASSERT_TRUE(((gfx::icon_count() + cols - 1) / cols) * ch <= gfx::H);
   for (int i = 0; i < gfx::icon_count(); i++) {
     const gfx::Icon* ic = gfx::icon_at(i);

@@ -6,6 +6,7 @@
 #include <new>
 #include <string>
 
+#include "budget.h"
 #include "hal/clock.h"
 #include "hal/fs.h"
 #include "hal/kv.h"
@@ -34,7 +35,7 @@ namespace sys::quietwake {
 namespace {
 
 constexpr const char* kNs = "sw";
-constexpr size_t kGhBodyMax = 96 * 1024;  // search response (six issues are about 30 KB)
+constexpr size_t kGhBodyMax = budget::LOCK_GITHUB_BODY_MAX;  // search response (six issues are about 30 KB)
 Hooks g_hooks = {nullptr, nullptr, nullptr};
 
 int64_t kv_i64(const char* key) {
@@ -109,14 +110,39 @@ void every_text(Mode m, int setting, char* out, size_t cap) {
   else if (setting == 0) snprintf(out, cap, "On wake");
   else snprintf(out, cap, "%d min", setting);
 }
-bool quiet_hours_enabled() { return sys::settings::get_bool("lock.quiet"); }
+bool quiet_hours_enabled() { return sys::settings::has("lock.quiet") ? sys::settings::get_bool("lock.quiet") : true; }
 void set_quiet_hours(bool on) { sys::settings::set_bool("lock.quiet", on); }
-bool in_quiet_hours(int h) { return h >= kQuietFromHour || (h >= 0 && h < kQuietToHour); }
+namespace {
+int quiet_min(const char* key, int def) {
+  const int v = sys::settings::get_int(key, def);
+  return v >= 0 && v < 24 * 60 ? v : def;
+}
+}  // namespace
+int quiet_from_min() { return quiet_min("lock.qfrom", kQuietFromDefault); }
+int quiet_to_min() { return quiet_min("lock.qto", kQuietToDefault); }
+bool in_quiet_window(int m, int from, int to) {
+  if (m < 0 || m >= 24 * 60 || from == to) return false;
+  return from < to ? (m >= from && m < to) : (m >= from || m < to);
+}
+bool in_quiet_window(int m) { return in_quiet_window(m, quiet_from_min(), quiet_to_min()); }
+bool in_quiet_hours(int h) { return h >= 0 && in_quiet_window(h * 60); }
+
+// ponytail: the shell hook only returns the hour, so the minute is found by walking back minute by minute until the local
+// hour changes (at most 59 hook calls, whole-minute zone offsets); upgrade path: a hook that returns minutes.
+int local_minute_of_day(int64_t utc) {
+  const int h = hour_of(utc);
+  if (h < 0) return -1;
+  const int64_t base = utc - utc % 60;
+  int m = 0;
+  while (m < 59 && hour_of(base - (int64_t)(m + 1) * 60) == h) m++;
+  return h * 60 + m;
+}
 
 Skip skip_reason(const SkipIn& in) {
   if (in.batt_ok && in.pct < kMinBatteryPct && !in.charging) return Skip::LowBattery;
   if (in.safe_mode) return Skip::SafeMode;
-  if (in.quiet_enabled && in.local_hour >= 0 && in_quiet_hours(in.local_hour)) return Skip::QuietHours;
+  const int minute = in.local_min >= 0 ? in.local_min : in.local_hour >= 0 ? in.local_hour * 60 : -1;
+  if (in.quiet_enabled && in_quiet_window(minute, in.quiet_from, in.quiet_to)) return Skip::QuietHours;
   if (!in.clock_ok) return Skip::NoClock;
   if (in.saved_wifi <= 0) return Skip::NoWifi;
   return Skip::None;
@@ -130,9 +156,16 @@ Skip skip_now(int64_t now) {
   in.safe_mode = sys::safemode::active() || sys::safemode::radios_blocked();
   in.quiet_enabled = quiet_hours_enabled();
   in.local_hour = hour_of(now);
+  in.local_min = local_minute_of_day(now);
+  in.quiet_from = quiet_from_min();
+  in.quiet_to = quiet_to_min();
   in.saved_wifi = sys::secrets::wifi_count();
   in.clock_ok = hal::clock::rtc_ok();
   return skip_reason(in);
+}
+bool footer_offline_at_wake(Mode m, int64_t now) {
+  if (!is_live(m)) return false;
+  return last_offline() || skip_now(now) != Skip::None;
 }
 const char* skip_text(Skip s) {
   switch (s) {
@@ -167,10 +200,15 @@ bool last_offline() {
 }
 void set_last_offline(bool v) { hal::kv::set(kNs, "lk_off", v ? "1" : "0"); }
 
+bool battery_blocks_wakes() {
+  const hal::power::Batt b = hal::power::battery();
+  return b.ok && b.pct < kMinBatteryPct && !b.charging;
+}
+
 bool arm_next(int64_t now) {
   const Mode m = mode();
   const int iv = interval_min(m);
-  if (iv <= 0 || !hal::clock::rtc_ok() || sys::safemode::active()) {
+  if (iv <= 0 || !hal::clock::rtc_ok() || sys::safemode::active() || battery_blocks_wakes()) {
     hal::kv::del(kNs, "lk_next");
     return false;
   }
@@ -179,8 +217,8 @@ bool arm_next(int64_t now) {
   int64_t due = last > 0 ? last + span : now + kMinDelayS;
   if (due > now + span) due = now + span;  // the clock moved back
   if (quiet_hours_enabled() && g_hooks.local_hour) {
-    // ponytail: walks forward in 15 minute steps until the quiet window is over, upgrade path: compute the end directly.
-    for (int i = 0; i < 40 && in_quiet_hours(hour_of(due)); i++) due += 15 * 60;
+    // ponytail: walks forward in 15 minute steps until the quiet window is over (a window can last 23 h), upgrade path: compute the end directly.
+    for (int i = 0; i < 100 && in_quiet_window(local_minute_of_day(due)); i++) due += 15 * 60;
   }
   int64_t delay = due - now;
   if (delay < kMinDelayS) delay = kMinDelayS;

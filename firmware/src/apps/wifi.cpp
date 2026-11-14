@@ -184,6 +184,7 @@ void leave() {
 }
 
 void tick() {
+  if (g_phase == Phase::Password && g_kb_ref().tick() == ui::Keyboard::Result::Changed) shell::mark_dirty();  // the revealed character turns into a dot
   if (!g_painted) return;
   if (g_phase == Phase::Scan) do_scan();
   else if (g_phase == Phase::Join) do_join();
@@ -246,6 +247,7 @@ void key_list(input::Key k, bool held) {
         char prompt[48];
         snprintf(prompt, sizeof prompt, "Password: %.30s", r.ssid);
         g_kb_ref().open(prompt, "", sec::kPskMax, true);
+        g_kb_ref().set_masked(true);  // dots, the last typed character visible for about 1 s
         g_msg[0] = 0;
         set_phase(Phase::Password);
       }
@@ -267,7 +269,7 @@ void key(input::Key k, bool held) {
         g_msg[0] = 0;
         set_phase(Phase::List);
       } else if (r == ui::Keyboard::Result::Submit) {
-        submit_password(g_kb_ref().text());
+        if (submit_password(g_kb_ref().text())) g_kb_ref().open("", "");  // the typed password does not stay in the keyboard
       } else if (r == ui::Keyboard::Result::Changed) {
         g_msg[0] = 0;
         shell::mark_dirty();
@@ -348,8 +350,6 @@ void draw() {
     char prompt[48];
     snprintf(prompt, sizeof prompt, "Password: %.30s", g_target);
     char shown[48];
-    // ponytail: the typed Wi-Fi password is shown in clear on the keyboard screen (no masked keyboard mode); upgrade
-    // path: a masked mode in ui::Keyboard that shows the last typed character only.
     p.fit(prompt, Font::BodyBold, ui::layout::CONTENT_W, shown, sizeof shown);
     p.text(ui::layout::MARGIN, ui::layout::TOP_H + ui::layout::PROMPT_TOP, shown, Font::BodyBold);
     if (g_msg[0]) p.text(ui::layout::MARGIN, ui::layout::TOP_H + ui::layout::PROMPT_MSG_TOP, g_msg, Font::SmallBold);

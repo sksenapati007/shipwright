@@ -31,7 +31,7 @@ Finished games to copy patterns from are `dock/ships/snake.lua` (a pulse-driven 
    trail and a `reproduce:` command that replays it.
 3. **Shot**: `drydock shot ship.lua --keys "down,ok" -o out.png`, then open the PNG and look at it. The device
    panel is 480 x 800, one bit per pixel. Check text fits, the selected row is visible, nothing is cut off.
-   For timed behaviour use `--keys "ok,wait:2000"`; `--seed 1` makes `math.random` repeatable.
+   For timed behaviour use `--keys "ok,wait:2000"`; `--seed 1` makes `math.random` and `ship.random` repeatable. Use `ship.random(n)` (1..n) when the result must be properly random on the device (it uses the hardware RNG).
 4. **Iterate** until the lint is clean and the screenshots look right for the first screen, a mid-game screen and
    the error or end screen.
 5. **Review, then install**: show the user the finished Lua file and let them read it. Only once they approve,

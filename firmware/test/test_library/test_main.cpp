@@ -9,6 +9,7 @@
 #include <unity.h>
 #include <vector>
 
+#include "apps/nowreading.h"
 #include "apps/shell.h"
 #include "budget.h"
 #include "gfx/png_out.h"
@@ -16,7 +17,9 @@
 #include "hal/host/hooks.h"
 #include "hal/power.h"
 #include "sys/fsutil.h"
+#include "reader/cover.h"
 #include "sys/perf.h"
+#include "sys/readstats.h"
 #include "sys/watchdog.h"
 #include "ui/widgets.h"
 
@@ -33,6 +36,8 @@ const char* library_filter();
 void library_open_search();
 const char* library_message();
 int library_rows_per_page();
+void library_set_now_reading(bool on);
+bool library_now_reading();
 extern const ui::Screen library_screen;
 }  // namespace apps::shell
 
@@ -87,6 +92,7 @@ void setUp() {
   sh::library_reset();
   sh::library_set_open_handler(nullptr);
   sh::reset();
+  sh::library_set_now_reading(false);  // the list tests start on the list; the Now Reading tests turn it on
   g_opened.clear();
   mkdir(".pio", 0755);
   char tmpl[] = ".pio/lib_XXXXXX";
@@ -512,6 +518,213 @@ void test_search_filter_of_500_books_feeds_the_watchdog_and_boosts() {
   sh::library_screen.leave();
 }
 
+// ================================================================ Now Reading (Phase 8.5 N1)
+namespace R = sys::readstats;
+namespace nr = apps::nowreading;
+constexpr int64_t T0 = 1794571200;  // 2026-11-13 12:00:00 UTC, a Friday
+
+static std::string put_cover_book(int pct, int spine = 1) {
+  Bytes b;
+  TEST_ASSERT_TRUE(read_file("test/test_reader/cover_book.epub", b));
+  put("/books/cover_book.epub", std::string(b.begin(), b.end()));
+  char id[9];
+  sys::fsutil::id8("/books/cover_book.epub", (uint32_t)b.size(), id);
+  char js[400];
+  snprintf(js, sizeof js,
+           "{\"v\":1,\"path\":\"/books/cover_book.epub\",\"title\":\"The Long Voyage of the Slow Ship\",\"author\":\"A. Mariner\","
+           "\"spine\":%d,\"char\":10,\"pct\":%d,\"updated\":%lld,\"marks\":[]}",
+           spine, pct, (long long)(T0 - 600));
+  put(std::string("/data/books/") + id + "/state.json", js);
+  return id;
+}
+// A reading history for book `id`: `days` days back, each a session of `min` minutes (a page a minute).
+static void read_days(const char* id, int days, int min) {
+  for (int d = days; d >= 0; d--) {
+    const int64_t start = T0 - (int64_t)d * 86400 - 7200;  // 10:00
+    for (int i = 0; i < min; i++) R::on_page_turn(id, start + 60 * i);
+    R::on_leave(start + 60 * (min - 1) + 30);
+  }
+}
+static void nr_on() {
+  hal::clock::set(T0);
+  hal::host::power_set_battery({true, 87, 4012, false});
+  sh::library_set_now_reading(true);
+}
+
+void test_nowreading_opens_first_with_cover_chapter_and_estimates() {
+  mount_card();
+  const std::string id = put_cover_book(40);
+  read_days(id.c_str(), 3, 20);  // 4 days of about 19.5 min
+  nr_on();
+  sh::library_screen.enter();
+  TEST_ASSERT_TRUE(sh::library_now_reading());
+  TEST_ASSERT_EQUAL(0, sh::library_count());  // the list was not scanned
+  TEST_ASSERT_TRUE(reader::cover::prepared(id.c_str()));  // the cover and the TOC were cached once
+  char cp[64];
+  reader::cover::cover_path(id.c_str(), cp, sizeof cp);
+  TEST_ASSERT_TRUE(hal::fs::exists(cp));
+  char ch[96];
+  TEST_ASSERT_TRUE(reader::cover::chapter_title(id.c_str(), 1, ch, sizeof ch));
+  TEST_ASSERT_EQUAL_STRING("Second Leg", ch);
+  TEST_ASSERT_TRUE(reader::cover::chapter_title(id.c_str(), 0, ch, sizeof ch));
+  TEST_ASSERT_EQUAL_STRING("First Leg", ch);
+  sh::library_screen.draw();
+  check_golden("nowreading");
+  // a second visit uses the cache: the book may be gone from the cache dir's perspective, the figures do not change
+  sh::library_screen.leave();
+  sh::library_screen.enter();
+  sh::library_screen.draw();
+  check_golden("nowreading");
+  sh::library_screen.leave();
+}
+
+void test_nowreading_figures() {
+  mount_card();
+  const std::string id = put_cover_book(40);
+  read_days(id.c_str(), 3, 20);
+  hal::clock::set(T0);
+  nr::Book b;
+  TEST_ASSERT_TRUE(nr::latest(&b));
+  TEST_ASSERT_EQUAL_STRING(id.c_str(), b.id);
+  TEST_ASSERT_EQUAL(40, b.pct);
+  TEST_ASSERT_EQUAL(1, b.spine);
+  nr::prepare(b, false);  // the cover and chapter cache
+  nr::Data d;
+  nr::fill(&d, b, T0);
+  // 4 sessions of 19 min 30 s = 4680 s over 4 days
+  TEST_ASSERT_EQUAL_STRING("1h 18m", d.fig[0].value);
+  TEST_ASSERT_EQUAL_STRING("Reading Time", d.fig[0].label);
+  TEST_ASSERT_EQUAL_STRING("1h 57m", d.fig[1].value);  // 4680 * 60 / 40 = 7020 s
+  TEST_ASSERT_EQUAL_STRING("Time Left", d.fig[1].label);
+  TEST_ASSERT_EQUAL_STRING("40%", d.fig[2].value);
+  TEST_ASSERT_EQUAL_STRING("20m", d.fig[3].value);  // 1170 s a day
+  TEST_ASSERT_EQUAL_STRING("1.0", d.fig[4].value);  // 80 pages in 78 min
+  TEST_ASSERT_EQUAL_STRING("4 days", d.fig[5].value);
+  TEST_ASSERT_EQUAL_STRING("Started Nov 10", d.fig[5].label);
+  TEST_ASSERT_EQUAL_STRING("Nov 19", d.fig[6].value);  // 7020 / 1170 = 6 more days from Nov 13
+  TEST_ASSERT_EQUAL_STRING("Est. Finish Date", d.fig[6].label);
+  TEST_ASSERT_EQUAL(4, d.streak);
+  TEST_ASSERT_EQUAL(R::kMorning, d.tod);  // 10:00 UTC
+  TEST_ASSERT_EQUAL_STRING("Second Leg", d.chapter);
+}
+
+void test_nowreading_without_data_shows_dashes_and_placeholder() {
+  mount_card();
+  put("/books/Plain Story.txt", "a plain text file");
+  put_state("/books/Plain Story.txt", 17, "Plain Story With A Rather Long Title That Wraps", (long)(T0 - 100), 0);
+  nr_on();
+  sh::library_screen.enter();
+  TEST_ASSERT_TRUE(sh::library_now_reading());
+  sh::library_screen.draw();
+  check_golden("nowreading_nodata");
+  sh::library_screen.leave();
+}
+
+void test_nowreading_finished_book() {
+  mount_card();
+  const std::string id = put_cover_book(100, 1);
+  read_days(id.c_str(), 5, 30);
+  hal::clock::set(T0);
+  nr::Book b;
+  TEST_ASSERT_TRUE(nr::latest(&b));
+  nr::Data d;
+  nr::fill(&d, b, T0);
+  TEST_ASSERT_EQUAL_STRING("Finished Date", d.fig[6].label);
+  TEST_ASSERT_EQUAL_STRING("Nov 13", d.fig[6].value);
+  TEST_ASSERT_EQUAL_STRING("0m", d.fig[1].value);
+  TEST_ASSERT_EQUAL_STRING("100%", d.fig[2].value);
+  nr_on();
+  sh::library_screen.enter();
+  sh::library_screen.draw();
+  check_golden("nowreading_finished");
+  sh::library_screen.leave();
+}
+
+void test_nowreading_reader_buckets() {
+  TEST_ASSERT_EQUAL_STRING("Morning", nr::tod_name(R::kMorning));
+  TEST_ASSERT_EQUAL_STRING("Afternoon", nr::tod_name(R::kAfternoon));
+  TEST_ASSERT_EQUAL_STRING("Evening", nr::tod_name(R::kEvening));
+  TEST_ASSERT_EQUAL_STRING("Night", nr::tod_name(R::kNight));
+  char s[16];
+  nr::format_duration(45 * 60, s, sizeof s);
+  TEST_ASSERT_EQUAL_STRING("45m", s);
+  nr::format_duration(3600 + 5 * 60, s, sizeof s);
+  TEST_ASSERT_EQUAL_STRING("1h 05m", s);
+}
+
+void test_nowreading_night_reader_golden() {
+  mount_card();
+  const std::string id = put_cover_book(55, 0);
+  for (int d = 6; d >= 0; d--) {  // nightly reading at 22:00
+    const int64_t start = T0 - (int64_t)d * 86400 + 10 * 3600;
+    for (int i = 0; i < 25; i++) R::on_page_turn(id.c_str(), start + 60 * i);
+    R::on_leave(start + 60 * 24 + 30);
+  }
+  nr_on();
+  sh::library_screen.enter();
+  sh::library_screen.draw();
+  check_golden("nowreading_night");
+  sh::library_screen.leave();
+}
+
+void test_nowreading_not_used_without_a_book_or_when_the_file_is_gone() {
+  mount_card();
+  nr_on();
+  sh::library_screen.enter();  // no state files at all
+  TEST_ASSERT_FALSE(sh::library_now_reading());
+  sh::library_screen.leave();
+  put_state("/books/ghost.epub", 5, "Ghost", (long)(T0 - 10), 30);  // state, but no book file
+  sh::library_screen.enter();
+  TEST_ASSERT_FALSE(sh::library_now_reading());
+  sh::library_screen.leave();
+}
+
+void test_nowreading_keys() {
+  mount_card();
+  put_cover_book(40);
+  nr_on();
+  sh::library_set_open_handler(on_open);
+  sh::push(&sh::home_screen);
+  sh::push(&sh::library_screen);
+  TEST_ASSERT_TRUE(sh::library_now_reading());
+  // Read (Right): resumes the book
+  press(Key::Right);
+  TEST_ASSERT_EQUAL_STRING("/books/cover_book.epub", g_opened.c_str());
+  g_opened.clear();
+  // Menu (Back): opens the book too (the reader then opens its menu)
+  press(Key::Back);
+  TEST_ASSERT_EQUAL_STRING("/books/cover_book.epub", g_opened.c_str());
+  TEST_ASSERT_TRUE(sh::library_now_reading());
+  // Browse (Ok): the full list, Back returns to Now Reading, holding Back leaves
+  press(Key::Ok);
+  TEST_ASSERT_FALSE(sh::library_now_reading());
+  TEST_ASSERT_EQUAL(1, sh::library_count());
+  press(Key::Back);
+  TEST_ASSERT_TRUE(sh::library_now_reading());
+  TEST_ASSERT_EQUAL(2, sh::stack().depth());
+  // Settings (Left)
+  press(Key::Left);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
+  sh::stack().pop();  // back to the library: enter() shows Now Reading again
+  TEST_ASSERT_TRUE(sh::library_now_reading());
+  sh::library_screen.key(Key::Back, true);  // hold Back: Home
+  TEST_ASSERT_EQUAL(1, sh::stack().depth());
+}
+
+void test_nowreading_hint_bar_says_menu_browse_settings_read() {
+  mount_card();
+  put_cover_book(40);
+  nr_on();
+  sh::library_screen.enter();
+  ui::chrome::rec::set_hook([](const ui::chrome::rec::Event& e) {
+    static const char* const want[4] = {"menu", "browse", "settings", "read"};
+    if (e.kind == ui::chrome::rec::Kind::Hint) TEST_ASSERT_EQUAL_STRING(want[e.anchor], e.text);
+  });
+  sh::library_screen.draw();
+  ui::chrome::rec::set_hook(nullptr);
+  sh::library_screen.leave();
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_scan_recursive_sorted_recent_first);
@@ -529,5 +742,14 @@ int main() {
   RUN_TEST(test_search_opens_the_filtered_book_and_back_leaves_after_clearing);
   RUN_TEST(test_search_cancel_keeps_the_list_and_empty_submit_clears);
   RUN_TEST(test_search_filter_of_500_books_feeds_the_watchdog_and_boosts);
+  RUN_TEST(test_nowreading_opens_first_with_cover_chapter_and_estimates);
+  RUN_TEST(test_nowreading_figures);
+  RUN_TEST(test_nowreading_without_data_shows_dashes_and_placeholder);
+  RUN_TEST(test_nowreading_finished_book);
+  RUN_TEST(test_nowreading_reader_buckets);
+  RUN_TEST(test_nowreading_night_reader_golden);
+  RUN_TEST(test_nowreading_not_used_without_a_book_or_when_the_file_is_gone);
+  RUN_TEST(test_nowreading_keys);
+  RUN_TEST(test_nowreading_hint_bar_says_menu_browse_settings_read);
   return UNITY_END();
 }

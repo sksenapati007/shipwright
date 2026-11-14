@@ -52,6 +52,13 @@ void setUp() {
                                 "broken.epub",    "encrypted.epub", "plain.txt",      "two_chapter.epub"};
   for (const char* n : names) copy_into_card(n);
   hal::host::fs_set_root(g_tmp.c_str());
+  // These suites' goldens and counts were made with the old default face; the new-install default (Serif + Normal) has
+  // its own tests. set_str writes settings.json on the card, so a later shell boot (settings::load) keeps the pins.
+  sys::settings::set_str("reader.font", "mono");
+  sys::settings::set_str("reader.spacing", "roomy");
+  hal::fs::mount();
+  hal::fs::mkdirs("/data");
+  sys::settings::save();
   TEST_ASSERT_TRUE(hal::fs::mount());
 }
 void tearDown() {
@@ -485,9 +492,10 @@ void test_settings_select_layout() {
 }
 
 void test_settings_select_face_and_spacing() {
+  sys::settings::reset();  // unset = built-in defaults (serif / normal), same as the Settings screen
   open_ok("epub3_nav.epub");
-  TEST_ASSERT_TRUE(s.mono());   // unset = built-in defaults (mono / roomy), same as the Settings screen
-  TEST_ASSERT_TRUE(s.roomy());
+  TEST_ASSERT_FALSE(s.mono());
+  TEST_ASSERT_FALSE(s.roomy());
   s.close();
   sys::settings::set_str("reader.font", "Mono");
   sys::settings::set_str("reader.spacing", "roomy");

@@ -5,6 +5,7 @@ import { Icon } from '../../lib/icon';
 import { registerPanel } from '../../lib/panels';
 import { appStore } from '../../lib/store';
 import { windowAround, MAX_EVENTS } from '../../lib/ics';
+import { GoogleGuideLink } from '../../lib/google-guide';
 import { clientIdOk, currentToken, fetchEvents, GoogleAuthError, signIn, signOut } from '../../lib/google';
 import { getClient, useConnection } from '../device/connection';
 import { icsProblem, importIcs, pushCalendar } from './ops';
@@ -141,6 +142,7 @@ function CalendarPanel() {
           onInput={(e) => setCid(e.currentTarget.value)}
         />
       </div>
+      <GoogleGuideLink clientId={cid} />
       <div class="row">
         <button
           class="btn"

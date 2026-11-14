@@ -22,8 +22,10 @@ const char* message();  // transient note under the list
 void reset();
 
 // Shell hook: call from the main loop while awake. When pages.auto is on, a topic is configured and 15 minutes have
-// passed since the last check, joins a remembered network, delivers queued answers and polls. Returns the number of
-// new pages (0 when nothing ran). Never blocks longer than one poll.
+// passed since the last check it runs the check ONE STEP per call: join a remembered network (up to 6 s), deliver one
+// queued answer per call, then poll. Returns the number of new pages on the polling step (0 otherwise). A call never waits
+// for more than one network exchange. While a book is open in the reader or a ship is running the check does not start
+// (it stays due) and one in progress is dropped with the radio released.
 int background_tick();
 
 }  // namespace pages

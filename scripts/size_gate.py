@@ -6,7 +6,7 @@ Usage: size_gate.py <firmware.bin> [--elf <firmware.elf>] [--no-elf] | size_gate
        size_gate.py <firmware.bin> --record-facts      (also rewrites the static-RAM block of docs/BUILD-FACTS.md)
 The image limit is read from firmware/src/budget.h (IMAGE_SIZE_GATE) so there is one source.
 Static RAM (Phase 5.5b): the ELF defaults to firmware.elf beside the .bin; its section sizes come from the toolchain
-`size -A`. Internal DRAM (.dram0.data + .dram0.bss) must stay <= DRAM_MAX and IRAM code (.iram0.text) <= IRAM_MAX, which
+`size -A`. Internal DRAM (.dram0.data + .dram0.bss) must stay <= DRAM_MAX - DRAM_MARGIN_MIN (130000 - 4000) and IRAM code (.iram0.text) <= IRAM_MAX, which
 leaves the rest of the ~320 KB internal SRAM to the heap, the stacks, Wi-Fi/BLE and TLS (budget.h 1.6). The size tool:
 $SIZE_TOOL, else the PlatformIO xtensa toolchain, else xtensa-esp32s3-elf-size on PATH.
 """
@@ -21,7 +21,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUDGET_H = os.path.join(ROOT, "firmware", "src", "budget.h")
 EXPECTED = 5767168  # 0x640000 - 768 KiB
-DRAM_MAX = 140000   # .dram0.data + .dram0.bss, bytes
+DRAM_MAX = 130000   # .dram0.data + .dram0.bss, bytes. Was 140000; the user lowered it to 130000 in Phase 8.5 (N6)
+DRAM_MARGIN_MIN = 4000  # the gate also fails when DRAM is within this many bytes of DRAM_MAX (head-room for the heap, Wi-Fi/BLE, TLS)
 IRAM_MAX = 120000   # .iram0.text, bytes. Was 100000; Phase 6 BLE (NimBLE + BT controller/PHY ISR code from the prebuilt core, whose sdkconfig is fixed) lifts it to ~105000. ESP32-S3 has 400 KB of IRAM/SRAM0, so 120000 leaves room.
 FACTS = os.path.join(ROOT, "docs", "BUILD-FACTS.md")
 FACTS_BEGIN = "<!-- static-ram:begin (written by scripts/size_gate.py --record-facts) -->"
@@ -77,7 +78,7 @@ def ram_numbers(sections):
     return sections[".dram0.data"] + sections[".dram0.bss"], sections[".iram0.text"]
 
 
-def check_ram(sections, dram_max=DRAM_MAX, iram_max=IRAM_MAX):
+def check_ram(sections, dram_max=DRAM_MAX, iram_max=IRAM_MAX, margin_min=DRAM_MARGIN_MIN):
     nums = ram_numbers(sections)
     if nums is None:
         print("size_gate: FAIL: ELF has no .dram0.data / .dram0.bss / .iram0.text section")
@@ -87,10 +88,14 @@ def check_ram(sections, dram_max=DRAM_MAX, iram_max=IRAM_MAX):
     if dram > dram_max:
         print("size_gate: FAIL: internal DRAM (.dram0.data + .dram0.bss) %d bytes > ceiling %d (over by %d)" % (dram, dram_max, dram - dram_max))
         rc = 1
+    elif dram_max - dram < margin_min:
+        print("size_gate: FAIL: internal DRAM %d bytes leaves a margin of %d < the required %d under the ceiling %d" % (
+            dram, dram_max - dram, margin_min, dram_max))
+        rc = 1
     else:
         print("size_gate: ok: internal DRAM %d bytes <= ceiling %d (.dram0.data %d + .dram0.bss %d)" % (
             dram, dram_max, sections[".dram0.data"], sections[".dram0.bss"]))
-        print("size_gate: DRAM margin: %d bytes" % (dram_max - dram))
+        print("size_gate: DRAM margin: %d bytes (at least %d required)" % (dram_max - dram, margin_min))
     if iram > iram_max:
         print("size_gate: FAIL: IRAM text (.iram0.text) %d bytes > ceiling %d (over by %d)" % (iram, iram_max, iram - iram_max))
         rc = 1
@@ -141,7 +146,7 @@ def record_facts(elf_path, tool=None):
         "| Internal DRAM | `.dram0.data` %d + `.dram0.bss` %d | %d | %d |" % (sec[".dram0.data"], sec[".dram0.bss"], dram, DRAM_MAX),
         "| IRAM code | `.iram0.text` | %d | %d |" % (iram, IRAM_MAX),
         "",
-        "DRAM margin: %d bytes (ceiling %d minus %d)." % (DRAM_MAX - dram, DRAM_MAX, dram),
+        "DRAM margin: %d bytes (ceiling %d minus %d; the gate requires at least %d)." % (DRAM_MAX - dram, DRAM_MAX, dram, DRAM_MARGIN_MIN),
         "",
         "`scripts/size_gate.py` fails the build over either ceiling. Re-record with `python3 scripts/size_gate.py "
         "firmware/.pio/build/x4c/firmware.bin --record-facts`.",
@@ -171,7 +176,9 @@ def self_test_ram():
     if ok.get(".dram0.data") != 100 or ok.get(".dram0.bss") != 200 or ok.get(".iram0.text") != 300 or "Total" in ok:
         fails.append("parse")
     cases = [  # name, sections, want
-        ("ram at both ceilings", parse_sections(_sizes_text(40000, DRAM_MAX - 40000, IRAM_MAX)), 0),
+        ("ram at the margin and the iram ceiling", parse_sections(_sizes_text(40000, DRAM_MAX - DRAM_MARGIN_MIN - 40000, IRAM_MAX)), 0),
+        ("dram one inside the margin", parse_sections(_sizes_text(40000, DRAM_MAX - DRAM_MARGIN_MIN - 40000 + 1, 1000)), 1),
+        ("dram at the ceiling", parse_sections(_sizes_text(40000, DRAM_MAX - 40000, 1000)), 1),
         ("dram one over", parse_sections(_sizes_text(40000, DRAM_MAX - 40000 + 1, 1000)), 1),
         ("iram one over", parse_sections(_sizes_text(1000, 1000, IRAM_MAX + 1)), 1),
         ("both over", parse_sections(_sizes_text(DRAM_MAX, 1, IRAM_MAX + 1)), 1),
@@ -191,7 +198,7 @@ def self_test_ram():
             return t
         if check_elf(elf, tool("good", _sizes_text(30000, 50000, 50000))) != 0:
             fails.append("tool good")
-        if check_elf(elf, tool("fat", _sizes_text(30000, 120000, 50000))) != 1:
+        if check_elf(elf, tool("fat", _sizes_text(30000, 110000, 50000))) != 1:
             fails.append("tool fat dram")
         if check_elf(elf, tool("hot", _sizes_text(30000, 50000, IRAM_MAX + 20000))) != 1:
             fails.append("tool fat iram")

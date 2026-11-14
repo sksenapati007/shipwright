@@ -727,8 +727,8 @@ void test_secret_set_del_and_rules() {
                            "\"token\":\"ghp_SECRET\",\"added\":1760000000}";
   expect_ok(ask(hsync::kSecretSet, 1, "{\"name\":\"acct.github\",\"value\":" + acct + "}"));
   TEST_ASSERT_EQUAL_STRING(acct.c_str(), kv_get("acct.github").c_str());
-  expect_ok(ask(hsync::kSecretSet, 2, "{\"value\":{\"x\":1},\"name\":\"pages\"}"));  // member order does not matter
-  TEST_ASSERT_EQUAL_STRING("{\"x\":1}", kv_get("pages").c_str());
+  expect_ok(ask(hsync::kSecretSet, 2, "{\"value\":{\"topic\":\"sw-abc\"},\"name\":\"pages\"}"));  // member order does not matter
+  TEST_ASSERT_EQUAL_STRING("{\"topic\":\"sw-abc\"}", kv_get("pages").c_str());
   // bad names
   for (const char* n : {"acct.", "acct.UP", "wifi.9", "other", "acct.has space", "../x"})
     expect_err(ask(hsync::kSecretSet, 3, std::string("{\"name\":\"") + n + "\",\"value\":{}}"), "bad_request");
@@ -749,8 +749,8 @@ void test_secret_set_del_and_rules() {
 void test_secret_value_size_limit_384() {
   start();
   auto make = [](size_t total) {
-    // {"token":"aaaa..."} padded to exactly `total` bytes
-    std::string pre = "{\"token\":\"", post = "\"}";
+    // {"hosts":["h.io"],"token":"aaaa..."} padded to exactly `total` bytes
+    std::string pre = "{\"hosts\":[\"h.io\"],\"token\":\"", post = "\"}";
     return pre + std::string(total - pre.size() - post.size(), 'a') + post;
   };
   const std::string ok = make(384), big = make(385);
@@ -762,7 +762,7 @@ void test_secret_value_size_limit_384() {
 
 void test_secret_set_across_small_mtu_frames() {
   start(23);  // 16 bytes per frame: a 300 byte request is 19 frames
-  const std::string val = "{\"token\":\"" + std::string(270, 'q') + "\"}";
+  const std::string val = "{\"hosts\":[\"h.io\"],\"token\":\"" + std::string(270, 'q') + "\"}";
   expect_ok(ask(hsync::kSecretSet, 1, "{\"name\":\"acct.multi\",\"value\":" + val + "}"));
   TEST_ASSERT_EQUAL_STRING(val.c_str(), kv_get("acct.multi").c_str());
 }
@@ -782,10 +782,10 @@ void test_overlong_control_message_is_refused_and_server_recovers() {
 void test_secret_set_kv_full_is_no_space() {
   start();
   H::kv_set_limit(1);
-  expect_ok(ask(hsync::kSecretSet, 1, "{\"name\":\"pages\",\"value\":{\"base\":\"https://ntfy.sh\"}}"));
-  expect_err(ask(hsync::kSecretSet, 2, "{\"name\":\"acct.one\",\"value\":{\"token\":\"t\"}}"), "no_space");
+  expect_ok(ask(hsync::kSecretSet, 1, "{\"name\":\"pages\",\"value\":{\"topic\":\"t1\",\"base\":\"https://ntfy.sh\"}}"));
+  expect_err(ask(hsync::kSecretSet, 2, "{\"name\":\"acct.one\",\"value\":{\"hosts\":[\"h.io\"],\"token\":\"t\"}}"), "no_space");
   // updating the existing key still works with the table full
-  expect_ok(ask(hsync::kSecretSet, 3, "{\"name\":\"pages\",\"value\":{\"base\":\"https://other\"}}"));
+  expect_ok(ask(hsync::kSecretSet, 3, "{\"name\":\"pages\",\"value\":{\"topic\":\"t1\",\"base\":\"https://other\"}}"));
 }
 
 void test_secret_wifi_roundtrips_through_secrets_module() {
@@ -800,6 +800,58 @@ void test_secret_wifi_roundtrips_through_secrets_module() {
   expect_err(ask(hsync::kSecretSet, 3, "{\"name\":\"wifi.4\",\"value\":{\"ssid\":\"x\",\"psk\":\"short\"}}"), "bad_request");
   expect_err(ask(hsync::kSecretSet, 3, "{\"name\":\"wifi.4\",\"value\":{\"psk\":\"hunter2hunter2\"}}"), "bad_request");
   TEST_ASSERT_EQUAL_STRING("<none>", kv_get("wifi.4").c_str());
+}
+
+// Phase 8.5 (N4): SECRET_SET enforces the rules of sys::secrets for accounts and the Pages setup.
+static std::string acct_json(const char* host, const char* token) {
+  return std::string("{\"label\":\"L\",\"hosts\":[\"") + host + "\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \",\"token\":\"" + token +
+         "\"}";
+}
+void test_secret_set_account_rules_match_sys_secrets() {
+  start();
+  // missing or empty token, missing or empty hosts
+  expect_err(ask(hsync::kSecretSet, 1, "{\"name\":\"acct.a\",\"value\":{\"hosts\":[\"h.io\"]}}"), "bad_request");
+  expect_err(ask(hsync::kSecretSet, 2, "{\"name\":\"acct.a\",\"value\":{\"hosts\":[\"h.io\"],\"token\":\"\"}}"), "bad_request");
+  expect_err(ask(hsync::kSecretSet, 3, "{\"name\":\"acct.a\",\"value\":{\"token\":\"t\"}}"), "bad_request");
+  expect_err(ask(hsync::kSecretSet, 4, "{\"name\":\"acct.a\",\"value\":{\"hosts\":[],\"token\":\"t\"}}"), "bad_request");
+  expect_err(ask(hsync::kSecretSet, 5, "{\"name\":\"acct.a\",\"value\":{\"hosts\":\"h.io\",\"token\":\"t\"}}"), "bad_request");
+  TEST_ASSERT_EQUAL_STRING("<none>", kv_get("acct.a").c_str());
+  TEST_ASSERT_EQUAL(0, sys::secrets::acct_count());
+  // six accounts fit, the seventh is refused, an update of an existing one still works
+  const char* names[] = {"a1", "a2", "a3", "a4", "a5", "a6"};
+  for (int i = 0; i < 6; i++)
+    expect_ok(ask(hsync::kSecretSet, (uint16_t)(10 + i), std::string("{\"name\":\"acct.") + names[i] + "\",\"value\":" + acct_json("h.io", "tok") + "}"));
+  TEST_ASSERT_EQUAL(6, sys::secrets::acct_count());
+  const Msg m7 = ask(hsync::kSecretSet, 20, "{\"name\":\"acct.a7\",\"value\":" + acct_json("h.io", "tok") + "}");
+  expect_err(m7, "bad_request");
+  TEST_ASSERT_TRUE(m7.payload.find("Six accounts") != std::string::npos);
+  TEST_ASSERT_EQUAL_STRING("<none>", kv_get("acct.a7").c_str());
+  expect_ok(ask(hsync::kSecretSet, 21, "{\"name\":\"acct.a3\",\"value\":" + acct_json("other.io", "newtok") + "}"));
+  TEST_ASSERT_TRUE(kv_get("acct.a3").find("newtok") != std::string::npos);
+  TEST_ASSERT_EQUAL(6, sys::secrets::acct_count());
+  // deleting one makes room again
+  expect_ok(ask(hsync::kSecretDel, 22, "{\"name\":\"acct.a1\"}"));
+  expect_ok(ask(hsync::kSecretSet, 23, "{\"name\":\"acct.a7\",\"value\":" + acct_json("h.io", "tok") + "}"));
+}
+
+void test_secret_set_pages_checks_topic_server_and_key() {
+  start();
+  const std::string key = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";  // 32 bytes, base64url
+  expect_ok(ask(hsync::kSecretSet, 1, "{\"name\":\"pages\",\"value\":{\"topic\":\"sw-abc123\",\"key\":\"" + key + "\"}}"));
+  expect_ok(ask(hsync::kSecretSet, 2, "{\"name\":\"pages\",\"value\":{\"topic\":\"sw-abc123\",\"base\":\"https://ntfy.example.com\"}}"));
+  expect_err(ask(hsync::kSecretSet, 3, "{\"name\":\"pages\",\"value\":{\"base\":\"https://ntfy.sh\"}}"), "bad_request");       // no topic
+  expect_err(ask(hsync::kSecretSet, 4, "{\"name\":\"pages\",\"value\":{\"topic\":\"has space\"}}"), "bad_request");
+  expect_err(ask(hsync::kSecretSet, 5, "{\"name\":\"pages\",\"value\":{\"topic\":\"t\",\"base\":\"ftp://x\"}}"), "bad_request");
+  expect_err(ask(hsync::kSecretSet, 6, "{\"name\":\"pages\",\"value\":{\"topic\":\"t\",\"key\":\"short\"}}"), "bad_request");
+  // the refused ones changed nothing: the last good value is still there, without a key
+  TEST_ASSERT_TRUE(kv_get("pages").find("ntfy.example.com") != std::string::npos);
+  // a stored key is never listed
+  expect_ok(ask(hsync::kSecretSet, 7, "{\"name\":\"pages\",\"value\":{\"topic\":\"sw-abc123\",\"key\":\"" + key + "\"}}"));
+  const Msg l = ask(hsync::kSecretList, 8, "{}");
+  expect_ok(l);
+  TEST_ASSERT_TRUE(l.payload.find(key) == std::string::npos);
+  TEST_ASSERT_TRUE(l.payload.find("key") == std::string::npos);
+  TEST_ASSERT_TRUE(l.payload.find("sw-abc123") == std::string::npos);
 }
 
 void test_secret_list_never_echoes_tokens() {
@@ -1002,6 +1054,8 @@ int main() {
   RUN_TEST(test_overlong_control_message_is_refused_and_server_recovers);
   RUN_TEST(test_secret_set_kv_full_is_no_space);
   RUN_TEST(test_secret_wifi_roundtrips_through_secrets_module);
+  RUN_TEST(test_secret_set_account_rules_match_sys_secrets);
+  RUN_TEST(test_secret_set_pages_checks_topic_server_and_key);
   RUN_TEST(test_secret_list_never_echoes_tokens);
   RUN_TEST(test_secret_list_empty);
   RUN_TEST(test_time_sets_clock_and_timezone);

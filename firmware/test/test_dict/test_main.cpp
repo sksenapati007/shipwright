@@ -14,6 +14,7 @@
 #include "apps/shell.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
+#include "hal/fs.h"
 #include "hal/host/hooks.h"
 #include "reader/dict.h"
 #include "sys/settings.h"
@@ -61,6 +62,13 @@ void setUp() {
   TEST_ASSERT_NOT_NULL(d);
   g_tmp = d;
   hal::host::fs_set_root(g_tmp.c_str());
+  // These suites' goldens and counts were made with the old default face; the new-install default (Serif + Normal) has
+  // its own tests. set_str writes settings.json on the card, so a later shell boot (settings::load) keeps the pins.
+  sys::settings::set_str("reader.font", "mono");
+  sys::settings::set_str("reader.spacing", "roomy");
+  hal::fs::mount();
+  hal::fs::mkdirs("/data");
+  sys::settings::save();
   TEST_ASSERT_TRUE(hal::fs::mount());
 }
 void tearDown() {

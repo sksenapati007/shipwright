@@ -3,11 +3,13 @@
 #include "lua/ship_screen.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "apps/connections.h"
 #include "apps/settings.h"
 #include "apps/shell.h"
+#include "gfx/sbm.h"
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
@@ -70,7 +72,52 @@ const char* key_name(input::Key k) {
   }
 }
 
+// ui.picture(name): /ships/art/<name>.sbm, read on demand into one heap buffer that is freed when the ship closes.
+// ponytail: one picture cached at a time (the render pass asks for the same name twice, measure then draw; a frame with
+// two different pictures re-reads the card for each), no dithering or scaling; upgrade path: a small LRU in PSRAM.
+uint8_t* g_pic = nullptr;
+size_t g_pic_cap = 0;
+char g_pic_name[48] = {0};
+gfx::Sbm g_pic_sbm;
+bool g_pic_ok = false;
+
+void pic_free() {
+  if (g_pic) hal::power::psram_free_block(g_pic);
+  g_pic = nullptr;
+  g_pic_cap = 0;
+  g_pic_name[0] = 0;
+  g_pic_ok = false;
+}
+
+const gfx::Sbm* load_picture(const char* name) {
+  if (!name || !*name) return nullptr;
+  if (g_pic_name[0] && !strcmp(name, g_pic_name)) return g_pic_ok ? &g_pic_sbm : nullptr;
+  g_pic_ok = false;
+  snprintf(g_pic_name, sizeof g_pic_name, "%s", name);
+  if (strlen(name) >= sizeof g_pic_name || strchr(name, '/') || strchr(name, '.')) return nullptr;
+  char path[96];
+  snprintf(path, sizeof path, "/ships/art/%s.sbm", name);
+  hal::fs::File* f = hal::fs::open(path, "r");
+  if (!f) return nullptr;
+  const size_t sz = hal::fs::size(f);
+  if (sz < (size_t)gfx::SBM_HEADER || sz > gfx::sbm_size(gfx::SBM_MAX_W, gfx::SBM_MAX_H)) {
+    hal::fs::close(f);
+    return nullptr;
+  }
+  if (sz > g_pic_cap) {
+    if (g_pic) hal::power::psram_free_block(g_pic);
+    g_pic = nullptr;
+    g_pic = (uint8_t*)hal::power::psram_alloc(sz);  // plan 1.6: app-owned large buffers go to PSRAM explicitly
+    g_pic_cap = g_pic ? sz : 0;
+  }
+  const bool read_ok = g_pic && hal::fs::read(f, g_pic, sz) == sz;
+  hal::fs::close(f);
+  g_pic_ok = read_ok && gfx::sbm_parse(g_pic, sz, &g_pic_sbm);
+  return g_pic_ok ? &g_pic_sbm : nullptr;
+}
+
 void shut() {
+  pic_free();
   api::close();
   g_dl.release();
   g_live = false;
@@ -91,6 +138,8 @@ void enter() {
       return;
     }
     api::set_tz(apps::shell::load_tz());
+    ui::set_picture_loader(load_picture);
+    pic_free();
     load_title(g_path);
     api::open(g_path);  // a failure latches api::failed(); draw() shows the error
     g_live = true;

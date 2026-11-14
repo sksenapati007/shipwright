@@ -317,21 +317,21 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   TEST_ASSERT_TRUE(sh::home_ship_count() >= 2);
   TEST_ASSERT_EQUAL(0, sh::home_selected());
   TEST_ASSERT_EQUAL(0, sh::home_pin_count());
-  next_to("Transfer");
-  const int transfer_pos = sh::home_selected();
-  TEST_ASSERT_TRUE(transfer_pos > 3);
+  next_to("Weather");
+  const int weather_pos = sh::home_selected();
+  TEST_ASSERT_TRUE(weather_pos > 3);
   tap(hal::input::Right);  // pin: it moves to the top and the selection follows
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
   TEST_ASSERT_EQUAL(0, sh::home_selected());
   char pins[64];
   sys::settings::get_str("home.pins", pins, sizeof pins);
-  TEST_ASSERT_EQUAL_STRING("Transfer", pins);
-  // Pin a ship too: it goes below Transfer in pin order.
+  TEST_ASSERT_EQUAL_STRING("Weather", pins);
+  // Pin a ship too: it goes below Weather in pin order.
   for (int i = 0; i < sh::home_builtin_count(); i++) tap(hal::input::Next);  // the other built-ins, then the first ship
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(2, sh::home_pin_count());
   TEST_ASSERT_EQUAL(1, sh::home_selected());
-  tap(hal::input::Prev);  // scroll back up so both pinned rows (Transfer, then the ship) are on the panel
+  tap(hal::input::Prev);  // scroll back up so both pinned rows (Weather, then the ship) are on the panel
   TEST_ASSERT_EQUAL(0, sh::home_selected());
   check_golden("home_pinned");
   tap(hal::input::Next);  // the ship is selected again for the rest of the test
@@ -340,14 +340,14 @@ void test_home_lists_builtins_then_ships_and_right_pins() {
   sys::settings::reset();
   TEST_ASSERT_TRUE(sys::settings::load());
   sys::settings::get_str("home.pins", pins, sizeof pins);
-  TEST_ASSERT_NOT_NULL(strstr(pins, "Transfer|"));
-  // Unpin the ship (selected): back to one pin; Ok on Transfer still opens it.
+  TEST_ASSERT_NOT_NULL(strstr(pins, "Weather|"));
+  // Unpin the ship (selected): back to one pin; Ok on Weather still opens it.
   tap(hal::input::Right);
   TEST_ASSERT_EQUAL(1, sh::home_pin_count());
   TEST_ASSERT_EQUAL(sh::home_builtin_count(), sh::home_selected());
   for (int i = 0; i < sh::home_builtin_count(); i++) tap(hal::input::Prev);
   tap(hal::input::Ok);
-  TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::weather_screen);
 }
 
 void test_pins_are_capped_at_eight() {
@@ -377,25 +377,25 @@ void test_settings_reader_keys_default_and_cycle() {
   step(3);
   char v[16];
   sys::settings::get_str("reader.font", v, sizeof v);
-  TEST_ASSERT_TRUE(strcmp(v, "serif") != 0);  // default Mono
+  TEST_ASSERT_EQUAL_STRING("serif", v);  // default Serif
   sys::settings::get_str("reader.spacing", v, sizeof v);
-  TEST_ASSERT_TRUE(strcmp(v, "normal") != 0);  // default Roomy
+  TEST_ASSERT_EQUAL_STRING("normal", v);  // default Normal
   open_settings();
   for (int i = 0; i < 7; i++) tap(hal::input::Next);  // Font (after Invert colours, Button layout)
   tap(hal::input::Ok);
   sys::settings::get_str("reader.font", v, sizeof v);
-  TEST_ASSERT_EQUAL_STRING("serif", v);
+  TEST_ASSERT_EQUAL_STRING("mono", v);
   tap(hal::input::Next);  // Line spacing
   tap(hal::input::Ok);
   sys::settings::get_str("reader.spacing", v, sizeof v);
-  TEST_ASSERT_EQUAL_STRING("normal", v);
+  TEST_ASSERT_EQUAL_STRING("roomy", v);
   sys::settings::reset();
   TEST_ASSERT_TRUE(sys::settings::load());
   sys::settings::get_str("reader.font", v, sizeof v);
-  TEST_ASSERT_EQUAL_STRING("serif", v);
-  tap(hal::input::Ok);  // Line spacing back to roomy
+  TEST_ASSERT_EQUAL_STRING("mono", v);  // the changed value was saved
+  tap(hal::input::Ok);  // Line spacing back to normal
   sys::settings::get_str("reader.spacing", v, sizeof v);
-  TEST_ASSERT_EQUAL_STRING("roomy", v);
+  TEST_ASSERT_EQUAL_STRING("normal", v);
 }
 
 void test_settings_invert_and_layout_rows() {
@@ -415,11 +415,20 @@ void test_settings_invert_and_layout_rows() {
   input::set_layout(input::Layout::Default);
 }
 
+// Home > Connect > the item at `idx` of the Connect list (News 0, Pages 1, Messages 2, Companion 3, Gmail 4, Drive 5,
+// Connections 6, Wi-Fi 7, Transfer 8, Harbor 9); leaves the Ok press on that item to the caller.
+static void connect_to(int idx) {
+  next_to("Connect");
+  tap(hal::input::Ok);
+  TEST_ASSERT_TRUE(sh::stack().top() != &sh::home_screen);
+  for (int i = 0; i < idx; i++) tap(hal::input::Next);
+}
+
 void test_transfer_usb_drive_is_reachable_from_home() {
   sh::boot();
   step(3);
   hal::net::wifi_on();
-  next_to("Transfer");
+  connect_to(8);  // Transfer
   tap(hal::input::Ok);  // Transfer
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::transfer_screen);
   check_golden("transfer");
@@ -442,9 +451,10 @@ void test_transfer_needs_a_card() {
   use_card(false);
   sh::boot();
   step(3);
-  next_to("Transfer");
+  connect_to(8);  // Transfer
+  const ui::Screen* connect = sh::stack().top();
   tap(hal::input::Ok);
-  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+  TEST_ASSERT_TRUE(sh::stack().top() == connect);  // needs the card: stays on the Connect list
 }
 
 void test_settings_change_persists_to_the_card() {

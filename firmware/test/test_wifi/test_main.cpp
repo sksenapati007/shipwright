@@ -298,6 +298,22 @@ void test_join_via_keyboard_and_save() {
   }
 }
 
+// The password is never drawn in clear: dots, with the last typed character visible for about a second.
+void test_password_is_masked_and_last_character_fades() {
+  fake_aps();
+  open_screen();
+  select_row("HomeNet");
+  press(Key::Ok);
+  type("hunter22x");
+  sh::wifi_screen.draw();
+  check_golden("wifi_password_masked");  // eight dots and the x
+  H::advance_ms(1200);
+  sh::wifi_screen.tick();  // the reveal ran out: the screen asks for a redraw
+  sh::wifi_screen.draw();
+  check_golden("wifi_password_masked_hidden");  // nine dots
+  TEST_ASSERT_EQUAL(W::Phase::Password, W::phase());
+}
+
 void test_wrong_password_not_saved() {
   fake_aps();
   H::net_set_join_result(false);
@@ -470,6 +486,7 @@ int main() {
   RUN_TEST(test_pick_strongest_remembered);
   RUN_TEST(test_scan_sorted_by_rssi_golden);
   RUN_TEST(test_join_via_keyboard_and_save);
+  RUN_TEST(test_password_is_masked_and_last_character_fades);
   RUN_TEST(test_wrong_password_not_saved);
   RUN_TEST(test_short_password_rejected_in_keyboard);
   RUN_TEST(test_saved_network_joins_without_keyboard);

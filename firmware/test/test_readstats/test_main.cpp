@@ -385,6 +385,170 @@ void test_screen_closes_an_idle_session_on_enter() {
   TEST_ASSERT_EQUAL(1, lines(log_text()));
 }
 
+// ------------------------------------------------------------------------------------------ Phase 8.5 figures
+static void put_state(const char* id, int pct) {
+  char js[160];
+  snprintf(js, sizeof js, "{\"v\":1,\"path\":\"/books/%s.epub\",\"title\":\"T\",\"pct\":%d,\"updated\":1,\"marks\":[]}", id, pct);
+  sys::fsutil::write_atomic((std::string("/data/books/") + id + "/state.json").c_str(), js, strlen(js));
+}
+
+void test_time_of_day_buckets() {
+  read_session("aaaaaaaa", DAY0 + 6 * 3600, 3);    // 06:00 morning, 150 s
+  read_session("aaaaaaaa", DAY0 + 13 * 3600, 4);   // afternoon, 210 s
+  read_session("aaaaaaaa", DAY0 + 18 * 3600, 5);   // evening, 270 s
+  read_session("aaaaaaaa", DAY0 + 23 * 3600, 2);   // night, 90 s
+  read_session("aaaaaaaa", DAY0 + 2 * 3600, 6);    // 02:00 is night too, 330 s
+  const R::Stats st = stats();
+  TEST_ASSERT_EQUAL(150, st.tod_s[R::kMorning]);
+  TEST_ASSERT_EQUAL(210, st.tod_s[R::kAfternoon]);
+  TEST_ASSERT_EQUAL(270, st.tod_s[R::kEvening]);
+  TEST_ASSERT_EQUAL(90 + 330, st.tod_s[R::kNight]);
+  TEST_ASSERT_EQUAL(R::kNight, R::top_tod(st));
+}
+
+void test_a_session_over_a_bucket_edge_is_split() {
+  const int64_t s = DAY0 + 11 * 3600 + 58 * 60;  // 11:58
+  R::on_page_turn("aaaaaaaa", s);
+  R::on_page_turn("aaaaaaaa", s + 100);
+  R::on_page_turn("aaaaaaaa", s + 200);
+  R::on_leave(s + 250);  // ends 12:02:10
+  const R::Stats st = stats();
+  TEST_ASSERT_EQUAL(120, st.tod_s[R::kMorning]);
+  TEST_ASSERT_EQUAL(130, st.tod_s[R::kAfternoon]);
+  TEST_ASSERT_EQUAL(250, st.total_s);
+}
+
+void test_time_of_day_follows_the_time_zone() {
+  read_session("aaaaaaaa", DAY0 + 3 * 3600, 3);  // 03:00 UTC: night; at +4 h it is 07:00, morning
+  timeutil::Tz tz;
+  tz.offset_min = 240;
+  R::Stats st;
+  TEST_ASSERT_TRUE(R::compute(T0, tz, &st));
+  TEST_ASSERT_EQUAL(150, st.tod_s[R::kMorning]);
+  TEST_ASSERT_EQUAL(0, st.tod_s[R::kNight]);
+}
+
+void test_weekday_totals_and_session_stats() {
+  read_session("aaaaaaaa", T0, 3);                       // Friday (5), 150 s
+  read_session("bbbbbbbb", T0 - 4 * 86400, 5);           // Monday (1), 270 s
+  read_session("bbbbbbbb", T0 - 12 * 86400 + 600, 2);    // the Sunday before last (0), 90 s
+  const R::Stats st = stats();
+  TEST_ASSERT_EQUAL(150, st.wd_s[5]);
+  TEST_ASSERT_EQUAL(270, st.wd_s[1]);
+  TEST_ASSERT_EQUAL(90, st.wd_s[0]);
+  TEST_ASSERT_EQUAL(0, st.wd_s[3]);
+  TEST_ASSERT_EQUAL(3, st.sessions);
+  TEST_ASSERT_EQUAL(510 / 3, st.avg_session_s);
+  TEST_ASSERT_EQUAL(2, st.books);
+}
+
+void test_books_finished_come_from_state_json() {
+  read_session("aaaaaaaa", T0, 3);
+  read_session("bbbbbbbb", T0 + 1000, 3);
+  read_session("cccccccc", T0 + 2000, 3);
+  put_state("aaaaaaaa", 100);
+  put_state("bbbbbbbb", 99);
+  // cccccccc has no state file
+  const R::Stats st = stats();
+  TEST_ASSERT_EQUAL(3, st.books);
+  TEST_ASSERT_EQUAL(1, st.books_finished);
+}
+
+void test_top_tod_is_minus_one_without_reading() { TEST_ASSERT_EQUAL(-1, R::top_tod(stats())); }
+
+static R::BookDetail detail(const char* id, int pct, int64_t now = T0) {
+  R::Stats st;
+  R::BookDetail bd;
+  TEST_ASSERT_TRUE(R::compute_book(now, timeutil::Tz{}, id, pct, &st, &bd));
+  return bd;
+}
+
+void test_book_detail_figures_and_estimates() {
+  // 3 days: 10 pages / 9.5 min, 6 / 5.5 min, 4 / 3.5 min on book a; another book b the same day is not counted.
+  read_session("aaaaaaaa", T0 - 2 * 86400, 10);
+  read_session("aaaaaaaa", T0 - 86400, 6);
+  read_session("aaaaaaaa", T0, 4);
+  read_session("bbbbbbbb", T0 + 4000, 30);
+  const R::BookDetail bd = detail("aaaaaaaa", 40);
+  TEST_ASSERT_TRUE(bd.found);
+  TEST_ASSERT_EQUAL(570 + 330 + 210, bd.seconds);
+  TEST_ASSERT_EQUAL(20, bd.pages);
+  TEST_ASSERT_EQUAL(3, bd.sessions);
+  TEST_ASSERT_EQUAL(3, bd.days);
+  TEST_ASSERT_EQUAL(T0 - 2 * 86400, bd.first_read);
+  TEST_ASSERT_EQUAL(1110 / 3, bd.daily_avg_s);
+  TEST_ASSERT_EQUAL(20 * 600 / 1110, bd.ppm10);  // 1.0 pages a minute
+  // left = seconds * (100 - pct) / pct
+  TEST_ASSERT_EQUAL(1110 * 60 / 40, bd.left_s);
+  const int64_t need = (bd.left_s + bd.daily_avg_s - 1) / bd.daily_avg_s;
+  TEST_ASSERT_EQUAL(T0 + need * 86400, bd.est_finish);
+  TEST_ASSERT_FALSE(bd.finished);
+}
+
+void test_book_detail_needs_data_before_estimating() {
+  read_session("aaaaaaaa", T0, 2);  // 90 s: under kEstimateMinS
+  R::BookDetail bd = detail("aaaaaaaa", 10);
+  TEST_ASSERT_TRUE(bd.found);
+  TEST_ASSERT_EQUAL(-1, bd.left_s);
+  TEST_ASSERT_EQUAL(0, bd.est_finish);
+  read_session("bbbbbbbb", T0, 10);
+  bd = detail("bbbbbbbb", 0);  // no progress yet: no estimate
+  TEST_ASSERT_EQUAL(-1, bd.left_s);
+  TEST_ASSERT_EQUAL(0, bd.est_finish);
+  bd = detail("cccccccc", 50);  // never read
+  TEST_ASSERT_FALSE(bd.found);
+  TEST_ASSERT_EQUAL(0, bd.seconds);
+}
+
+void test_book_detail_finished() {
+  read_session("aaaaaaaa", T0 - 86400, 10);
+  read_session("aaaaaaaa", T0 - 3600, 10);
+  const R::BookDetail bd = detail("aaaaaaaa", 100);
+  TEST_ASSERT_TRUE(bd.finished);
+  TEST_ASSERT_EQUAL(0, bd.left_s);
+  TEST_ASSERT_EQUAL(0, bd.est_finish);
+  TEST_ASSERT_EQUAL(bd.last_read, bd.finished_at);
+  TEST_ASSERT_TRUE(bd.finished_at > T0 - 3600);
+}
+
+void test_store_stays_bounded_with_many_books() {
+  for (int i = 0; i < 50; i++) {
+    char id[9];
+    snprintf(id, sizeof id, "%08x", 0x100 + i);
+    read_session(id, T0 - 100000 + i * 1000, 2);
+  }
+  const R::Stats st = stats();
+  TEST_ASSERT_EQUAL(50, st.books);
+  TEST_ASSERT_EQUAL(R::kTopBooks, st.ntop);
+}
+
+void test_screen_ok_goes_home() {
+  sh::stack().push(&sh::settings_screen);
+  open_stats();
+  sh::stack().top()->key(Key::Ok, false);
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+}
+
+// A busy history for the goldens: every time of day and several weekdays.
+static void seed_history() {
+  struct S { int day; int hour; int min; const char* id; };
+  const S s[] = {{-20, 7, 25, "aaaaaaaa"}, {-18, 8, 40, "aaaaaaaa"}, {-14, 21, 50, "aaaaaaaa"}, {-12, 13, 20, "bbbbbbbb"},
+                 {-9, 19, 35, "bbbbbbbb"}, {-7, 22, 60, "cccccccc"}, {-6, 7, 15, "cccccccc"}, {-5, 12, 30, "cccccccc"},
+                 {-4, 20, 45, "aaaaaaaa"}, {-3, 6, 10, "aaaaaaaa"}, {-2, 18, 55, "aaaaaaaa"}, {-1, 22, 30, "aaaaaaaa"},
+                 {0, 8, 20, "aaaaaaaa"}};
+  for (const S& x : s) read_session(x.id, DAY0 + (int64_t)x.day * 86400 + x.hour * 3600, x.min);
+  put_state("aaaaaaaa", 100);
+  put_state("bbbbbbbb", 12);
+  put_state("cccccccc", 100);
+}
+
+void test_screen_history_golden() {
+  seed_history();
+  open_stats();
+  draw();
+  check_golden("stats_history");
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_page_turns_in_a_row_form_one_session);
@@ -414,5 +578,17 @@ int main() {
   RUN_TEST(test_screen_no_card_golden);
   RUN_TEST(test_screen_back_leaves);
   RUN_TEST(test_screen_closes_an_idle_session_on_enter);
+  RUN_TEST(test_time_of_day_buckets);
+  RUN_TEST(test_a_session_over_a_bucket_edge_is_split);
+  RUN_TEST(test_time_of_day_follows_the_time_zone);
+  RUN_TEST(test_weekday_totals_and_session_stats);
+  RUN_TEST(test_books_finished_come_from_state_json);
+  RUN_TEST(test_top_tod_is_minus_one_without_reading);
+  RUN_TEST(test_book_detail_figures_and_estimates);
+  RUN_TEST(test_book_detail_needs_data_before_estimating);
+  RUN_TEST(test_book_detail_finished);
+  RUN_TEST(test_store_stays_bounded_with_many_books);
+  RUN_TEST(test_screen_ok_goes_home);
+  RUN_TEST(test_screen_history_golden);
   return UNITY_END();
 }

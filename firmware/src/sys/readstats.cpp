@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "budget.h"
 #include "hal/fs.h"
 #include "sys/fsutil.h"
 
@@ -197,15 +198,46 @@ void reset() {
   g_lines = -1;
 }
 
-bool compute(int64_t now, const timeutil::Tz& tz, Stats* out) {
+namespace {
+// Time-of-day bucket of a second-of-day, and the second-of-day where that bucket ends.
+int tod_of(int sod) {
+  const int h = sod / 3600;
+  return h >= 21 || h < 5 ? kNight : h < 12 ? kMorning : h < 17 ? kAfternoon : kEvening;
+}
+int tod_end(int sod) {
+  const int h = sod / 3600;
+  return (h < 5 ? 5 : h < 12 ? 12 : h < 17 ? 17 : h < 21 ? 21 : 24) * 3600;
+}
+
+struct BookAgg {
+  BookTotal t;
+  int64_t first = 0, last = 0;
+  std::vector<int64_t> days;  // local day of each session start (deduplicated at the end)
+};
+}  // namespace
+
+int top_tod(const Stats& st) {
+  int best = -1, bs = 0;
+  for (int i = 0; i < kTodCount; i++)
+    if (st.tod_s[i] > bs) {
+      bs = st.tod_s[i];
+      best = i;
+    }
+  return best;
+}
+
+bool compute(int64_t now, const timeutil::Tz& tz, Stats* out) { return compute_book(now, tz, nullptr, 0, out, nullptr); }
+
+bool compute_book(int64_t now, const timeutil::Tz& tz, const char* id8, int pct, Stats* out, BookDetail* detail) {
   *out = Stats{};
+  if (detail) *detail = BookDetail{};
   if (!hal::fs::mounted()) return false;
   const int64_t today = floor_div(now + timeutil::tz_offset_min(tz, now) * 60LL, 86400);
   out->weekday = (int)(((today + 4) % 7 + 7) % 7);  // day 0 (1970-01-01) was a Thursday
   std::map<int64_t, int> secs;
   std::map<int64_t, int> pages;
   std::string all;
-  std::vector<BookTotal> books;
+  std::vector<BookAgg> books;
   if (fsutil::read_file(LOG_PATH, all)) {
     each_line(all, [&](const std::string& line) {
       long long s = 0, e = 0, p = 0;
@@ -218,8 +250,12 @@ bool compute(int64_t now, const timeutil::Tz& tz, Stats* out) {
       const int64_t off = timeutil::tz_offset_min(tz, s) * 60LL;
       for (int64_t cur = s; cur < e;) {
         const int64_t day = floor_div(cur + off, 86400);
-        const int64_t seg_end = std::min(e, (day + 1) * 86400 - off);
-        secs[day] += (int)(seg_end - cur);
+        const int sod = (int)(cur + off - day * 86400);
+        const int64_t seg_end = std::min(e, day * 86400 + tod_end(sod) - off);  // day edge or time-of-day edge
+        const int n = (int)(seg_end - cur);
+        secs[day] += n;
+        out->tod_s[tod_of(sod)] += n;
+        out->wd_s[(int)(((day + 4) % 7 + 7) % 7)] += n;
         cur = seg_end;
       }
       pages[floor_div(s + off, 86400)] += (int)p;
@@ -227,16 +263,20 @@ bool compute(int64_t now, const timeutil::Tz& tz, Stats* out) {
       out->total_pages += (int)p;
       out->sessions++;
       size_t i = 0;
-      while (i < books.size() && strcmp(books[i].id8, b.c_str())) i++;
+      while (i < books.size() && strcmp(books[i].t.id8, b.c_str())) i++;
       if (i == books.size()) {
-        BookTotal bt;
-        copy_str(bt.id8, sizeof bt.id8, b.c_str());
-        books.push_back(bt);
+        BookAgg ba;
+        copy_str(ba.t.id8, sizeof ba.t.id8, b.c_str());
+        books.push_back(ba);
       }
-      books[i].seconds += (int)(e - s);
-      books[i].pages += (int)p;
-      books[i].sessions++;
-      if (!t.empty()) copy_str(books[i].title, kTitleCap, t.c_str());  // the latest title wins
+      BookAgg& ba = books[i];
+      ba.t.seconds += (int)(e - s);
+      ba.t.pages += (int)p;
+      ba.t.sessions++;
+      if (!ba.first || s < ba.first) ba.first = s;
+      if (e > ba.last) ba.last = e;
+      ba.days.push_back(floor_div(s + off, 86400));
+      if (!t.empty()) copy_str(ba.t.title, kTitleCap, t.c_str());  // the latest title wins
     });
   }
   for (int i = 0; i < 7; i++) {
@@ -254,10 +294,50 @@ bool compute(int64_t now, const timeutil::Tz& tz, Stats* out) {
     out->streak++;
     d--;
   }
+  out->avg_session_s = out->sessions ? out->total_s / out->sessions : 0;
+  out->books = (int)books.size();
+  // Finished books: the progress is only in state.json (the log has no percent). Bounded by kMaxBooksChecked reads.
+  for (size_t i = 0; i < books.size() && (int)i < kMaxBooksChecked; i++) {
+    char sp[48];
+    snprintf(sp, sizeof sp, "/data/books/%s/state.json", books[i].t.id8);
+    std::string j;
+    if (!fsutil::path_ok(sp) || !fsutil::read_file(sp, j, budget::STATE_JSON_MAX)) continue;
+    const size_t m = j.find("\"marks\"");
+    if (m != std::string::npos) j.resize(m);
+    long long v = 0;
+    if (num_after(j, "\"pct\":", &v) && v >= 100) out->books_finished++;
+  }
+  if (detail && id8) {
+    for (BookAgg& ba : books) {
+      if (strcmp(ba.t.id8, id8)) continue;
+      std::sort(ba.days.begin(), ba.days.end());
+      ba.days.erase(std::unique(ba.days.begin(), ba.days.end()), ba.days.end());
+      BookDetail& bd = *detail;
+      bd.found = true;
+      bd.seconds = ba.t.seconds;
+      bd.pages = ba.t.pages;
+      bd.sessions = ba.t.sessions;
+      bd.days = (int)ba.days.size();
+      bd.first_read = ba.first;
+      bd.last_read = ba.last;
+      bd.pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+      bd.finished = bd.pct >= 100;
+      if (bd.finished) bd.finished_at = ba.last;
+      bd.daily_avg_s = bd.days ? bd.seconds / bd.days : 0;
+      bd.ppm10 = bd.seconds >= 60 && bd.pages > 0 ? (int)((int64_t)bd.pages * 600 / bd.seconds) : 0;
+      if (bd.finished) bd.left_s = 0;
+      else if (bd.pct >= 1 && bd.seconds >= kEstimateMinS) bd.left_s = (int)((int64_t)bd.seconds * (100 - bd.pct) / bd.pct);
+      if (!bd.finished && bd.left_s >= 0 && bd.daily_avg_s > 0) {
+        const int64_t need = (bd.left_s + bd.daily_avg_s - 1) / bd.daily_avg_s;
+        bd.est_finish = now + need * 86400;
+      }
+      break;
+    }
+  }
   std::stable_sort(books.begin(), books.end(),
-                   [](const BookTotal& a, const BookTotal& b) { return a.seconds > b.seconds; });
+                   [](const BookAgg& a, const BookAgg& b) { return a.t.seconds > b.t.seconds; });
   out->ntop = std::min<int>((int)books.size(), kTopBooks);
-  for (int i = 0; i < out->ntop; i++) out->top[i] = books[i];
+  for (int i = 0; i < out->ntop; i++) out->top[i] = books[i].t;
   return true;
 }
 

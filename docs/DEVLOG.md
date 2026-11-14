@@ -193,4 +193,5 @@ default I used so work could continue. Change any default and I will apply it.
 | 7 | Clock, calendar, weather, Focus (to-do + Pomodoro), Reminders, Timer, city time zones with DST, Blockfall, Stocks. Image 3.12 MB | (this commit) |
 | 7.5 | Reader+: library and in-book search, StarDict dictionary, highlights and notes (export), reading stats, landscape reading, file manager, grouped Home. Image 3.17 MB | (this commit) |
 | 8 | Connections, GitHub ship, Pages over ntfy, Messages, Companion, 7 lock screen options with quiet wake, RSS/News, Gmail/Drive snapshots, Analytics; DRAM freed (127.2 KB). Image 3.24 MB | (this commit) |
-| 8.5 | (running) Now Reading + Reading Stats redesign, Coin toss ship, and all answered DEVLOG items (hosting, encryption, defaults, Home Connect folder, 130 KB DRAM gate) | queued |
+| 8.5 | Now Reading + Reading Stats redesign, Coin ship (built in), Pages AES-256-GCM end-to-end, hosting on sksenapati007.github.io, Serif default, NSE/BSE symbols, verified preset feeds, guides, Home Connect folder, masked password, quiet hours page, DRAM gate 130 KB (122.6 KB used). Image 3.31 MB | (this commit) |
+| 9 | Devanagari, on-device update, docs, release, IRAM trace, backup dry run; then the Opus safety audit | running |

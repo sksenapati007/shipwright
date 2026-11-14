@@ -12,6 +12,7 @@
 #include "sys/fsutil.h"
 #include "sys/perf.h"
 #include "sys/safemode.h"
+#include "net/ntfy.h"
 #include "sys/secrets.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
@@ -758,6 +759,16 @@ void Server::do_secret_set(uint16_t rid, const char* js, size_t n) {
     if (!sys::secrets::psk_ok(psk)) return fail(kSecretSet, rid, Err::BadRequest, "bad password");
   }
   const std::string val(v, vl);
+  if (!strncmp(name, "acct.", 5)) {
+    // Same rules as the on-device account store: a token and at least one host, six accounts at most, 384 bytes.
+    using sys::secrets::Result;
+    const Result r = sys::secrets::acct_set(name, val.c_str());
+    if (r == Result::Ok) return respond(kSecretSet, rid, "{}");
+    const Err e = r == Result::TooBig ? Err::TooLarge : r == Result::NoSpace ? Err::NoSpace : Err::BadRequest;
+    return fail(kSecretSet, rid, e, sys::secrets::message(r));
+  }
+  if (!strcmp(name, "pages") && !net::ntfy::secret_valid(val.data(), val.size()))
+    return fail(kSecretSet, rid, Err::BadRequest, "bad Pages setup (topic, server or key)");
   if (!hal::kv::set(sys::secrets::kNs, name, val.c_str())) return fail(kSecretSet, rid, Err::NoSpace, "secret storage full");
   respond(kSecretSet, rid, "{}");
 }

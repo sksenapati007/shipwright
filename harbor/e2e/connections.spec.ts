@@ -84,6 +84,9 @@ test('Set up Pages: 128-bit topic sent as the pages secret, agent snippet shown'
   const snip = await page.getByTestId('pages-snippet').innerText();
   expect(snip).toContain(`SHIPWRIGHT_PAGE_TOPIC=${topic}`);
   expect(snip).toContain('shipwright-page ask');
+  const key = (await secrets(page)).pages.key as string;
+  expect(key).toHaveLength(43);
+  expect(snip).toContain(`SHIPWRIGHT_PAGE_KEY=${key}`);
   // a bad server is refused before anything is sent
   await page.getByTestId('pages-base').fill('nonsense');
   await expect(page.getByTestId('pages-base-problem')).toBeVisible();

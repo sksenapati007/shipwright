@@ -7,12 +7,14 @@
 --
 -- Data source. Either edit SOURCE here, or store it with ship.stash (Harbor can write the ship's stash keys):
 --   stash "src"      the URL template; {symbol} is replaced by the current symbol, e.g. https://example.com/q/{symbol}.json
---   stash "symbols"  comma list, e.g. AAPL,MSFT  (leave empty when the URL needs no symbol)
+--   stash "symbols"  comma list, e.g. AAPL,MSFT  (replaces the built-in list below; see docs/guides/STOCKS-DATA.md)
+-- With no symbols set, the built-in Indian list is used (DEFAULT_SYMBOLS). There is still no default data source or key.
 -- The endpoint must answer HTTP 200 with this JSON (any provider can be adapted with a tiny proxy or worker):
 --   { "symbol": "ACME", "points": [ { "t": 1700000000, "close": 101.25 }, ... ] }
 -- t is Unix seconds, oldest first; close is a number. Only the last 240 points are used.
 local SOURCE = ""      -- e.g. "https://example.com/q/{symbol}.json"; wins over the stash when set
 local SYMBOLS = ""     -- e.g. "ACME,BOLT"; wins over the stash when set
+local DEFAULT_SYMBOLS = "^NSEI,^BSESN,RELIANCE.NS,TCS.NS,HDFCBANK.NS,INFY.NS,ICICIBANK.NS"  -- Nifty 50, Sensex, five large caps
 
 local COLS, ROWS = 32, 24
 local KEEP = 240
@@ -37,6 +39,7 @@ local function reload_config()
     local s = ship.stash("symbols")
     list = (type(s) == "string") and s or ""
   end
+  if list == "" then list = DEFAULT_SYMBOLS end
   cfg_syms = {}
   for sym in list:gmatch("[^,%s]+") do cfg_syms[#cfg_syms + 1] = sym end
   if #cfg_syms == 0 then cfg_syms[1] = "" end
@@ -198,7 +201,9 @@ local function do_fetch()
   local src = source()
   local syms = symbols()
   local sym = syms[idx] or syms[1]
-  local url = src:gsub("{symbol}", (sym:gsub("[^%w%.%-_]", "")))
+  -- symbols keep letters, digits . - _ and ^ (index symbols such as ^NSEI); ^ goes into the URL as %5E
+  local clean = sym:gsub("[^%w%.%-_%^]", ""):gsub("%^", "%%5E")
+  local url = src:gsub("{symbol}", (clean:gsub("%%", "%%%%")))
   local status, body, err = ship.fetch(url)
   busy = false
   if not status then

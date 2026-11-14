@@ -1,7 +1,9 @@
 // RSS / Atom news feeds (Phase 8 task 8R, user-approved extra). Portable: hal::net, hal::fs, hal::clock, hal::power and
 // portable modules only.
 //
-//  - /data/feeds.json  {"v":1,"feeds":[{"name":"BBC","url":"https://..."}]}: at most 10 feeds, no defaults. Written by
+//  - /data/feeds.json  {"v":1,"feeds":[{"name":"BBC","url":"https://..."}]}: at most 10 feeds. Created with the preset list
+//    (default_feeds: Indian, world and tech publishers) only when the file does not exist; an empty list the user saved
+//    stays empty. Written by
 //    the News app (Manage feeds, on-screen keyboard) or pushed from Harbor as a plain file; the device validates it on
 //    every load (http(s) URLs only, duplicates and bad entries dropped, the rest kept). A bare string in "feeds" is
 //    taken as a URL.
@@ -17,15 +19,17 @@
 #include <stdint.h>
 #include <string>
 
+#include "budget.h"
+
 namespace net {
 namespace feeds {
 
 constexpr int kMaxFeeds = 10;
 constexpr int kMaxHeadlines = 50;               // newest N over all feeds, kept in /data/news.json
 constexpr int kMaxItemsPerFeed = 50;            // items read from one feed (feeds list newest first)
-constexpr size_t kMaxFeedBytes = 512 * 1024;    // bytes read from one feed
+constexpr size_t kMaxFeedBytes = budget::FEEDS_FEED_READ_MAX;    // bytes read from one feed
 constexpr size_t kMaxFeedsDoc = 8 * 1024;       // feeds.json
-constexpr size_t kMaxNewsDoc = 96 * 1024;       // news.json (50 items of at most about 600 bytes each is 30 KB)
+constexpr size_t kMaxNewsDoc = budget::FEEDS_NEWS_DOC_MAX;       // news.json (50 items of at most about 600 bytes each is 30 KB)
 constexpr size_t kTitleCap = 160;               // NUL included
 constexpr size_t kSourceCap = 40;
 constexpr size_t kLinkCap = 384;
@@ -61,7 +65,10 @@ void host_name(const char* url, char* out, size_t cap);
 // Adds a feed (name "" = host name); false when full, a duplicate URL, or not http(s). Returns the new count via n.
 bool add_feed(Feed* list, int* n, const char* name, const char* url);
 void remove_feed(Feed* list, int* n, int index);
-int load_feeds(Feed* out, int max);  // card file; 0 when missing or invalid
+// The preset list shipped on a fresh card (3 Indian, 3 world, 3 tech; official publisher RSS/Atom URLs). Returns the count.
+int default_feeds(Feed* out, int max);
+// card file; 0 when invalid. A missing file (card mounted) is created from default_feeds and those are returned.
+int load_feeds(Feed* out, int max);
 bool save_feeds(const Feed* f, int n);
 
 // ---- headlines on the card ----

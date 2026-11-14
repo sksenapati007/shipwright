@@ -7,6 +7,7 @@
 #include "apps/reader.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
+#include "budget.h"
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/power.h"
@@ -49,6 +50,7 @@ struct TitleEnt {
   char title[64];
 };
 constexpr int TITLE_CAP = ::reader::notes::MAX_NOTES;
+static_assert(sizeof(TitleEnt) * TITLE_CAP <= budget::NOTES_TITLE_TABLE_BYTES, "update budget::NOTES_TITLE_TABLE_BYTES");
 TitleEnt* g_titles = nullptr;
 int g_ntitles = 0;
 

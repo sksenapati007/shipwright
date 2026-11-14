@@ -1,5 +1,4 @@
-// Reading statistics screen (Phase 7.5 R4): today, this week as seven 1-bit bars on the grid, the streak and the top
-// books, from sys::readstats. Back leaves. Portable: hal/*, sys/*, ui/*, gfx/*.
+// Reading Stats: boxed All Books / Time of Day / Day of Week panels, from sys::readstats. Back leaves. Portable: hal/*, sys/*, ui/*, gfx/*.
 #pragma once
 #include "ui/screen.h"
 

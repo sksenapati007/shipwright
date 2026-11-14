@@ -150,4 +150,11 @@ int install_builtin(const Builtin* list, size_t n) {
   return wrote;
 }
 
+bool install_art_file(const char* name, const void* data, size_t len) {
+  char path[PATH_CAP + 16];
+  snprintf(path, sizeof path, "/ships/art/%s", name);
+  if (!sys::fsutil::path_ok(path) || hal::fs::exists(path)) return false;
+  return sys::fsutil::write_atomic(path, data, len);
+}
+
 }  // namespace lua::ship_meta

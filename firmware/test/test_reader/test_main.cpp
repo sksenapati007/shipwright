@@ -16,6 +16,7 @@
 #include "apps/shell.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
+#include "hal/fs.h"
 #include "hal/host/hooks.h"
 #include "hal/power.h"
 #include "sys/fsutil.h"
@@ -169,6 +170,13 @@ static const uint8_t NEXT = hal::input::Next, PREV = hal::input::Prev, OK = hal:
 static void use_card() {
   mkdir(g_sd.c_str(), 0755);
   H::fs_set_root(g_sd.c_str());
+  // These suites' goldens and counts were made with the old default face; the new-install default (Serif + Normal) has
+  // its own tests. set_str writes settings.json on the card, so a later shell boot (settings::load) keeps the pins.
+  sys::settings::set_str("reader.font", "mono");
+  sys::settings::set_str("reader.spacing", "roomy");
+  hal::fs::mount();
+  hal::fs::mkdirs("/data");
+  sys::settings::save();
 }
 static void boot_shell() {
   TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());
@@ -460,15 +468,17 @@ void test_font_and_spacing_settings_apply_and_keep_position() {
 }
 
 void test_fresh_boot_reader_uses_the_face_settings_shows() {
+  hal::fs::remove(sys::settings::PATH);  // a new install: no settings.json (the suite pins the old face for its goldens)
   boot_shell();
   char font[16], sp[16];
   sys::settings::get_str("reader.font", font, sizeof font);  // what the Settings row shows for an unset key
   sys::settings::get_str("reader.spacing", sp, sizeof sp);
-  TEST_ASSERT_EQUAL_STRING("mono", font);
-  TEST_ASSERT_EQUAL_STRING("roomy", sp);
+  TEST_ASSERT_EQUAL_STRING("serif", font);
+  TEST_ASSERT_EQUAL_STRING("normal", sp);
   open_book("epub3_nav.epub");
-  TEST_ASSERT_TRUE_MESSAGE(br::session().mono(), "reader face must match the Settings default (Mono)");
-  TEST_ASSERT_TRUE_MESSAGE(br::session().roomy(), "reader spacing must match the Settings default (Roomy)");
+  TEST_ASSERT_FALSE_MESSAGE(br::session().mono(), "reader face must match the Settings default (Serif)");
+  TEST_ASSERT_FALSE_MESSAGE(br::session().roomy(), "reader spacing must match the Settings default (Normal)");
+  check_golden("reader_page_default_serif_normal");
 }
 
 void test_relaunch_resumes_at_spine_and_char() {

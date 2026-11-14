@@ -18,6 +18,7 @@ import {
   MAX_CONTROL,
   type Frame,
 } from './codec';
+import { keyOk } from '../features/pages/logic';
 import { LUA_MAX, pathOk, SECRET_MAX, secretNameOk } from './client';
 import type { Transport } from './transport';
 
@@ -260,7 +261,21 @@ export class FakeDevice {
         const v = b.value;
         if (!v || typeof v !== 'object' || Array.isArray(v)) return this.fail(l, op, rid, 'bad_request', 'value must be an object');
         if (enc.encode(JSON.stringify(v)).length > SECRET_MAX) return this.fail(l, op, rid, 'too_large', 'value over 384 bytes');
-        this.secrets.set(name, v as Record<string, unknown>);
+        const o = v as Record<string, unknown>;
+        // The device's rules (sys/secrets acct_set, net/ntfy secret_valid), so e2e matches the C++ server.
+        if (name.startsWith('acct.')) {
+          if (typeof o.token !== 'string' || !o.token) return this.fail(l, op, rid, 'bad_request', 'bad account value');
+          if (!Array.isArray(o.hosts) || o.hosts.length < 1) return this.fail(l, op, rid, 'bad_request', 'bad account value');
+          const count = [...this.secrets.keys()].filter((k) => k.startsWith('acct.')).length;
+          if (!this.secrets.has(name) && count >= 6) return this.fail(l, op, rid, 'bad_request', 'too many accounts');
+        }
+        if (name === 'pages') {
+          const base = o.base;
+          const baseOk = base === undefined || base === '' || (typeof base === 'string' && /^https?:\/\/[^\s/]+/.test(base));
+          if (typeof o.topic !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(o.topic) || !baseOk || ('key' in o && !(typeof o.key === 'string' && keyOk(o.key))))
+            return this.fail(l, op, rid, 'bad_request', 'bad Pages setup (topic, server or key)');
+        }
+        this.secrets.set(name, o);
         return this.respond(l, op, rid, {});
       }
       case Op.SecretDel: {

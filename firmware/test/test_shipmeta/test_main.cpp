@@ -18,6 +18,7 @@
 #include "hal/host/hooks.h"
 #include "lua/ship_meta.h"
 #include "lua/ship_screen.h"
+#include "sys/fsutil.h"
 
 namespace apps::shell {
 int home_ship_count();
@@ -187,6 +188,41 @@ void test_install_builtin_when_absent() {
   TEST_ASSERT_EQUAL(0, sm::install_builtin(list, 2));  // idempotent
 }
 
+void test_install_builtin_writes_art_files_too() {
+  mount_card();
+  struct Row {  // the shape of the generated lua::kBuiltinArt rows
+    const char* name;
+    const uint8_t* data;
+    size_t len;
+  };
+  static const uint8_t kArt[] = {'S', 'B', 'M', '1', 0, 8, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8};
+  static const uint8_t kArt2[] = {'S', 'B', 'M', '1', 0, 8, 0, 8, 9, 9, 9, 9, 9, 9, 9, 9};
+  static const Row art[] = {{"snake.sbm", kArt, sizeof kArt}, {"snake2.sbm", kArt2, sizeof kArt2}};
+  TEST_ASSERT_EQUAL(2, sm::install_builtin_art(art, 2));
+  std::string out;
+  TEST_ASSERT_TRUE(sys::fsutil::read_file("/ships/art/snake.sbm", out));
+  TEST_ASSERT_EQUAL(sizeof kArt, out.size());
+  TEST_ASSERT_EQUAL_MEMORY(kArt, out.data(), sizeof kArt);
+  TEST_ASSERT_EQUAL(0, sm::install_builtin_art(art, 2));  // idempotent
+  // An edited art file is never touched; a deleted one comes back.
+  put("/ships/art/snake.sbm", "mine");
+  hal::fs::remove("/ships/art/snake2.sbm");
+  TEST_ASSERT_EQUAL(1, sm::install_builtin_art(art, 2));
+  TEST_ASSERT_TRUE(sys::fsutil::read_file("/ships/art/snake.sbm", out));
+  TEST_ASSERT_EQUAL_STRING("mine", out.c_str());
+  TEST_ASSERT_TRUE(hal::fs::exists("/ships/art/snake2.sbm"));
+}
+
+// Home writes the built-in ships and their art on a card that has neither.
+void test_home_installs_builtin_art() {
+  mount_card();
+  sh::home_screen.enter();
+  TEST_ASSERT_TRUE(hal::fs::exists("/ships/coin.lua"));
+  TEST_ASSERT_TRUE(hal::fs::exists("/ships/art/coin_heads.sbm"));
+  TEST_ASSERT_TRUE(hal::fs::exists("/ships/art/coin_spin3.sbm"));
+  sh::home_screen.leave();
+}
+
 // ---- Home ----
 static void ships_card() {
   put("/ships/snake.lua", "-- @ship Snake\n-- @api 1\n-- @version 1.0.0\n");
@@ -238,11 +274,12 @@ static void check_golden(const char* name) {
 void test_home_lists_ships_golden() {
   ships_card();
   draw_home();
-  TEST_ASSERT_EQUAL(4, sh::home_ship_count());  // the built-in blockfall is installed beside the card's ships
+  TEST_ASSERT_EQUAL(5, sh::home_ship_count());  // the built-in blockfall and coin are installed beside the card's ships
   TEST_ASSERT_EQUAL_STRING("/ships/blackjack.lua", sh::home_ship_path(0));  // sorted
   TEST_ASSERT_EQUAL_STRING("/ships/blockfall.lua", sh::home_ship_path(1));
   TEST_ASSERT_EQUAL_STRING("/ships/clock.lua", sh::home_ship_path(2));
-  TEST_ASSERT_EQUAL_STRING("/ships/snake.lua", sh::home_ship_path(3));
+  TEST_ASSERT_EQUAL_STRING("/ships/coin.lua", sh::home_ship_path(3));
+  TEST_ASSERT_EQUAL_STRING("/ships/snake.lua", sh::home_ship_path(4));
   // the built-in rows come first: step to the first ship so the golden shows the ships section (divider + ship rows).
   for (int i = 0; i < sh::home_builtin_count(); i++) sh::home_screen.key(input::Key::Next, false);
   sh::home_screen.draw();
@@ -300,6 +337,8 @@ int main() {
   RUN_TEST(test_scan_takes_alphabetically_first_64);
   RUN_TEST(test_scan_missing_dir);
   RUN_TEST(test_install_builtin_when_absent);
+  RUN_TEST(test_install_builtin_writes_art_files_too);
+  RUN_TEST(test_home_installs_builtin_art);
   RUN_TEST(test_home_lists_ships_golden);
   RUN_TEST(test_home_ok_launches_ship);
   RUN_TEST(test_home_64_ships_scroll);

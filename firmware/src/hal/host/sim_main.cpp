@@ -330,6 +330,14 @@ int main(int argc, char** argv) {
       for (auto& e : fs::directory_iterator(src.parent_path().empty() ? fs::path(".") : src.parent_path(), ec))
         if (e.is_regular_file() && e.path().extension() == ".sbm")
           cp_file(e.path(), fs::path(sd) / "ships" / e.path().filename());
+      // The device keeps art in /ships/art (ui.picture, @icon): copy <ship dir>/art/*.sbm there.
+      const fs::path art_src = (src.parent_path().empty() ? fs::path(".") : src.parent_path()) / "art";
+      if (fs::is_directory(art_src, ec)) {
+        fs::create_directories(fs::path(sd) / "ships" / "art", ec);
+        for (auto& e : fs::directory_iterator(art_src, ec))
+          if (e.is_regular_file() && e.path().extension() == ".sbm")
+            cp_file(e.path(), fs::path(sd) / "ships" / "art" / e.path().filename());
+      }
     }
   }
 

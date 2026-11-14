@@ -67,6 +67,18 @@ constexpr size_t CALSTORE_CHUNK = 512;                // sys/calstore CHUNK: car
 constexpr size_t CALSTORE_BLOCK = 24 * CALSTORE_MAX_EVENTS + CALSTORE_LINE_CAP + 1 + CALSTORE_CHUNK;  // one PSRAM block, ~53 KB
 constexpr size_t PSRAM_FREE_FLOOR = 1 * MiB;          // checked before a fetch
 
+// ---- Phase 8 PSRAM users (named in Phase 8.5; each is one transient or per-screen block) ----
+constexpr int PAGES_MAX_ENTRIES = 200;                // net/ntfy kMaxPages: the inbox
+constexpr size_t PAGES_TABLE_PSRAM = 144 * KiB;       // net/ntfy: PAGES_MAX_ENTRIES * sizeof(Page) (about 131 KB), one block
+constexpr size_t PAGES_POLL_MAX = 64 * KiB;           // net/ntfy kMaxPoll: bytes of one poll response read (the rest next poll)
+constexpr size_t PAGES_INBOX_FILE_MAX = 768 * KiB;    // net/ntfy: /data/pages/inbox.jsonl read cap
+constexpr size_t FEEDS_FEED_READ_MAX = 512 * KiB;     // net/feeds kMaxFeedBytes: bytes read from one feed
+constexpr size_t FEEDS_NEWS_DOC_MAX = 96 * KiB;       // net/feeds kMaxNewsDoc: /data/news.json read / write block
+constexpr size_t GSNAP_DOC_MAX = 96 * KiB;            // net/gsnap kMaxDoc: gmail.json / drive.json read block
+constexpr size_t NOTES_TITLE_TABLE_BYTES = 33000;  // apps/notes: TITLE_CAP (500) * sizeof(TitleEnt) (66 B), per open book
+constexpr size_t COMPANION_ITEMS_MAX_BYTES = 16 * KiB;     // apps/companion: kMaxItems (48) * sizeof(Item), on the Companion screen
+constexpr size_t LOCK_GITHUB_BODY_MAX = 96 * KiB;     // sys/quietwake: lock-screen GitHub search response (six issues ~ 30 KB)
+
 // ---- ship.* limits, api level 1 (plan 3.1) ----
 constexpr size_t LUA_SOURCE_MAX = 131072;
 constexpr uint32_t LUA_INSTRUCTIONS_PER_CALLBACK = 2000000;  // count hook; tuned on device in Phase 4

@@ -74,3 +74,7 @@ table that is not the recognised dual-OTA layout, an image without exactly one b
 too large for the bank, or a non-Shipwright image in either bank that differs from the verified backup.
 
 Hardware steps and the results to send back are listed in `ON-DEVICE-CHECKLIST.md`.
+
+## See also
+
+Publishing Harbor and the Dock catalogue is in [PUBLISH.md](PUBLISH.md); step-by-step guides are in [guides/](guides/).

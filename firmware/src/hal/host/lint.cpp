@@ -430,9 +430,9 @@ struct Rng {
   }
 };
 
-// Wrapped ship.save / stash / every / fetch: count calls, catch calls from render, catch a failing save.
-enum Svc { S_SAVE, S_STASH, S_EVERY, S_FETCH, S_N };
-const char* const SVC_NAME[S_N] = {"save", "stash", "every", "fetch"};
+// Wrapped ship.save / stash / every / fetch / random: count calls, catch calls from render, catch a failing save.
+enum Svc { S_SAVE, S_STASH, S_EVERY, S_FETCH, S_RANDOM, S_N };
+const char* const SVC_NAME[S_N] = {"save", "stash", "every", "fetch", "random"};
 int g_calls[S_N];
 bool g_in_render = false;
 bool g_render_hit[S_N];

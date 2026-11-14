@@ -3,11 +3,12 @@
 import { LUA_MAX, pathOk } from '../../proto/client';
 import type { Client } from '../../proto/client';
 import { appStore } from '../../lib/store';
+import { DOCK_CATALOG_URL } from '../../lib/config';
 
 /** Same cap as firmware budget::DOCK_ASSET_MAX: one .sbm asset. */
 export const ASSET_MAX = 256 * 1024;
 export const CATALOG_MAX = 1024 * 1024;
-export const DEFAULT_DOCK_URL = 'https://example.invalid/dock/catalog.json'; // plan R16: placeholder until the host is named
+export const DEFAULT_DOCK_URL = DOCK_CATALOG_URL; // GitHub Pages of sksenapati007 (docs/PUBLISH.md)
 const CACHE_KEY = 'dock.cache';
 const URL_KEY = 'dock.url';
 

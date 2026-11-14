@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "apps/pages.h"
+#include "apps/reader.h"
 #include "apps/shell.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
@@ -111,7 +112,7 @@ static std::string poll_url(const std::string& since) { return std::string(kBase
 static std::string reply_url() { return std::string(kBase) + "/" + kTopic + "-r"; }
 
 static const char* kDeploy =
-    "{\"v\":1,\"title\":\"Deploy to prod?\",\"body\":\"Build 412 is green.\\nShip it now?\",\"choices\":[\"yes\",\"no\",\"later\"],\"free\":true}";
+    "{\"v\":1,\"title\":\"Deploy to prod?\",\"body\":\"Build 412 is green.\\nShip it now?\",\"choices\":[\"yes\",\"no\",\"later\"],\"text\":true}";
 
 static std::vector<std::pair<std::string, std::string>> g_seen;  // reply POSTs: url, body
 static void observer(const char* url, const char* body) { g_seen.push_back({url, body}); }
@@ -267,7 +268,7 @@ static void seed() {
 // ---------------------------------------------------------------- parsing
 void test_parse_json_page() {
   nt::Page p;
-  const std::string l = nline("abc123", T0, "{\"v\":1,\"title\":\"Deploy?\",\"body\":\"Ship v2\\nnow\",\"choices\":[\"yes\",\"no\",\"later\",\"never\",\"extra\"],\"free\":true}");
+  const std::string l = nline("abc123", T0, "{\"v\":1,\"title\":\"Deploy?\",\"body\":\"Ship v2\\nnow\",\"choices\":[\"yes\",\"no\",\"later\",\"never\",\"extra\"],\"text\":true}");
   TEST_ASSERT_TRUE(nt::parse_line(l.data(), l.size() - 1, p));
   TEST_ASSERT_EQUAL_STRING("abc123", p.id);
   TEST_ASSERT_EQUAL_INT64(T0, p.time);
@@ -873,6 +874,21 @@ void test_delete_with_confirm() {
 }
 
 // ---------------------------------------------------------------- auto-check
+// Ticks until the check is over (the radio released again); returns the pages the polling step reported. Every tick may
+// make at most one network exchange: that is what keeps the UI loop responsive.
+static int run_bg(int max_ticks = 20) {
+  int added = 0;
+  size_t calls = hal::host::net_calls().size();
+  for (int i = 0; i < max_ticks; i++) {
+    added += pg::background_tick();
+    const size_t now_calls = hal::host::net_calls().size();
+    TEST_ASSERT_TRUE_MESSAGE(now_calls - calls <= 1, "one network exchange per tick");
+    calls = now_calls;
+    if (sys::radio::wifi_refs() == 0 && i > 0) break;
+  }
+  return added;
+}
+
 void test_auto_check_every_15_minutes() {
   fx_add(poll_url("all"), nline("m001", T0, "bg"));
   fx_flush();
@@ -888,7 +904,7 @@ void test_auto_check_every_15_minutes() {
   TEST_ASSERT_EQUAL(0, pg::background_tick());
   TEST_ASSERT_EQUAL(0, (int)hal::host::net_calls().size());
   hal::host::advance_ms(1000);
-  TEST_ASSERT_EQUAL(1, pg::background_tick());
+  TEST_ASSERT_EQUAL(1, run_bg());  // the new page arrives on the polling step
   TEST_ASSERT_EQUAL(1, (int)hal::host::net_calls().size());
   TEST_ASSERT_EQUAL(1, nt::count());
   TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
@@ -910,6 +926,65 @@ void test_auto_check_needs_config_and_wifi() {
   hal::host::advance_ms(pg::kAutoEveryMs);
   TEST_ASSERT_EQUAL(0, pg::background_tick());
   TEST_ASSERT_EQUAL(0, (int)hal::host::net_calls().size());
+}
+
+void test_auto_check_is_step_wise_and_sends_one_answer_per_step() {
+  const std::string two = nline("p1", T0, "{\"v\":1,\"title\":\"P1\",\"choices\":[\"yes\"]}") +
+                          nline("p2", T0, "{\"v\":1,\"title\":\"P2\",\"choices\":[\"yes\"]}");
+  TEST_ASSERT_EQUAL(2, nt::ingest(two.data(), two.size()));
+  TEST_ASSERT_EQUAL(nt::Err::Offline, nt::reply("p1", 0));  // no link: both answers are queued
+  TEST_ASSERT_EQUAL(nt::Err::Offline, nt::reply("p2", 0));
+  TEST_ASSERT_EQUAL(2, nt::pending_count());
+  fx_add(reply_url(), "{}");
+  fx_add(poll_url("p2"), "");
+  fx_flush();
+  join_wifi();
+  const size_t calls0 = hal::host::net_calls().size();
+  sys::settings::set_bool("pages.auto", true);
+  pg::background_tick();
+  hal::host::advance_ms(pg::kAutoEveryMs);
+  int ticks = 0;
+  size_t last = calls0;
+  bool one_at_a_time = true;
+  do {
+    pg::background_tick();
+    ticks++;
+    const size_t n = hal::host::net_calls().size();
+    if (n - last > 1) one_at_a_time = false;
+    last = n;
+  } while (sys::radio::wifi_refs() != 0 && ticks < 10);
+  TEST_ASSERT_TRUE_MESSAGE(one_at_a_time, "no tick makes more than one network exchange");
+  TEST_ASSERT_TRUE_MESSAGE(ticks >= 4, "join, two answers and the poll are separate steps");
+  TEST_ASSERT_EQUAL(0, nt::pending_count());
+  TEST_ASSERT_EQUAL(3, (int)(hal::host::net_calls().size() - calls0));  // two POSTs and the poll
+  TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+}
+
+void test_auto_check_waits_while_reading_and_drops_a_started_one() {
+  fx_add(poll_url("all"), nline("m001", T0, "bg"));
+  fx_flush();
+  join_wifi();
+  sys::settings::set_bool("pages.auto", true);
+  pg::background_tick();
+  hal::host::advance_ms(pg::kAutoEveryMs);
+  const size_t calls0 = hal::host::net_calls().size();
+  // reading: the check is due but does not start, whatever the clock says
+  static const ui::Screen root = {nullptr, nullptr, nullptr, nullptr, nullptr};
+  TEST_ASSERT_TRUE(sh::stack().push(&root));  // the root screen of a stack cannot be popped
+  TEST_ASSERT_TRUE(sh::stack().push(&apps::book_reader::reader_screen));
+  for (int i = 0; i < 5; i++) TEST_ASSERT_EQUAL(0, pg::background_tick());
+  TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+  TEST_ASSERT_EQUAL(0, (int)(hal::host::net_calls().size() - calls0));
+  // leaving the reader: it starts at once (it stayed due), and walking into the reader mid-check drops it
+  sh::stack().pop();
+  pg::background_tick();  // join step: radio held
+  TEST_ASSERT_EQUAL(1, sys::radio::wifi_refs());
+  TEST_ASSERT_TRUE(sh::stack().push(&apps::book_reader::reader_screen));
+  pg::background_tick();
+  TEST_ASSERT_EQUAL_MESSAGE(0, sys::radio::wifi_refs(), "the radio is released when the user starts reading");
+  sh::stack().pop();
+  TEST_ASSERT_EQUAL(1, run_bg());  // and it completes later
+  TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
 }
 
 int main() {
@@ -948,5 +1023,7 @@ int main() {
   RUN_TEST(test_delete_with_confirm);
   RUN_TEST(test_auto_check_every_15_minutes);
   RUN_TEST(test_auto_check_needs_config_and_wifi);
+  RUN_TEST(test_auto_check_is_step_wise_and_sends_one_answer_per_step);
+  RUN_TEST(test_auto_check_waits_while_reading_and_drops_a_started_one);
   return UNITY_END();
 }

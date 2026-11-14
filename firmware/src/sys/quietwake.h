@@ -2,14 +2,18 @@
 //
 //  - Settings > Lock screen picks what the sleep screen shows: Ship art (the default, the original sleep screen), Todo
 //    list, Reminders, GitHub issues, Weather, News headlines or Current book. Keys: lock.mode (string), lock.every
-//    (minutes: absent = the mode's default, 0 = on wake only, 10 / 30 / 60), lock.quiet (bool, no fetches 22:00-07:00).
+//    (minutes: absent = the mode's default, 0 = on wake only, 10 / 30 / 60), lock.quiet (bool, no fetches in the quiet
+//    window; ON by default), lock.qfrom / lock.qto (minutes after local midnight, default 23:00 and 07:00; the Settings page
+//    edits them in 15 minute steps).
 //  - Local options (todo, reminders, book) are redrawn at sleep time. Live options (GitHub, Weather, News) are refreshed
 //    while the device deep-sleeps: arm_next() arms the 7F timer wake, and a timer wake that pending() accepts is a QUIET
 //    WAKE. The shell runs the ordinary boot flow for it (Back-at-boot rollback, the self-test and its confirm: S5, so a
 //    quiet wake never counts as a failed boot) but draws the lock screen instead of the launcher, runs refresh(), and
 //    sleeps again once the self-test has passed. Power during a quiet wake cancels it and the normal UI starts.
 //  - Skip rules (no fetch, the footer says "offline"): battery under 20 %, safe mode, quiet hours when enabled, no saved
-//    Wi-Fi, no clock. The footer is redrawn on every scheduled wake anyway.
+//    Wi-Fi, no clock. A skipped wake changes only the footer: the shell asks footer_offline_at_wake() for the first frame, so
+//    the skip needs ONE panel refresh, not two. Below the battery threshold arm_next() arms no timer wake at all (until the
+//    next sleep with the battery back at 20 % or charging), so a flat battery is not woken for nothing.
 //  - Per-wake state lives in NVS ns "sw": lk_next (unix time of the armed wake), lk_try (last attempt), lk_off (the last
 //    wake could not fetch). Caches: /data/weather.json and /data/news.json (the apps' own files) and
 //    /cache/lock_github.txt (this module).
@@ -39,10 +43,16 @@ void every_text(Mode m, int setting, char* out, size_t cap);  // "Default, 30 mi
 // Minutes between quiet wakes for `m`: 0 when the mode is not live or the setting is "on wake" (no timed wake).
 int interval_min(Mode m);
 int interval_min(Mode m, int setting);
-bool quiet_hours_enabled();
+bool quiet_hours_enabled();  // lock.quiet; ON when the setting was never written
 void set_quiet_hours(bool on);
-constexpr int kQuietFromHour = 22, kQuietToHour = 7;  // ponytail: fixed 22:00-07:00, upgrade path: two settings
-bool in_quiet_hours(int local_hour);
+constexpr int kQuietFromDefault = 23 * 60, kQuietToDefault = 7 * 60;  // minutes after local midnight
+int quiet_from_min();  // lock.qfrom, default 23:00; an out-of-range stored value reads as the default
+int quiet_to_min();    // lock.qto, default 07:00
+// True when `minute_of_day` (0..1439, local time) is inside [from, to), wrapping past midnight; from == to is an empty
+// window (never quiet); -1 (unknown time) is never quiet.
+bool in_quiet_window(int minute_of_day, int from_min, int to_min);
+bool in_quiet_window(int minute_of_day);  // with the stored window
+bool in_quiet_hours(int local_hour);      // in_quiet_window(local_hour * 60), kept for callers that only know the hour
 
 // ---- skip rules ----
 enum class Skip : uint8_t { None, LowBattery, SafeMode, QuietHours, NoWifi, NoClock };
@@ -54,11 +64,19 @@ struct SkipIn {
   bool safe_mode;
   bool quiet_enabled;
   int local_hour;  // -1 when unknown
+  int local_min = -1;  // minute of the day, local; when >= 0 it is used instead of local_hour
+  int quiet_from = kQuietFromDefault, quiet_to = kQuietToDefault;  // minutes after midnight
   int saved_wifi;  // remembered networks
   bool clock_ok;
 };
 Skip skip_reason(const SkipIn& in);  // pure, first failing rule in the order of the enum
 Skip skip_now(int64_t now);          // gathers the inputs from the HAL, settings, safemode and secrets
+// What the footer of the FIRST frame of a quiet wake should say: true when the mode is live and this wake cannot refresh
+// (any skip rule applies) or the last wake could not. The shell draws that footer before the fetch step, so a skipped wake
+// is one refresh instead of a cached frame followed by an "offline" redraw.
+bool footer_offline_at_wake(Mode m, int64_t now);
+// Local minute of the day for a UTC time from the local_hour hook (-1 when unknown).
+int local_minute_of_day(int64_t utc);
 const char* skip_text(Skip s);       // "low battery", "safe mode", ...
 
 // ---- shell hooks ----
@@ -79,6 +97,8 @@ bool pending(int64_t now);
 // Before deep sleep (after sys::alarm::arm_for_sleep): arms the timer wake for the next refresh, or clears lk_next when
 // the mode has none. Leaves an alarm's earlier timer alone. Returns true when a lock wake is armed.
 bool arm_next(int64_t now);
+// True when the battery is below kMinBatteryPct and not charging: no quiet wake is armed then.
+bool battery_blocks_wakes();
 int64_t next_wake();  // lk_next, 0 = none
 bool last_offline();  // the last wake (or sleep-time redraw) could not refresh
 void set_last_offline(bool v);

@@ -21,6 +21,7 @@
 #include "apps/shell.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
+#include "hal/fs.h"
 #include "hal/host/hooks.h"
 #include "hal/power.h"
 #include "sys/fsutil.h"
@@ -174,6 +175,13 @@ static const uint8_t NEXT = hal::input::Next, PREV = hal::input::Prev, OK = hal:
 static void use_card() {
   mkdir(g_sd.c_str(), 0755);
   H::fs_set_root(g_sd.c_str());
+  // These suites' goldens and counts were made with the old default face; the new-install default (Serif + Normal) has
+  // its own tests. set_str writes settings.json on the card, so a later shell boot (settings::load) keeps the pins.
+  sys::settings::set_str("reader.font", "mono");
+  sys::settings::set_str("reader.spacing", "roomy");
+  hal::fs::mount();
+  hal::fs::mkdirs("/data");
+  sys::settings::save();
 }
 static void boot_shell() {
   TEST_ASSERT_EQUAL((int)Flow::Run, (int)sh::boot());

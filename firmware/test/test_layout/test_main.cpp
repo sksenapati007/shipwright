@@ -750,7 +750,7 @@ void test_diagnostics_chrome() {
   sh::push(&sh::diagnostics_screen);
   draw(sh::diagnostics_screen);
   check_screen();  // top bar + hint bar; the body is plain label / value text
-  TEST_ASSERT_EQUAL(1, count_kind(rec::Kind::Hint));
+  TEST_ASSERT_EQUAL(2, count_kind(rec::Kind::Hint));  // "back" and "hold: power"
 }
 
 // Sleep (lock) screen: quote lines, attribution, tagline and the status line are centred on the screen axis.

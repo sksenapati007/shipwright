@@ -2,7 +2,8 @@
 
 Pages let a Claude Code or Codex session send a short message to the user's Shipwright e-reader and, if it needs
 to, wait for the answer. The transport is ntfy (public `ntfy.sh` or the user's own instance) with a secret random
-topic. The relay operator can read messages, so never put secrets in a page.
+topic and, when Harbor sets one up, an end-to-end key, so the relay cannot read the content. Even then, never put
+secrets in a page: see "Encryption" below for what the relay still sees.
 
 ## Setup (once, by the user)
 
@@ -11,6 +12,7 @@ device, and shows the exact lines to export:
 
 ```
 export SHIPWRIGHT_PAGE_TOPIC=<32 hex>
+export SHIPWRIGHT_PAGE_KEY=<43 chars>            # 256-bit AES-GCM key, base64url; shown once
 export SHIPWRIGHT_PAGE_BASE=https://ntfy.sh      # optional, default; set to your own ntfy server if you have one
 ```
 
@@ -95,3 +97,25 @@ The Messages app uses the same topic and the same JSON, with a `thread` id that 
 
 A page without `thread` is a one-off. Until the device has the Messages app, `thread` is ignored and `--text`
 replies are not offered, so use `--choices` there.
+
+## Encryption (SHIPWRIGHT_PAGE_KEY)
+
+Harbor generates a 256-bit key (43 base64url characters) with the topic and sends it to the device in the `pages`
+secret. With `SHIPWRIGHT_PAGE_KEY` exported, `shipwright-page` seals every page and the device seals every reply
+with AES-256-GCM. The ntfy message body is then only a v2 envelope:
+
+```
+{"v":2,"n":"<12-byte nonce, base64>","c":"<ciphertext + 16-byte tag, base64>"}
+```
+
+The plaintext inside is the v1 JSON described above. The additional-data (AAD) strings bind each envelope to its
+direction, so a page cannot be replayed as a reply: pages use `shipwright-pages-v2:page`, replies use
+`shipwright-pages-v2:reply`.
+
+What stays plaintext on the relay: the server name, the topic, ntfy's message ids and timestamps (so timing), and the
+approximate size of each message. A relay (or anyone who learns the topic) can also drop, delay or replay messages;
+encryption protects confidentiality and authenticity of content, not delivery.
+
+With a key set, plaintext is refused: the device ignores plaintext (v1) pages and the CLI ignores plaintext replies,
+so a forged message posted to the topic is not shown and cannot answer an `ask`. Without a key (an older setup)
+plaintext pages keep working. Encrypted pages must fit in about 2900 bytes of plaintext body (`MAX_BODY_ENC`).

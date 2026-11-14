@@ -114,6 +114,18 @@ class Keyboard {
   void open(const char* prompt, const char* initial = "", size_t max_len = TEXT_CAP - 1, bool number_row = true);
   Result key(input::Key k, bool held = false);
   const char* text() const { return text_; }
+  // Masked mode (password fields): the text box shows dots; the character just typed stays visible for
+  // kRevealMs or until the next typed or deleted character. open() switches the mode off again.
+  static constexpr uint32_t kRevealMs = 1000;
+  void set_masked(bool on) { masked_ = on; revealing_ = false; }
+  bool masked() const { return masked_; }
+  struct MaskedView {
+    int chars;     // characters in the text (UTF-8 aware): one dot each, the revealed one included
+    char last[5];  // the revealed last character (UTF-8, NUL terminated), "" when every character is a dot
+  };
+  MaskedView masked_view() const;
+  // Call from the screen's tick(): Changed once when the reveal has run out (redraw), else None.
+  Result tick();
   // UTF-8 text the focused key would type (nullptr for Shift/Mode/Delete/Ok keys).
   const char* focused_output();
   // The focused key (nullptr only for an empty layout).
@@ -129,6 +141,8 @@ class Keyboard {
   char text_[TEXT_CAP] = {};
   size_t len_ = 0, max_len_ = TEXT_CAP - 1;
   bool shifted_ = false, symbols_ = false, number_row_ = true;
+  bool masked_ = false, revealing_ = false;
+  uint32_t typed_ms_ = 0;
   freeink::ui::KeyboardLayoutBuffer buf_;
   const freeink::ui::KeyboardLayout* layout_ = nullptr;
   freeink::ui::KeyboardNavigator nav_;

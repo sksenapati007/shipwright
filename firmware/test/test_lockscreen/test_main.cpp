@@ -333,14 +333,45 @@ void test_intervals_defaults_and_settings() {
 }
 
 void test_quiet_hours_window() {
-  TEST_ASSERT_TRUE(Q::in_quiet_hours(22));
+  // default window 23:00-07:00, ON until the setting is written (N4)
+  TEST_ASSERT_TRUE(Q::quiet_hours_enabled());
+  TEST_ASSERT_EQUAL(23 * 60, Q::quiet_from_min());
+  TEST_ASSERT_EQUAL(7 * 60, Q::quiet_to_min());
   TEST_ASSERT_TRUE(Q::in_quiet_hours(23));
   TEST_ASSERT_TRUE(Q::in_quiet_hours(0));
   TEST_ASSERT_TRUE(Q::in_quiet_hours(6));
   TEST_ASSERT_FALSE(Q::in_quiet_hours(7));
   TEST_ASSERT_FALSE(Q::in_quiet_hours(12));
   TEST_ASSERT_FALSE(Q::in_quiet_hours(21));
+  TEST_ASSERT_FALSE_MESSAGE(Q::in_quiet_hours(22), "the old 22:00 start is gone");
   TEST_ASSERT_FALSE(Q::in_quiet_hours(-1));
+  // minute precision and wrapping
+  TEST_ASSERT_TRUE(Q::in_quiet_window(23 * 60));
+  TEST_ASSERT_FALSE(Q::in_quiet_window(22 * 60 + 59));
+  TEST_ASSERT_TRUE(Q::in_quiet_window(6 * 60 + 59));
+  TEST_ASSERT_FALSE(Q::in_quiet_window(7 * 60));
+  // edited times (Settings > Lock screen > Quiet hours writes lock.qfrom / lock.qto in minutes)
+  sys::settings::set_int("lock.qfrom", 22 * 60 + 30);
+  sys::settings::set_int("lock.qto", 6 * 60 + 15);
+  TEST_ASSERT_EQUAL(22 * 60 + 30, Q::quiet_from_min());
+  TEST_ASSERT_FALSE(Q::in_quiet_window(22 * 60 + 29));
+  TEST_ASSERT_TRUE(Q::in_quiet_window(22 * 60 + 30));
+  TEST_ASSERT_TRUE(Q::in_quiet_window(6 * 60 + 14));
+  TEST_ASSERT_FALSE(Q::in_quiet_window(6 * 60 + 15));
+  // a daytime window and an empty one
+  TEST_ASSERT_TRUE(Q::in_quiet_window(13 * 60, 12 * 60, 14 * 60));
+  TEST_ASSERT_FALSE(Q::in_quiet_window(14 * 60, 12 * 60, 14 * 60));
+  TEST_ASSERT_FALSE(Q::in_quiet_window(3 * 60, 5 * 60, 5 * 60));
+  // out-of-range stored values fall back to the defaults
+  sys::settings::set_int("lock.qfrom", 5000);
+  sys::settings::set_int("lock.qto", -3);
+  TEST_ASSERT_EQUAL(23 * 60, Q::quiet_from_min());
+  TEST_ASSERT_EQUAL(7 * 60, Q::quiet_to_min());
+  // switching it off sticks, and so does switching it on again
+  Q::set_quiet_hours(false);
+  TEST_ASSERT_FALSE(Q::quiet_hours_enabled());
+  Q::set_quiet_hours(true);
+  TEST_ASSERT_TRUE(Q::quiet_hours_enabled());
 }
 
 static Q::SkipIn ok_in() {
@@ -378,6 +409,13 @@ void test_skip_rules() {
   in.quiet_enabled = true;
   TEST_ASSERT_EQUAL((int)Q::Skip::QuietHours, (int)Q::skip_reason(in));
   in.local_hour = 8;
+  TEST_ASSERT_EQUAL((int)Q::Skip::None, (int)Q::skip_reason(in));
+  in.local_hour = 22;
+  TEST_ASSERT_EQUAL_MESSAGE((int)Q::Skip::None, (int)Q::skip_reason(in), "22:00 is before the default 23:00 start");
+  in.local_min = 22 * 60 + 45;  // the minute wins over the hour when known
+  in.quiet_from = 22 * 60 + 30;
+  TEST_ASSERT_EQUAL((int)Q::Skip::QuietHours, (int)Q::skip_reason(in));
+  in.local_min = 7 * 60;
   TEST_ASSERT_EQUAL((int)Q::Skip::None, (int)Q::skip_reason(in));
   in = ok_in();
   in.saved_wifi = 0;
@@ -475,14 +513,104 @@ void test_arm_next_skips_over_quiet_hours() {
   g_hour_offset = 0;
   use_mode(Q::Mode::News);
   Q::set_quiet_hours(true);
-  const int64_t night = T0 + 10 * 3600;  // 22:00
+  const int64_t night = T0 + 11 * 3600;  // 23:00, the default start
   hal::kv::set("sw", "lk_try", std::to_string((long long)(night - 1)).c_str());
   hal::clock::set(night);
   TEST_ASSERT_TRUE(Q::arm_next(night));
   const int64_t next = Q::next_wake();
-  TEST_ASSERT_TRUE_MESSAGE(next >= night + 9 * 3600 - 15 * 60 && next <= night + 9 * 3600 + 15 * 60,
+  TEST_ASSERT_TRUE_MESSAGE(next >= night + 8 * 3600 - 15 * 60 && next <= night + 8 * 3600 + 15 * 60,
                            "the next wake is when quiet hours end (07:00)");
   TEST_ASSERT_FALSE(Q::in_quiet_hours(hour_hook(next)));
+}
+
+// Phase 8.5 (N4): the minute of the day from an hour-only hook, the first-frame footer of a skipped wake, and no timer wake
+// below the battery threshold.
+static int g_off_min = 0;  // local = UTC + g_off_min minutes
+static int half_hour_hook(int64_t utc) { return (int)((((utc + (int64_t)g_off_min * 60) % 86400) + 86400) % 86400 / 3600); }
+void test_local_minute_of_day_from_the_hour_hook() {
+  Q::set_hooks({nullptr, half_hour_hook, nullptr});
+  g_off_min = 5 * 60 + 30;  // India: UTC+5:30
+  const int64_t midnight_utc = T0 - 12 * 3600;  // 00:00 UTC
+  for (int minute : {0, 1, 29, 30, 31, 59, 60, 61, 600, 1439}) {
+    const int64_t t = midnight_utc + (int64_t)minute * 60 + 17;  // 17 s into the minute
+    const int local = (minute + g_off_min) % 1440;
+    TEST_ASSERT_EQUAL_MESSAGE(local, Q::local_minute_of_day(t), std::to_string(minute).c_str());
+  }
+  Q::set_hooks({nullptr, nullptr, nullptr});
+  TEST_ASSERT_EQUAL(-1, Q::local_minute_of_day(T0));
+}
+
+void test_quiet_window_edges_follow_the_minute_not_the_hour() {
+  Q::set_hooks({nullptr, half_hour_hook, nullptr});
+  g_off_min = 0;
+  sys::settings::set_int("lock.qfrom", 22 * 60 + 30);
+  sys::settings::set_int("lock.qto", 7 * 60);
+  saved_wifi();
+  hal::clock::set(T0);
+  H::clock_set_rtc_ok(true);
+  const int64_t d = T0 - 12 * 3600;  // 00:00 UTC
+  TEST_ASSERT_EQUAL((int)Q::Skip::None, (int)Q::skip_now(d + 22 * 3600 + 29 * 60));
+  TEST_ASSERT_EQUAL((int)Q::Skip::QuietHours, (int)Q::skip_now(d + 22 * 3600 + 30 * 60));
+  TEST_ASSERT_EQUAL((int)Q::Skip::QuietHours, (int)Q::skip_now(d + 6 * 3600 + 59 * 60));
+  TEST_ASSERT_EQUAL((int)Q::Skip::None, (int)Q::skip_now(d + 7 * 3600));
+  // arm_next steps out of the window at the edited end time (07:00), not at an hour boundary guess
+  use_mode(Q::Mode::News);
+  const int64_t night = d + 23 * 3600;
+  hal::kv::set("sw", "lk_try", std::to_string((long long)(night - 1)).c_str());
+  TEST_ASSERT_TRUE(Q::arm_next(night));
+  const int64_t next = Q::next_wake();
+  TEST_ASSERT_TRUE(next >= d + 24 * 3600 + 7 * 3600 && next <= d + 24 * 3600 + 7 * 3600 + 15 * 60);
+}
+
+void test_footer_offline_at_wake_predicts_a_skip() {
+  use_mode(Q::Mode::News);
+  saved_wifi();
+  hal::clock::set(T0);
+  H::clock_set_rtc_ok(true);
+  H::power_set_battery({true, 80, 3900, false});
+  TEST_ASSERT_FALSE_MESSAGE(Q::footer_offline_at_wake(Q::Mode::News, T0), "nothing blocks the wake: footer as last time");
+  Q::set_last_offline(true);
+  TEST_ASSERT_TRUE_MESSAGE(Q::footer_offline_at_wake(Q::Mode::News, T0), "the last wake was offline");
+  Q::set_last_offline(false);
+  H::power_set_battery({true, 12, 3500, false});
+  TEST_ASSERT_TRUE_MESSAGE(Q::footer_offline_at_wake(Q::Mode::News, T0), "low battery: the first frame already says offline");
+  H::power_set_battery({true, 12, 4100, true});
+  TEST_ASSERT_FALSE_MESSAGE(Q::footer_offline_at_wake(Q::Mode::News, T0), "charging is fine");
+  H::power_set_battery({true, 80, 3900, false});
+  TEST_ASSERT_FALSE(Q::footer_offline_at_wake(Q::Mode::Todo, T0));  // a local page has no offline footer
+  Q::set_hooks({nullptr, half_hour_hook, nullptr});
+  g_off_min = 0;
+  TEST_ASSERT_TRUE_MESSAGE(Q::footer_offline_at_wake(Q::Mode::News, T0 + 11 * 3600), "quiet hours (23:00)");
+  Q::set_quiet_hours(false);
+  TEST_ASSERT_FALSE(Q::footer_offline_at_wake(Q::Mode::News, T0 + 11 * 3600));
+  Q::set_quiet_hours(true);
+  H::net_set_aps({});
+  hal::kv::del("sw_sec", "wifi.0");
+  TEST_ASSERT_TRUE_MESSAGE(Q::footer_offline_at_wake(Q::Mode::News, T0), "no saved Wi-Fi");
+}
+
+void test_no_timer_wake_below_the_battery_threshold_until_charging() {
+  use_mode(Q::Mode::News);
+  hal::clock::set(T0);
+  H::clock_set_rtc_ok(true);
+  H::power_set_battery({true, 19, 3500, false});
+  TEST_ASSERT_TRUE(Q::battery_blocks_wakes());
+  hal::kv::set("sw", "lk_next", "12345");
+  TEST_ASSERT_FALSE(Q::arm_next(T0));
+  TEST_ASSERT_FALSE(H::wake_armed());
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::next_wake(), "a stale armed time is cleared too");
+  H::power_set_battery({true, 19, 4100, true});  // plugged in
+  TEST_ASSERT_FALSE(Q::battery_blocks_wakes());
+  TEST_ASSERT_TRUE(Q::arm_next(T0));
+  TEST_ASSERT_TRUE(H::wake_armed());
+  H::wake_reset();
+  H::power_set_battery({true, 20, 3600, false});  // exactly the threshold is fine, as in the skip rule
+  TEST_ASSERT_FALSE(Q::battery_blocks_wakes());
+  TEST_ASSERT_TRUE(Q::arm_next(T0));
+  H::wake_reset();
+  H::power_set_battery({false, 0, 0, false});  // a silent gauge never blocks
+  TEST_ASSERT_FALSE(Q::battery_blocks_wakes());
+  TEST_ASSERT_TRUE(Q::arm_next(T0));
 }
 
 void test_alarm_that_comes_sooner_keeps_its_timer() {
@@ -632,7 +760,7 @@ void test_page_book_with_cover() {
   put_book(true);
   use_mode(Q::Mode::Book);
   ls::prepare_for_sleep();
-  TEST_ASSERT_TRUE_MESSAGE(exists("/cache/lock_cover_0badf00d.sbm"), "the cover thumbnail must be cached");
+  TEST_ASSERT_TRUE_MESSAGE(exists("/cache/books/0badf00d/cover.sbm"), "the cover must be cached where Now Reading looks");
   ls::draw({false}, T0);
   check_golden("lock_book");
   // cached: a second preparation does not need the book (delete it, the cache still draws)
@@ -640,17 +768,16 @@ void test_page_book_with_cover() {
   ls::prepare_for_sleep();
   ls::draw({false}, T0);
   check_golden("lock_book");
-  // reading another book replaces the cached cover (one cover on the card at a time)
-  put("/cache/lock_cover_deadbeef.sbm", "stale");
-  ls::prepare_for_sleep();
-  TEST_ASSERT_FALSE(exists("/cache/lock_cover_deadbeef.sbm"));
+  // the same cache serves Now Reading: nothing is rebuilt and the lock page keeps no cover files of its own
+  TEST_ASSERT_TRUE(exists("/cache/books/0badf00d/toc.txt"));
+  TEST_ASSERT_FALSE(exists("/cache/lock_cover_0badf00d.sbm"));
 }
 
 void test_page_book_without_cover_or_book() {
   put_book(false);  // the epub is missing: no cover, title and progress only
   use_mode(Q::Mode::Book);
   ls::prepare_for_sleep();
-  TEST_ASSERT_FALSE(exists("/cache/lock_cover_0badf00d.sbm"));
+  TEST_ASSERT_FALSE(exists("/cache/books/0badf00d/cover.sbm"));
   ls::draw({false}, T0);
   check_golden("lock_book_nocover");
   std::string cmd = "rm -rf '" + g_sd + "/data/books'";
@@ -835,9 +962,9 @@ void test_quiet_wake_skip_low_battery_redraws_the_offline_footer_without_a_fetch
   TEST_ASSERT_EQUAL(1, shows());  // the cached page first
   TEST_ASSERT_TRUE(run_until_sleep(900));
   TEST_ASSERT_EQUAL_MESSAGE(calls0, H::net_calls().size(), "no network at 12 % battery");
-  TEST_ASSERT_EQUAL_MESSAGE(2, shows(), "the footer changed to offline: one more refresh");
+  TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "the first frame already says offline: one refresh");
   check_golden("lock_news_offline");  // "updated 3 hours ago . offline"
-  TEST_ASSERT_TRUE(H::wake_armed());  // the next scheduled wake is still armed
+  TEST_ASSERT_FALSE_MESSAGE(H::wake_armed(), "below 20 % no further timer wake is armed (N4)");
   const std::string pl = slurp("/data/power.jsonl");
   TEST_ASSERT_TRUE(pl.find("\"skip\":\"low battery\"") != std::string::npos);
 }
@@ -854,7 +981,7 @@ void test_quiet_wake_skip_no_saved_wifi_and_quiet_hours_and_safe_mode() {
   TEST_ASSERT_TRUE(Q::last_offline());
   saved_wifi();
   Q::set_quiet_hours(true);
-  r = Q::refresh(Q::Mode::News, T0 + 10 * 3600);  // 22:00
+  r = Q::refresh(Q::Mode::News, T0 + 11 * 3600);  // 23:00
   TEST_ASSERT_EQUAL((int)Q::Skip::QuietHours, (int)r.skip);
   Q::set_quiet_hours(false);
   const size_t calls0 = H::net_calls().size();
@@ -1052,6 +1179,10 @@ int main() {
   RUN_TEST(test_arm_next_for_a_live_page_and_not_for_others);
   RUN_TEST(test_arm_next_follows_the_last_attempt_and_the_interval);
   RUN_TEST(test_arm_next_skips_over_quiet_hours);
+  RUN_TEST(test_local_minute_of_day_from_the_hour_hook);
+  RUN_TEST(test_quiet_window_edges_follow_the_minute_not_the_hour);
+  RUN_TEST(test_footer_offline_at_wake_predicts_a_skip);
+  RUN_TEST(test_no_timer_wake_below_the_battery_threshold_until_charging);
   RUN_TEST(test_alarm_that_comes_sooner_keeps_its_timer);
   RUN_TEST(test_pending_rules);
   RUN_TEST(test_page_todo);

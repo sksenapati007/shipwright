@@ -48,6 +48,7 @@ RULE_CASES = [
     ("D031_save_big.lua", "D031", "error"),
     ("D040_render_changes.lua", "D040", "error"),
     ("D040_render_every.lua", "D040", "error"),
+    ("D040_render_random.lua", "D040", "error"),
     ("D041_launch_fetch.lua", "D041", "error"),
     ("D050_pulse_on.lua", "D050", "warn"),
     ("D051_wide_label.lua", "D051", "warn"),

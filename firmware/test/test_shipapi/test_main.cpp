@@ -22,6 +22,7 @@ extern "C" {
 #include "hal/display.h"
 #include "hal/host/hooks.h"
 #include "hal/power.h"
+#include "hal/rng_dev.h"
 #include "lua/api.h"
 #include "lua/ship_screen.h"
 #include "ui/chrome.h"
@@ -611,6 +612,79 @@ end)"));
   lua_pop(api::vm().L, 2);
 }
 
+// ---------------- ship.random ----------------
+void test_random_range_and_distribution() {
+  TEST_ASSERT_TRUE(open_ship(R"(
+function ship.render(ui) end
+function ship.press()
+  C = {0, 0, 0, 0, 0, 0}
+  for i = 1, 6000 do
+    local r = ship.random(6)
+    assert(math.type(r) == "integer" and r >= 1 and r <= 6, "out of range")
+    C[r] = C[r] + 1
+  end
+  ONE = ship.random(1)
+  BIG = ship.random(2147483647)
+end)"));
+  TEST_ASSERT_TRUE_MESSAGE(api::press("ok", false), api::error());
+  TEST_ASSERT_EQUAL(1, (int)g_int("ONE"));
+  TEST_ASSERT_TRUE(g_int("BIG") >= 1);
+  lua_State* L = api::vm().L;
+  lua_getglobal(L, "C");
+  int total = 0;
+  for (int i = 1; i <= 6; i++) {
+    lua_rawgeti(L, -1, i);
+    const int n = (int)lua_tointeger(L, -1);
+    lua_pop(L, 1);
+    total += n;
+    TEST_ASSERT_TRUE_MESSAGE(n > 800 && n < 1200, "each face of a fair die lands about 1000 times in 6000");
+  }
+  lua_pop(L, 1);
+  TEST_ASSERT_EQUAL(6000, total);
+}
+
+void test_random_rejects_bad_arguments() {
+  const char* bad[] = {"ship.random(0)", "ship.random(-3)", "ship.random(2147483648)", "ship.random()",
+                       "ship.random('x')", "ship.random(1.5)"};
+  for (const char* expr : bad) {
+    std::string src = std::string("function ship.render(ui) end\nfunction ship.press() ") + expr + " end";
+    TEST_ASSERT_TRUE(open_ship(src.c_str()));
+    TEST_ASSERT_FALSE_MESSAGE(api::press("ok", false), expr);
+    TEST_ASSERT_TRUE_MESSAGE(api::failed(), expr);
+  }
+}
+
+void test_random_is_repeatable_under_a_seed() {
+  const char* src = R"(
+function ship.render(ui) end
+function ship.press()
+  local t = {}
+  for i = 1, 20 do t[#t + 1] = ship.random(1000) end
+  SEQ = table.concat(t, ",")
+end)";
+  api::set_seed(7);
+  TEST_ASSERT_TRUE(open_ship(src));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  const std::string a = g_str("SEQ");
+  TEST_ASSERT_TRUE(open_ship(src));  // a new open restarts the seeded sequence
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_EQUAL_STRING(a.c_str(), g_str("SEQ").c_str());
+  api::set_seed(8);
+  TEST_ASSERT_TRUE(open_ship(src));
+  TEST_ASSERT_TRUE(api::press("ok", false));
+  TEST_ASSERT_TRUE_MESSAGE(a != g_str("SEQ"), "a different seed gives a different sequence");
+  TEST_ASSERT_TRUE(a.find(',') != std::string::npos);
+}
+
+void test_rng_hal_seed_is_deterministic() {
+  hal::rng::seed(42);
+  const uint32_t a = hal::rng::next32(), b = hal::rng::next32();
+  hal::rng::seed(42);
+  TEST_ASSERT_EQUAL_UINT32(a, hal::rng::next32());
+  TEST_ASSERT_EQUAL_UINT32(b, hal::rng::next32());
+  TEST_ASSERT_TRUE(a != b);
+}
+
 void test_link_and_log_and_refresh() {
   TEST_ASSERT_FALSE(open_ship(R"(
 function ship.render(ui) end
@@ -829,6 +903,10 @@ int main() {
   RUN_TEST(test_ship_index_that_loops_is_not_run_by_engine);
   RUN_TEST(test_globals_index_that_raises_with_ship_nil);
   RUN_TEST(test_screen_pulse_runs_on_the_interval);
+  RUN_TEST(test_random_range_and_distribution);
+  RUN_TEST(test_random_rejects_bad_arguments);
+  RUN_TEST(test_random_is_repeatable_under_a_seed);
+  RUN_TEST(test_rng_hal_seed_is_deterministic);
   RUN_TEST(test_screen_error_golden_and_leave);
   RUN_TEST(test_screen_launch_error_shows_error_screen);
   RUN_TEST(test_screen_list_with_status_stays_inside_content_rect);

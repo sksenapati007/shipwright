@@ -437,3 +437,32 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] 8L: Battery under 20 %: confirm quiet wakes skip the fetch and the footer says 'offline'. Enable Quiet hours, check there is no wake-up fetch between 22:00 and 07:00, and that Ship art mode behaves exactly as before.
 - [ ] 8L: Measure battery life with a 30 min live page against Ship art over a day, and compare with Diagnostics > Power.
 - [ ] 8L: Harbor lock screen panel: choose a mode, interval and quiet hours, send, restart, and confirm the device applies them (a backup taken afterwards must also restore in Harbor without unknown_key).
+
+## Phase 8.5
+
+- [ ] N2 Coin: toss on the real panel. The Fast-refresh spin frames must not leave ghosting, and the Clean refresh on landing must leave the result face crisp.
+- [ ] N2 Coin: esp_random is only a true RNG while Wi-Fi or BT runs. Check that consecutive tosses look random with radios off (the microsecond timer is mixed in).
+- [ ] N2 Coin: the built-in Coin ship's art is written to /ships/art by Home on first scan. Confirm the art files exist, or install Coin from Dock.
+- [ ] N2 Coin: check the 300x300 coin art is legible and fits the content area between the chrome bars.
+- [ ] N2 Coin: confirm the picture loader reads /ships/art/<name>.sbm from the SD card at normal speed and frees its buffer when leaving the ship.
+- [ ] N4 Pages: Harbor > Pages > Set up Pages over BLE on the real device. It must succeed and show the 43-character key once. Reconnect and confirm SECRET_LIST shows Pages without any key.
+- [ ] N4 Pages: export the snippet (with SHIPWRIGHT_PAGE_KEY) and run `shipwright-page ask "Deploy?" --choices yes,no` against public ntfy.sh. Open the topic in a browser or the ntfy app and confirm the body is only an envelope ({"v":2,...}) with no readable title or text. The device shows the decrypted page and the CLI prints the answer. Open the `<topic>-r` topic and confirm the reply is an envelope too.
+- [ ] N4 Pages: run `curl -d '{"v":1,"title":"Forged"}' https://ntfy.sh/<topic>` from a second terminal. The device must not show it (plaintext refused when a key is set). Post a plaintext reply to `<topic>-r` while an `ask` waits; the CLI must ignore it.
+- [ ] N4 Pages: set up Pages without a key (older Harbor or a hand-made secret) and confirm plaintext pages still work.
+- [ ] N4/N6 Quiet hours: the default shows On, 23:00 to 07:00 in Settings > Lock screen > Quiet hours, and no wake happens inside the window. Edit the times, sleep, and check on the power log that the next wake lands at the edited end time.
+- [ ] N4 Low battery: with the battery below 20 % (unplugged) and a live lock screen mode, after sleeping confirm no timer wake is armed (no wake overnight). Plug in, sleep again, confirm wakes resume.
+- [ ] N4 Skipped wake (for example Wi-Fi off) with a live lock screen mode: the panel shows the cached page with the offline footer after a single refresh.
+- [ ] N4 Pages auto-check on: keep reading while the 15 minutes pass. Page turns must not stall, and the check runs after you leave the reader.
+- [ ] N5 Fresh install without /data/settings.json: the reader opens in Serif with Normal line spacing and Settings shows Font Serif and Line spacing Normal; an existing settings.json with mono/roomy keeps them.
+- [ ] N5 Card with no /data/feeds.json: News shows the 9 preset feeds (3 Indian, 3 world, 3 tech) and a headline fetch over Wi-Fi works; delete all feeds, reboot, and the list stays empty.
+- [ ] N5 Stocks shows the 7 default symbols (^NSEI, ^BSESN, RELIANCE.NS, TCS.NS, HDFCBANK.NS, INFY.NS, ICICIBANK.NS) and says to set a data source until one is stored; with a working proxy URL the ^ symbols fetch correctly.
+- [ ] N5 After pushing the repo and running pages.yml once: Harbor loads at https://sksenapati007.github.io/shipwright/, installs as a PWA, works offline, and its default Dock catalogue lists the 6 ships; the device Dock default URL fetches the same catalogue.
+- [ ] N5 Harbor Books against a real device: open a sub-folder, upload an EPUB into it and into a new sub-folder, and confirm the reader finds those books.
+- [ ] N5 Create the Google OAuth client ID with docs/guides/GOOGLE-CLIENT-ID.md using the GitHub Pages origin and confirm Calendar, Gmail and Drive sign-in work.
+- [ ] N6 Wi-Fi password entry: the masked password can be revealed and hidden again, and the keyboard feels right on the panel.
+- [ ] N6 Quiet hours picker: open Settings > Lock screen > Quiet hours, change From and To in 15 minute steps, and confirm the values persist after a restart.
+- [ ] N6 Connect folder: pin an item from Connect to Home, confirm Back returns to Connect, and that each Connect screen's hint bar says 'back'.
+- [ ] N6 Diagnostics: confirm the hint bar and chrome look right on the real panel.
+- [ ] N6 Quiet hours default: a fresh install shows Quiet hours On.
+- [ ] N1 Now Reading: with a book open recently, check the cover, progress and times on the panel; Left opens Settings on the Reading group; Back opens the reader menu.
+- [ ] N1 Reading Stats: boxed All Books, Time of Day and Day of Week panels are legible and aligned on the real panel.

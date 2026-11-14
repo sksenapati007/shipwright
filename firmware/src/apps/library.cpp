@@ -2,7 +2,8 @@
 // /data/books/<id8>/state.json), then the rest A-Z. The scan only lists directories and reads the small state files;
 // no book is opened and no metadata parsed (500 books stay cheap). Drawn on the Shipwright chrome (Phase 4.5): top bar
 // "Library", two-line rows (bold title; author or file type and progress) with the book icon, a status line and the
-// key-hint bar. Portable: hal/* only.
+// key-hint bar. Phase 8.5: with a book read before, the screen opens on Now Reading (apps/nowreading) for the most
+// recent one; Browse (Ok) shows this list, Back from the list returns. Portable: hal/* only.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,10 +11,13 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <new>
 #include <string>
 #include <vector>
 
+#include "apps/nowreading.h"
 #include "apps/reader.h"
+#include "apps/settings.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "budget.h"
@@ -46,7 +50,11 @@ const char* library_filter();       // the applied search text ("" = none)
 void library_open_search();         // what holding Ok does
 const char* library_message();
 int library_rows_per_page();
+// Phase 8.5: the screen opens on Now Reading (the most recently read book) when there is one; false = always the list.
+void library_set_now_reading(bool on);
+bool library_now_reading();  // Now Reading is on screen
 extern const ui::Screen library_screen;
+extern const ui::Screen now_reading_screen;
 
 namespace {
 
@@ -80,6 +88,10 @@ size_t g_front = 0, g_back = 0, g_pool_size = 0;
 int g_sel = 0, g_top = 0;
 bool (*g_open)(const char*) = nullptr;
 bool g_ready = false;  // the screen is live (enter() ran)
+bool g_start_nr = true;  // open on Now Reading when a book was read before (tests turn it off)
+bool g_nr_on = false;    // Now Reading is the page on screen
+bool g_nr_avail = false; // it was the entry page this time: Back from the list returns to it
+nowreading::Data* g_nrd = nullptr;  // heap while the screen is live (about 0.8 KB)
 char g_msg[32] = "";   // one-line notice in the footer until the next key ("Path too long")
 
 // A scan this big shows a Working frame (plan 2.4): by book count, or by time on a slow card.
@@ -402,11 +414,8 @@ void free_arena() {
   g_vn = 0;
 }
 
-void enter() {
-  g_msg[0] = 0;
-  g_ready = true;
-  g_kb_open = false;
-  g_filter[0] = 0;
+void enter_list() {
+  g_nr_on = false;
   const size_t recs = budget::LIBRARY_MAX_BOOKS * sizeof(Rec);
   const size_t view = budget::LIBRARY_MAX_BOOKS * sizeof(uint16_t);  // ponytail: carved from LIBRARY_ARENA's pool, which stays far larger than a card's string needs
   g_arena = (uint8_t*)hal::power::psram_alloc(budget::LIBRARY_ARENA);
@@ -423,15 +432,90 @@ void enter() {
   rescan();
   mark_dirty();
 }
+
+// Now Reading for the latest book whose file is still on the card. False: go to the list.
+bool enter_now_reading() {
+  nowreading::Book b;
+  if (!nowreading::latest(&b) || !b.path[0] || !sys::fsutil::path_ok(b.path) || !hal::fs::exists(b.path)) return false;
+  if (!g_nrd) g_nrd = new (std::nothrow) nowreading::Data();
+  if (!g_nrd) return false;
+  nowreading::prepare(b, true);
+  nowreading::fill(g_nrd, b, hal::clock::now());
+  g_nr_on = g_nr_avail = true;
+  return true;
+}
+
+void enter() {
+  g_msg[0] = 0;
+  g_ready = true;
+  g_kb_open = false;
+  g_filter[0] = 0;
+  g_nr_on = g_nr_avail = false;
+  if (g_start_nr && enter_now_reading()) {
+    mark_dirty();
+    return;
+  }
+  enter_list();
+}
+// The Home "Now Reading" row: always tries Now Reading (whatever g_start_nr says); with no book read yet it shows the list
+// with a note.
+void enter_nr_row() {
+  g_msg[0] = 0;
+  g_ready = true;
+  g_kb_open = false;
+  g_filter[0] = 0;
+  g_nr_on = g_nr_avail = false;
+  if (enter_now_reading()) {
+    mark_dirty();
+    return;
+  }
+  enter_list();
+  snprintf(g_msg, sizeof g_msg, "No book read yet");
+}
 void leave() {
   g_ready = false;
   g_kb_open = false;
+  g_nr_on = false;
   free_arena();
+  delete g_nrd;
+  g_nrd = nullptr;
+}
+
+// Now Reading keys, in the order of the hint bar: Menu (Back), Browse (Ok), Settings (Left), Read (Right). Holding Back
+// leaves to Home.
+void key_nr(input::Key k, bool held) {
+  if (held) {
+    if (k == input::Key::Back) pop();
+    return;
+  }
+  if (!g_nrd) return;
+  switch (k) {
+    case input::Key::Back:  // the reader's menu for this book
+      if (g_open && g_open(g_nrd->book.path) && stack().top() == &book_reader::reader_screen)
+        book_reader::reader_screen.key(input::Key::Ok, false);
+      return;
+    case input::Key::Ok:  // the full list
+      enter_list();
+      return;
+    case input::Key::Left:
+    case input::Key::Prev:
+      settings_open_reading();
+      return;
+    case input::Key::Right:
+    case input::Key::Next:
+      if (g_open) g_open(g_nrd->book.path);
+      return;
+    default: return;
+  }
 }
 
 void key(input::Key k, bool held) {
   if (g_kb_open) {
     key_search(k, held);
+    return;
+  }
+  if (g_nr_on) {
+    key_nr(k, held);
     return;
   }
   if (held) {
@@ -446,6 +530,11 @@ void key(input::Key k, bool held) {
         g_filter[0] = 0;
         rebuild_view();
         g_sel = g_top = 0;
+        break;
+      }
+      if (g_nr_avail) {  // back to Now Reading
+        free_arena();
+        g_nr_on = true;
         break;
       }
       pop();
@@ -515,6 +604,12 @@ void draw_search() {
 
 void draw() {
   if (!g_ready) return;
+  if (g_nr_on && g_nrd) {
+    ui::chrome::Painter npt(hal::display::fb());
+    npt.target().clear();
+    nowreading::draw(npt, *g_nrd, nowreading::screen_frame());
+    return;
+  }
   if (g_kb_open) {
     draw_search();
     return;
@@ -554,7 +649,7 @@ void draw() {
   else if (g_filter[0]) snprintf(st, sizeof st, "%d of %d for \"%.16s\"", g_sel + 1, n, g_filter);
   else if (n) snprintf(st, sizeof st, "%d of %d  -  hold Ok to search", g_sel + 1, n);
   pt.status_line(st);
-  const char* hints[ui::chrome::HINT_SLOTS] = {g_filter[0] ? "clear" : "home", n ? "open" : "", "prev", "next"};
+  const char* hints[ui::chrome::HINT_SLOTS] = {g_filter[0] ? "clear" : g_nr_avail ? "back" : "home", n ? "open" : "", "prev", "next"};
   pt.hint_bar(hints);
 }
 
@@ -563,8 +658,14 @@ void draw() {
 void library_set_open_handler(bool (*fn)(const char* path)) { g_open = fn; }
 void library_reset() {
   free_arena();
+  delete g_nrd;
+  g_nrd = nullptr;
+  g_nr_on = g_nr_avail = false;
+  g_start_nr = true;
   g_sel = g_top = 0;
 }
+void library_set_now_reading(bool on) { g_start_nr = on; }
+bool library_now_reading() { return g_nr_on; }
 int library_count() { return (int)g_n; }
 const char* library_path(int i) { return i >= 0 && i < (int)g_n ? pstr(g_books[i].path) : nullptr; }
 const char* library_title(int i) { return i >= 0 && i < (int)g_n ? pstr(g_books[i].title) : nullptr; }
@@ -577,6 +678,7 @@ const char* library_message() { return g_msg; }
 int library_rows_per_page() { return rows_per_page(); }
 
 const ui::Screen library_screen = {enter, key, nullptr, draw, leave};
+const ui::Screen now_reading_screen = {enter_nr_row, key, nullptr, draw, leave};
 
 }  // namespace shell
 }  // namespace apps

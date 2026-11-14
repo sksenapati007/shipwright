@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 import preact from '@preact/preset-vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-// Static site, no backend. Relative base so it can sit on any static host path
+// Static site, no backend. Relative base ('./') so it works under GitHub Pages' /shipwright/ path and on any static host path
 // (default plan: GitHub Pages of the user's repository).
 declare const process: { env: Record<string, string | undefined> };
 

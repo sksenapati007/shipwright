@@ -69,6 +69,70 @@ export function bookPath(name: string): string | null {
   return pathOk(p) ? p : null;
 }
 
+export const BOOKS_ROOT = '/books';
+
+/** True for /books and anything below it (no "..", no empty parts). */
+export function inBooks(dir: string): boolean {
+  if (dir === BOOKS_ROOT) return true;
+  return dir.startsWith(`${BOOKS_ROOT}/`) && pathOk(dir);
+}
+
+/** The folder one level up, never above /books. */
+export function parentDir(dir: string): string {
+  if (!inBooks(dir) || dir === BOOKS_ROOT) return BOOKS_ROOT;
+  return dir.slice(0, dir.lastIndexOf('/'));
+}
+
+/** Makes a folder name the device accepts (same character rules as file names, no extension handling). */
+export function safeFolderName(name: string): string {
+  let n = name.replace(/[\\/]/g, '_').replace(/[\u0000-\u001f\u007f:*?"<>|]/g, '_').replace(/^\.+/, '').trim();
+  while (enc.encode(n).length > 60 && n.length > 1) n = n.slice(0, -1);
+  return n;
+}
+
+/**
+ * Where an uploaded book goes: inside folder `dir` (default /books), optionally in a new sub-folder `sub` (the device
+ * creates missing folders on upload). Null when the result would not be a valid device path.
+ */
+export function bookPathIn(dir: string, name: string, sub = ''): string | null {
+  if (!inBooks(dir)) return null;
+  const folder = sub.trim() ? `${dir}/${safeFolderName(sub)}` : dir;
+  const p = `${folder}/${safeBookName(name)}`;
+  return inBooks(folder) && pathOk(p) ? p : null;
+}
+
+export interface FolderNode {
+  path: string;
+  depth: number;
+}
+
+/** The sub-folder tree under /books, depth first and sorted, at most `maxDepth` levels and `maxNodes` folders. */
+export async function folderTree(
+  list: (dir: string) => Promise<{ name: string; dir: boolean }[]>,
+  maxDepth = 3,
+  maxNodes = 60,
+): Promise<FolderNode[]> {
+  const out: FolderNode[] = [];
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > maxDepth || out.length >= maxNodes) return;
+    let entries: { name: string; dir: boolean }[];
+    try {
+      entries = await list(dir);
+    } catch {
+      return; // an unreadable folder is just not shown
+    }
+    const names = entries.filter((e) => e.dir).map((e) => e.name).sort((a, b) => a.localeCompare(b));
+    for (const n of names) {
+      if (out.length >= maxNodes) return;
+      const path = `${dir}/${n}`;
+      out.push({ path, depth });
+      await walk(path, depth + 1);
+    }
+  };
+  await walk(BOOKS_ROOT, 1);
+  return out;
+}
+
 export function isBookFile(name: string): boolean {
   return /\.(epub|txt)$/i.test(name);
 }

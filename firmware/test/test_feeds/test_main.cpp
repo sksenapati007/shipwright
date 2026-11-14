@@ -16,6 +16,7 @@
 #include "apps/shell.h"
 #include "gfx/png_out.h"
 #include "gfx/target.h"
+#include "hal/fs.h"
 #include "hal/host/hooks.h"
 #include "hal/power.h"
 #include "net/feeds.h"
@@ -446,6 +447,28 @@ void test_feeds_json_caps_at_ten_and_roundtrips() {
   TEST_ASSERT_EQUAL(0, F::load_feeds(g, F::kMaxFeeds));
 }
 
+void test_default_feeds_created_only_when_no_list_exists() {
+  F::Feed d[F::kMaxFeeds];
+  const int n = F::default_feeds(d, F::kMaxFeeds);
+  TEST_ASSERT_EQUAL(9, n);
+  for (int i = 0; i < n; i++) {
+    TEST_ASSERT_TRUE(strncmp(d[i].url, "https://", 8) == 0);
+    TEST_ASSERT_TRUE(d[i].name[0] != 0);
+  }
+  // No file: the presets are returned and written.
+  F::Feed g[F::kMaxFeeds];
+  TEST_ASSERT_TRUE(!hal::fs::exists("/data/feeds.json"));
+  TEST_ASSERT_EQUAL(9, F::load_feeds(g, F::kMaxFeeds));
+  TEST_ASSERT_EQUAL_STRING(d[0].url, g[0].url);
+  TEST_ASSERT_TRUE(hal::fs::exists("/data/feeds.json"));
+  // The user empties the list: it stays empty (the file exists), the presets do not come back.
+  TEST_ASSERT_TRUE(F::save_feeds(g, 0));
+  TEST_ASSERT_EQUAL(0, F::load_feeds(g, F::kMaxFeeds));
+  // A corrupt file is not replaced either.
+  put("/data/feeds.json", "{not json");
+  TEST_ASSERT_EQUAL(0, F::load_feeds(g, F::kMaxFeeds));
+}
+
 void test_url_helpers_and_list_edits() {
   char out[F::kUrlCap];
   TEST_ASSERT_TRUE(F::normalise_url("  example.com/rss  ", out, sizeof out));
@@ -778,6 +801,7 @@ void test_screen_story_without_link() {
 }
 
 void test_screen_no_feeds_no_news() {
+  put("/data/feeds.json", "{\"v\":1,\"feeds\":[]}\n");  // the user emptied the list (a missing file would get the presets)
   open_news();
   TEST_ASSERT_EQUAL(0, nw::feed_count());
   sh::stack().top()->draw();
@@ -787,6 +811,13 @@ void test_screen_no_feeds_no_news() {
   k(Key::Back);
   TEST_ASSERT_TRUE(sh::stack().top() == &nw::news_screen);
   TEST_ASSERT_EQUAL(0, (int)hal::host::net_calls().size());
+}
+
+void test_fresh_card_news_screen_offers_the_preset_feeds() {
+  open_news();  // no feeds.json yet
+  TEST_ASSERT_EQUAL(9, nw::feed_count());
+  F::Feed f[F::kMaxFeeds];
+  TEST_ASSERT_EQUAL(9, F::load_feeds(f, F::kMaxFeeds));  // and the file now exists
 }
 
 void test_screen_feeds_but_no_news_yet() {
@@ -992,10 +1023,12 @@ int main(int, char**) {
   RUN_TEST(test_screen_list_golden_open_and_scroll);
   RUN_TEST(test_screen_story_without_link);
   RUN_TEST(test_screen_no_feeds_no_news);
+  RUN_TEST(test_fresh_card_news_screen_offers_the_preset_feeds);
   RUN_TEST(test_screen_feeds_but_no_news_yet);
   RUN_TEST(test_screen_refresh_over_wifi);
   RUN_TEST(test_screen_refresh_partial_and_failure_keep_saved_list);
   RUN_TEST(test_screen_refresh_without_wifi_or_card_or_feeds);
+  RUN_TEST(test_default_feeds_created_only_when_no_list_exists);
   RUN_TEST(test_screen_feeds_add_and_delete);
   RUN_TEST(test_screen_feeds_list_full_and_pushed_file);
   RUN_TEST(test_blocks_are_freed_on_leave);

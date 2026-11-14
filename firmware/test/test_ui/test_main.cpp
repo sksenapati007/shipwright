@@ -7,6 +7,8 @@
 #include <string>
 #include <sys/stat.h>
 #include <unity.h>
+
+#include "hal/host/hooks.h"
 #include <vector>
 
 #include "gfx/png_out.h"
@@ -343,6 +345,54 @@ void test_keyboard_navigation_types_string() {
   TEST_ASSERT_EQUAL_STRING("hi", kb.text());
 }
 
+// Masked mode (Wi-Fi password): dots for every character, the last typed one visible for ~1 s or until the next key.
+void test_keyboard_masked_shows_last_character_for_a_second() {
+  ui::Keyboard kb;
+  kb.open("Pw", "", 63, true);
+  TEST_ASSERT_FALSE(kb.masked());
+  kb.set_masked(true);
+  TEST_ASSERT_TRUE(kb.masked());
+  ui::Keyboard::MaskedView v = kb.masked_view();
+  TEST_ASSERT_EQUAL(0, v.chars);
+  TEST_ASSERT_EQUAL_STRING("", v.last);
+  TEST_ASSERT_TRUE(type_char(kb, 'a'));
+  v = kb.masked_view();
+  TEST_ASSERT_EQUAL(1, v.chars);
+  TEST_ASSERT_EQUAL_STRING("a", v.last);
+  TEST_ASSERT_TRUE(type_char(kb, 'b'));  // the next key: 'a' is a dot now, 'b' shows
+  v = kb.masked_view();
+  TEST_ASSERT_EQUAL(2, v.chars);
+  TEST_ASSERT_EQUAL_STRING("b", v.last);
+  TEST_ASSERT_EQUAL_STRING("ab", kb.text());  // the real text is untouched
+  // Not yet a second: tick changes nothing. After a second the last character is hidden and tick asks for a redraw once.
+  hal::host::advance_ms(900);
+  TEST_ASSERT_EQUAL((int)ui::Keyboard::Result::None, (int)kb.tick());
+  TEST_ASSERT_EQUAL_STRING("b", kb.masked_view().last);
+  hal::host::advance_ms(200);
+  TEST_ASSERT_EQUAL((int)ui::Keyboard::Result::Changed, (int)kb.tick());
+  TEST_ASSERT_EQUAL_STRING("", kb.masked_view().last);
+  TEST_ASSERT_EQUAL(2, kb.masked_view().chars);
+  TEST_ASSERT_EQUAL((int)ui::Keyboard::Result::None, (int)kb.tick());
+  // Delete hides the character that is left; an unmasked keyboard never masks or ticks.
+  TEST_ASSERT_TRUE(type_char(kb, 'c'));
+  TEST_ASSERT_TRUE(focus(kb, [](const freeink::ui::KeyboardKey& k) { return k.kind == freeink::ui::KeyKind::Delete; }));
+  press(kb, Key::Ok);
+  TEST_ASSERT_EQUAL(2, kb.masked_view().chars);
+  TEST_ASSERT_EQUAL_STRING("", kb.masked_view().last);
+  kb.open("Plain", "xyz");  // open() resets the mode
+  TEST_ASSERT_FALSE(kb.masked());
+  TEST_ASSERT_EQUAL((int)ui::Keyboard::Result::None, (int)kb.tick());
+}
+
+void test_keyboard_masked_multibyte_counts_characters() {
+  ui::Keyboard kb;
+  kb.open("Pw", "pa\xC3\xA9", 63, true);  // "paé": 3 characters, 4 bytes
+  kb.set_masked(true);
+  const ui::Keyboard::MaskedView v = kb.masked_view();
+  TEST_ASSERT_EQUAL(3, v.chars);
+  TEST_ASSERT_EQUAL_STRING("", v.last);  // nothing was typed yet: no reveal for the initial text
+}
+
 void test_keyboard_shift_is_one_shot_and_symbols() {
   ui::Keyboard kb;
   kb.open("Pw", "", 127, false);
@@ -530,6 +580,8 @@ int main(int, char**) {
   RUN_TEST(test_screen_stack_push_pop);
   RUN_TEST(test_screen_stack_depth_and_dirty);
   RUN_TEST(test_keyboard_navigation_types_string);
+  RUN_TEST(test_keyboard_masked_shows_last_character_for_a_second);
+  RUN_TEST(test_keyboard_masked_multibyte_counts_characters);
   RUN_TEST(test_keyboard_shift_is_one_shot_and_symbols);
   RUN_TEST(test_keyboard_length_cap_and_clear);
   RUN_TEST(test_listview_selection_and_scroll);

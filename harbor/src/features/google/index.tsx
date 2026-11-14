@@ -4,6 +4,7 @@ import { describeError } from '../../proto/client';
 import { Icon } from '../../lib/icon';
 import { registerPanel } from '../../lib/panels';
 import { appStore } from '../../lib/store';
+import { GoogleGuideLink } from '../../lib/google-guide';
 import { clientIdOk } from '../../lib/google';
 import { getClient, useConnection } from '../device/connection';
 import { currentToken, fetchDrive, fetchMail, GoogleAuthError, pushDrive, pushMail, signIn, signOut } from './api';
@@ -105,6 +106,7 @@ function GooglePanel() {
           onInput={(e) => setCid(e.currentTarget.value)}
         />
       </div>
+      <GoogleGuideLink clientId={cid} />
       <div class="row">
         <button class="btn" data-testid="gsnap-mail" disabled={!can} onClick={() => void run('mail')}>
           <Icon name="reload" /> Send Gmail

@@ -8,6 +8,7 @@
 
 #include "apps/browser.h"
 #include "apps/companion.h"
+#include "apps/connections.h"
 #include "apps/drive.h"
 #include "apps/gmail.h"
 #include "apps/messages.h"
@@ -60,37 +61,51 @@ struct Item {
 };
 
 // Section headings. Unpinned built-ins are grouped by Item::sec, in table order; pinned entries come first under
-// "Pinned", ships last under "Ships".
-const char* const kSecName[] = {"Reading", "Tools", "Connect", "System", "Ships", "Pinned"};
+// "Pinned", ships last under "Ships". Items with sec kSecConnect (the connected apps) are not on Home: the one
+// "Connect" row opens their own list (a pinned one shows on Home under "Pinned").
+const char* const kSecName[] = {"Reading", "Tools", "Online", "System", "Ships", "Pinned"};
 constexpr int kSecShips = 4;
 constexpr int kSecPinned = 5;
+constexpr uint8_t kSecConnect = 6;
+
+extern const ui::Screen connect_screen;
 
 // ponytail: static table, replace by a registry the apps add to. Only apps that exist are listed (no "soon" rows).
-const Item kItems[] = {
+constexpr Item kItems[] = {
+    {"Now Reading", "library", &now_reading_screen, true, 0},
     {"Library", "library", &library_screen, true, 0},
     {"Browser", "globe", &apps::browser::browser_screen, true, 0},
-    {"News", "message", &apps::news::news_screen, true, 0},
     {"Dock", "download", &dock_screen, true, 0},
     {"Calendar", "calendar", &apps::calendar::calendar_screen, true, 1},
     {"Weather", "cloud-sun", &weather_screen, true, 1},
-    {"Pages", "message", &pages_screen, true, 1},
-    {"Messages", "chat", &apps::shell::messages_screen, false, 1},
-    {"Companion", "bell", &apps::shell::companion_screen, false, 1},
-    {"Gmail", "gmail", &apps::gmail::gmail_screen, false, 1},
-    {"Drive", "drive", &apps::drive::drive_screen, false, 1},
     {"Clock", "clock", &apps::clock::shell_screens::clock_screen, false, 1},
     {"Timer", "timer", &timer_screen, false, 1},
     {"Reminders", "bell", &reminders_screen, true, 1},
     {"Focus", "focus", &apps::shell::focus_screen, true, 1},
     {"Files", "files", &apps::shell::files_screen, true, 1},
     {"Stats", "stats", &apps::shell::stats_screen, true, 1},
-    {"Wi-Fi", "wifi", &wifi_screen, false, 2},
-    {"Transfer", "transfer", &transfer_screen, true, 2},
-    {"Harbor", "anchor", &apps::shell::harbor_screen, true, 2},
+    {"Connect", "connect", &connect_screen, false, 2},
     {"Settings", "settings", &settings_screen, false, 3},
     {"Diagnostics", "info", &diagnostics_screen, false, 3},
+    // The Connect list, in this order (all sec kSecConnect).
+    {"News", "news", &apps::news::news_screen, true, kSecConnect},
+    {"Pages", "message", &pages_screen, true, kSecConnect},
+    {"Messages", "chat", &apps::shell::messages_screen, false, kSecConnect},
+    {"Companion", "inbox", &apps::shell::companion_screen, false, kSecConnect},
+    {"Gmail", "gmail", &apps::gmail::gmail_screen, false, kSecConnect},
+    {"Drive", "drive", &apps::drive::drive_screen, false, kSecConnect},
+    {"Connections", "github", &apps::shell::connections_screen, false, kSecConnect},
+    {"Wi-Fi", "wifi", &wifi_screen, false, kSecConnect},
+    {"Transfer", "transfer", &transfer_screen, true, kSecConnect},
+    {"Harbor", "anchor", &apps::shell::harbor_screen, true, kSecConnect},
 };
 constexpr int kBuiltin = (int)(sizeof kItems / sizeof kItems[0]);
+constexpr int count_visible() {
+  int n = 0;
+  for (int i = 0; i < kBuiltin; i++) n += kItems[i].sec != kSecConnect;
+  return n;
+}
+constexpr int kVisible = count_visible();  // built-in rows on Home (the Connect list's items are not counted)
 constexpr int kMaxPins = 8;
 constexpr int kIdCap = 64;
 constexpr int kMaxEntries = kBuiltin + (int)budget::LAUNCHER_MAX_SHIPS;
@@ -130,7 +145,7 @@ int find_entry(const char* id) {
 
 void load_pins() {
   g_npin = 0;
-  static char buf[kMaxPins * kIdCap + 8];
+  char buf[kMaxPins * kIdCap + 8];  // on the stack: a static copy cost 520 bytes of DRAM each (N6)
   sys::settings::get_str("home.pins", buf, sizeof buf);
   const char* s = buf;
   while (*s && g_npin < kMaxPins) {
@@ -147,7 +162,7 @@ void load_pins() {
 }
 
 void save_pins() {
-  static char buf[kMaxPins * kIdCap + 8];
+  char buf[kMaxPins * kIdCap + 8];  // on the stack: a static copy cost 520 bytes of DRAM each (N6)
   buf[0] = 0;
   size_t len = 0;
   for (int i = 0; i < g_npin; i++) {
@@ -185,7 +200,7 @@ void build_order() {
     }
   }
   for (int e = 0; e < total(); e++)
-    if (!used[e]) g_ord[g_nord++] = (uint8_t)e;
+    if (!used[e] && !(e < kBuiltin && kItems[e].sec == kSecConnect)) g_ord[g_nord++] = (uint8_t)e;
 }
 
 int pos_of(int e) {
@@ -196,7 +211,7 @@ int pos_of(int e) {
 
 int sec_of(int e) {
   if (pin_index(e) >= 0) return kSecPinned;
-  return e < kBuiltin ? kItems[e].sec : kSecShips;
+  return e < kBuiltin ? kItems[e].sec : kSecShips;  // a hidden Connect item is only ever shown when pinned
 }
 
 // The heading drawn above display position `pos` (first row of a group), else nullptr.
@@ -211,6 +226,7 @@ void scan_ships() {
   if (!has_card() || !g_ships || !sys::safemode::ships_enabled()) return;  // safe mode: ships are off
 #ifdef SHIPWRIGHT_HAVE_BUILTIN_SHIPS
   lua::ship_meta::install_builtin(lua::kBuiltinShips, lua::kBuiltinShipCount);
+  lua::ship_meta::install_builtin_art(lua::kBuiltinArt, lua::kBuiltinArtCount);  // their art files too (N2)
 #endif
   g_nships = lua::ship_meta::scan(g_ships, (int)budget::LAUNCHER_MAX_SHIPS);
 }
@@ -289,6 +305,22 @@ void key(input::Key k, bool held) {
 
 int height_of(int pos) { return sysui::ROW1_H + (heading_at(pos) ? sysui::SECTION_H : 0); }
 
+// Icon, label, trailing text and pin mark of entry `e` (a built-in or a ship).
+void fill_row(int e, bool card, sysui::Row* row) {
+  row->pinned = pin_index(e) >= 0;
+  if (e < kBuiltin) {
+    const Item& it = kItems[e];
+    row->icon = it.icon;
+    row->label = it.label;
+    if (it.needs_card && !card) row->trail = "needs SD";
+  } else {
+    const lua::ship_meta::Meta& m = g_ships[e - kBuiltin].meta;
+    row->icon = gfx::icon(m.icon) ? m.icon : "gamepad";
+    row->label = m.name;
+    row->trail = m.version[0] ? m.version : nullptr;
+  }
+}
+
 void draw() {
   if (!g_ready) return;
   using ui::chrome::Painter;
@@ -310,27 +342,89 @@ void draw() {
     const char* head = heading_at(i);
     if (y + (head ? sysui::SECTION_H : 0) + sysui::ROW1_H > r.y + r.h) break;
     if (head) y += sysui::draw_section(p, y, head);
-    const int e = g_ord[i];
     sysui::Row row;
+    fill_row(g_ord[i], card, &row);
     row.selected = i == g_sel;
-    row.pinned = pin_index(e) >= 0;
-    if (e < kBuiltin) {
-      const Item& it = kItems[e];
-      row.icon = it.icon;
-      row.label = it.label;
-      if (it.needs_card && !card) row.trail = "needs SD";
-    } else {
-      const lua::ship_meta::Meta& m = g_ships[e - kBuiltin].meta;
-      row.icon = gfx::icon(m.icon) ? m.icon : "gamepad";
-      row.label = m.name;
-      row.trail = m.version[0] ? m.version : nullptr;
-    }
     y += sysui::draw_row(p, y, row);
   }
   if (!card) p.status_line("No SD card: Library and ships need one");
   const bool pinned = g_nord && pin_index(g_ord[g_sel]) >= 0;
   sysui::hint_bar(p, "", "open", "up", pinned ? "unpin" : "pin");
 }
+
+// ---- Connect: the connected apps as their own list (pinning works here too) ----
+int g_csel = 0;  // position among the Connect items
+int g_ctop = 0;
+
+int connect_count() {
+  int n = 0;
+  for (int e = 0; e < kBuiltin; e++) n += kItems[e].sec == kSecConnect;
+  return n;
+}
+int connect_entry(int pos) {  // entry index of the pos-th Connect item
+  for (int e = 0; e < kBuiltin; e++)
+    if (kItems[e].sec == kSecConnect && pos-- == 0) return e;
+  return -1;
+}
+
+void connect_enter() { mark_dirty(); }
+
+void connect_key(input::Key k, bool held) {
+  if (held) return;
+  const int n = connect_count();
+  switch (k) {
+    case input::Key::Back: pop(); return;
+    case input::Key::Prev:
+    case input::Key::Left: g_csel = g_csel == 0 ? n - 1 : g_csel - 1; mark_dirty(); return;
+    case input::Key::Next: g_csel = g_csel == n - 1 ? 0 : g_csel + 1; mark_dirty(); return;
+    case input::Key::Right: {
+      const int e = connect_entry(g_csel);
+      const int pi = pin_index(e);
+      if (pi >= 0) {
+        for (int i = pi; i + 1 < g_npin; i++) memcpy(g_pin[i], g_pin[i + 1], kIdCap);
+        g_npin--;
+      } else if (g_npin < kMaxPins) {
+        snprintf(g_pin[g_npin], kIdCap, "%s", id_of(e));
+        g_npin++;
+      } else {
+        return;
+      }
+      save_pins();
+      mark_dirty();
+      return;
+    }
+    case input::Key::Ok: {
+      const Item& it = kItems[connect_entry(g_csel)];
+      if (it.screen && !(it.needs_card && !has_card())) push(it.screen);
+      return;
+    }
+    default: return;
+  }
+}
+
+void connect_draw() {
+  using ui::chrome::Painter;
+  Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Connect");
+  const bool card = has_card();
+  const ui::chrome::Rect r = Painter::content_rect(!card);
+  const int rows = r.h / sysui::ROW1_H;
+  if (g_csel < g_ctop) g_ctop = g_csel;
+  if (g_csel >= g_ctop + rows) g_ctop = g_csel - rows + 1;
+  int y = r.y;
+  const int n = connect_count();
+  for (int i = g_ctop; i < n && i < g_ctop + rows; i++) {
+    sysui::Row row;
+    fill_row(connect_entry(i), card, &row);
+    row.selected = i == g_csel;
+    y += sysui::draw_row(p, y, row);
+  }
+  if (!card) p.status_line("No SD card: some of these need one");
+  sysui::hint_bar(p, "back", "open", "up", pin_index(connect_entry(g_csel)) >= 0 ? "unpin" : "pin");
+}
+
+const ui::Screen connect_screen = {connect_enter, connect_key, nullptr, connect_draw, nullptr};
 
 }  // namespace
 
@@ -339,11 +433,14 @@ int home_ship_count() { return g_nships; }
 const char* home_ship_path(int i) { return i >= 0 && i < g_nships ? g_ships[i].path : nullptr; }
 int home_selected() { return g_sel; }
 int home_pin_count() { return g_npin; }
-int home_builtin_count() { return kBuiltin; }
+int home_builtin_count() { return kVisible; }
 // Display position (the number of Next presses from the top) of a built-in or ship file name; -1 when absent.
 int home_position_of(const char* label) {
   const int e = find_entry(label);
-  return e < 0 ? -1 : pos_of(e);
+  if (e < 0) return -1;
+  for (int i = 0; i < g_nord; i++)
+    if (g_ord[i] == e) return i;
+  return -1;  // a Connect item that is not pinned is not on Home
 }
 
 void home_refresh() {
@@ -360,6 +457,8 @@ void home_refresh() {
 void home_reset() {
   g_sel = 0;
   g_top = 0;
+  g_csel = 0;
+  g_ctop = 0;
   g_npin = 0;
   g_nord = 0;
   g_nships = 0;

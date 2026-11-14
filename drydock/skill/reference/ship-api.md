@@ -57,8 +57,8 @@ end
 - `up` and `down` are the two side keys, `left` and `right` the front buttons. `held` is true for a long press.
 - A Lua error, or a callback that runs past its instruction budget, stops the ship and shows an error screen with
   the message and line. The ship is not called again.
-- `render` may run at any time and more than once. It must not call `ship.save`, `ship.stash`, `ship.every` or
-  `ship.fetch`, and two renders in a row must give the same frame. `drydock lint` checks this (D040).
+- `render` may run at any time and more than once. It must not call `ship.save`, `ship.stash`, `ship.every`,
+  `ship.fetch` or `ship.random`, and two renders in a row must give the same frame. `drydock lint` checks this (D040).
 - Each callback gets a fresh budget of 2,000,000 VM instructions (about a quarter of a second or less). Do heavy
   work in small steps across pulses.
 
@@ -157,6 +157,7 @@ end
 | `ship.link(name)` | In `press` or `later` only: opens the Connections screen for that account |
 | `ship.refresh("fast" or "clean")` | Waveform hint for the next paint |
 | `ship.now()` | Unix seconds |
+| `ship.random(n)` | Integer from 1 to `n` (1..2147483647, anything else raises), every value equally likely. Backed by the hardware random number generator on the device and by a seeded generator in Drydock, so `--seed N` repeats a run exactly. Call it from `press`, `pulse` or `later`, never from `render` (D040) |
 | `ship.date([t])` | `{year, month, day, hour, min, sec, wday}` in local time; `wday` is 1..7 with Sunday = 1 |
 | `ship.log(...)` | Serial log on the device, stderr in Drydock. `print` does the same |
 | `ship.exit()` | Leave the ship (calls `ship.dock` first) |
@@ -317,7 +318,7 @@ Lint rules (errors exit 1):
 | D022 | warn | a callback used more than half of its instruction budget |
 | D030 | error | state does not survive save, kill, restore, launch, render |
 | D031 | error | `ship.save` payload over 16,384 bytes or not serialisable |
-| D040 | error | `render` is impure: it changes between calls or calls save, stash, fetch or every |
+| D040 | error | `render` is impure: it changes between calls or calls save, stash, fetch, every or random |
 | D041 | error | `ship.fetch` or `ship.link` called from `launch` |
 | D050 | warn | pulse left on with identical frames |
 | D051 | warn | an item label or heading is wider than the screen |

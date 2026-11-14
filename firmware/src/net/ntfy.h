@@ -3,16 +3,26 @@
 // read, answer (a choice or free text), nothing else is needed.
 //
 // Configuration: the secret "pages" (hal::kv namespace sw_sec, written by Harbor with SECRET_SET) is the JSON
-// {"base":"https://ntfy.sh","topic":"<128-bit random>"}; "base" is optional (default https://ntfy.sh).
+// {"base":"https://ntfy.sh","topic":"<128-bit random>","key":"<256-bit key, base64url>"}; "base" is optional (default
+// https://ntfy.sh). The key is the end-to-end encryption key: it is stored only in this secret, never listed (SECRET_LIST
+// shows name, label, hosts), never logged, and no ship can reach it (ships see accounts, "acct.*", by name only).
 //
-// Wire format
+// Wire format (v1 = the plaintext JSON below; v2 = the same JSON sealed in an envelope)
 //   agent -> device   POST {base}/{topic}   body = plain text (becomes a page with one "OK" choice) or the JSON
-//                     {"v":1,"title":"Deploy?","body":"...","choices":["yes","no"],"free":true}
-//                     (at most 4 choices; "free":true means free-text replies are welcome; the ntfy Title header is
+//                     {"v":1,"title":"Deploy?","body":"...","choices":["yes","no"],"text":true}
+//                     (at most 4 choices; "text":true means free-text replies are welcome; the ntfy Title header is
 //                     the title when the JSON has none).
 //   device -> agent   POST {base}/{topic}-r  body = {"v":1,"re":"<ntfy id of the page>","choice":"yes","i":0}
 //                     or, for a free-text reply, {"v":1,"re":"<id>","text":"..."}.
 //   poll              GET  {base}/{topic}/json?poll=1&since=<id of the last message seen, or "all">
+// Encryption (v2, when the secret has a key): the message body is the envelope {"v":2,"n":<12-byte nonce, base64>,
+// "c":<ciphertext + 16-byte tag, base64>} (AES-256-GCM, random nonce per message, additional data "shipwright-pages-v2:page"
+// for agent -> device and "shipwright-pages-v2:reply" for device -> agent), whose plaintext is the v1 JSON above. With a key
+// set the device sends encrypted replies and accepts ONLY encrypted pages (a plaintext page is dropped: otherwise whoever
+// can post to the topic, e.g. the relay, could forge one). Without a key everything stays v1 plaintext, and v2 envelopes
+// are dropped (no key to open them). Plaintext metadata that stays plaintext: the server, the topic, message ids, times,
+// sizes and timing. Shared vectors: docs/protocol/pages-vectors.json (C++, TypeScript and Python all check them).
+// Not covered: a relay can drop, delay or replay (re-post) a captured encrypted message.
 //
 // Storage: /data/pages/inbox.jsonl, rewritten atomically after every change. First line {"v":1,"since":"<id>"}, then
 // one page per line, oldest first. At most kMaxPages (200) pages; the oldest is dropped when a new one arrives.
@@ -21,22 +31,28 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <string>
+
+#include "budget.h"
+#include "net/aesgcm.h"
 
 namespace net {
 namespace ntfy {
 
-constexpr int kMaxPages = 200;
+constexpr int kMaxPages = budget::PAGES_MAX_ENTRIES;
 constexpr int kMaxChoices = 4;
 constexpr size_t kIdCap = 24;
 constexpr size_t kTitleCap = 48;
 constexpr size_t kBodyCap = 320;
 constexpr size_t kChoiceCap = 24;
 constexpr size_t kAnswerCap = 96;
-constexpr size_t kMaxPoll = 64 * 1024;  // bytes of one poll response that are read; the rest comes with the next poll
+constexpr size_t kMaxPoll = budget::PAGES_POLL_MAX;  // bytes of one poll response that are read; the rest comes with the next poll
 constexpr const char* kPath = "/data/pages/inbox.jsonl";
 constexpr const char* kSecretNs = "sw_sec";
 constexpr const char* kSecretKey = "pages";
 constexpr const char* kDefaultBase = "https://ntfy.sh";
+constexpr const char* kAadPage = "shipwright-pages-v2:page";
+constexpr const char* kAadReply = "shipwright-pages-v2:reply";
 
 struct Page {
   char id[kIdCap] = "";
@@ -47,7 +63,8 @@ struct Page {
   char body[kBodyCap] = "";
   char choice[kMaxChoices][kChoiceCap] = {};
   uint8_t n_choices = 1;
-  bool free_text = false;  // the agent welcomes a typed reply
+  bool free_text = false;  // the agent welcomes a typed reply (page JSON "text":true)
+  bool encrypted = false;  // arrived as a v2 envelope (end-to-end encrypted)
   bool read = false;
   bool answered = false;
   bool pending = false;    // the answer is stored but not yet delivered to the agent (offline)
@@ -62,15 +79,30 @@ const char* message(Err e);  // user-facing line ("" for Ok)
 struct Config {
   char base[128] = "";
   char topic[72] = "";
+  bool has_key = false;
+  uint8_t key[aesgcm::kKeyBytes] = {};  // valid when has_key; callers wipe their copy when done
 };
-bool config(Config& out);  // false: the secret is missing or invalid (bad topic characters, base not http/https)
+// false: the secret is missing or invalid (bad topic characters, base not http/https, a "key" that is not 32 bytes of base64)
+bool config(Config& out);
 bool configured();
+// Checks the JSON value of a "pages" secret exactly as config() will read it (Harbor's SECRET_SET runs this).
+bool secret_valid(const char* json, size_t n);
+// A key string: 32 bytes as base64 (url-safe or standard, padding optional). False for anything else.
+bool key_parse(const char* s, uint8_t key[aesgcm::kKeyBytes]);
+
+// ---- encryption (pure; the shared vectors exercise these) ----
+// {"v":2,"n":"..","c":".."} from a v1 JSON text; `aad` is kAadPage or kAadReply.
+std::string seal_envelope(const uint8_t key[aesgcm::kKeyBytes], const uint8_t nonce[aesgcm::kNonceBytes], const char* aad,
+                          const char* plain, size_t n);
+// False when `env` is not a v2 envelope, is malformed, or fails authentication.
+bool open_envelope(const uint8_t key[aesgcm::kKeyBytes], const char* aad, const char* env, size_t n, std::string& plain);
 bool topic_ok(const char* topic);  // 1..64 of A-Z a-z 0-9 _ -
 
 // ---- parsing (pure) ----
 // One ntfy NDJSON line. True when it is an event "message" with a usable id; fills `out` (read=false, answered=false).
 // A JSON body gives choices; plain text gives one "OK" choice.
-bool parse_line(const char* line, size_t n, Page& out);
+// `key` (null = none): with a key only v2 envelopes that open are accepted; without one v2 envelopes are refused.
+bool parse_line(const char* line, size_t n, Page& out, const uint8_t* key = nullptr);
 // JSON-encodes the reply body for a page.
 void reply_body(const char* id, int choice_i, const char* choice_or_text, char* out, size_t cap, const char* thread = nullptr);
 
@@ -100,8 +132,8 @@ int ingest(const char* data, size_t n);
 Err reply(const char* id, int choice_i, const char* text = nullptr);
 
 // ---- network (the caller holds the radio and has joined) ----
-// POSTs every queued answer; *sent counts the deliveries. Stops at the first failure.
-Err send_pending(int* sent = nullptr);
+// POSTs queued answers (at most `max_n`, default all); *sent counts the deliveries. Stops at the first failure.
+Err send_pending(int* sent = nullptr, int max_n = 1 << 30);
 // GET the new messages since the last poll and ingest them; *added counts the new pages.
 Err poll(int* added = nullptr, int* http_status = nullptr);
 // Delivers queued answers, then polls.

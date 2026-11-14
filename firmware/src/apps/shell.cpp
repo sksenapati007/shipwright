@@ -267,7 +267,7 @@ void quiet_draw() {
     return;
   }
   if (g_qmode == Mode::Book) apps::lockscreen::prepare_for_sleep();
-  g_qfirst_offline = g_qres.live && sys::quietwake::last_offline();
+  g_qfirst_offline = g_qres.live && sys::quietwake::footer_offline_at_wake(g_qmode, now);
   apps::lockscreen::draw({g_qfirst_offline}, now);
 }
 

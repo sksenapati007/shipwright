@@ -35,6 +35,7 @@ ICONS = [
     ("flag", "flag"), ("pin", "map-pin"), ("chevron-right", "chevron-right"), ("heart", "heart"),
     ("info", "circle-info"), ("battery", "battery"), ("invert", "invert"),
     ("timer", "hourglass"), ("focus", "target"), ("add", "plus-box"), ("files", "files"), ("stats", "chart-line"),
+    ("news", "article"), ("connect", "link"),
 ]
 N = 24
 

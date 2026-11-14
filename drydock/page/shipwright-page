@@ -10,7 +10,10 @@ send posts and returns at once. ask posts, then waits on the reply topic "<topic
 prints the choice (or the free text) on stdout. wait only waits (use it to continue a thread later).
 
 Environment:
-  SHIPWRIGHT_PAGE_TOPIC   required, the 32-hex topic shown in Harbor "Set up Pages"
+  SHIPWRIGHT_PAGE_TOPIC   required, the topic shown in Harbor "Set up Pages"
+  SHIPWRIGHT_PAGE_KEY     the end-to-end key shown once in Harbor (43 characters, base64url). When set, every page is
+                          sent encrypted (AES-256-GCM) and ONLY encrypted replies are accepted. Strongly recommended:
+                          without it the ntfy server operator can read and forge pages and answers.
   SHIPWRIGHT_PAGE_BASE    ntfy base URL, default https://ntfy.sh
   SHIPWRIGHT_PAGE_FROM    sender label, default "agent"
   SHIPWRIGHT_PAGE_POLL    seconds between reply polls, default 5
@@ -18,8 +21,13 @@ Environment:
 Exit codes: 0 ok (ask/wait printed an answer), 1 error (bad usage, config, network), 2 timed out waiting.
 Page JSON (v1): {"v":1,"title","body","choices":[up to 4],"from","thread"?,"text"?:true}
 Reply JSON (v1): {"v":1,"re":<page id>,"choice":"yes","i":0} or {"v":1,"re":..,"thread":..,"text":".."}
+Encrypted (v2, with SHIPWRIGHT_PAGE_KEY): the message body is {"v":2,"n":<12-byte nonce b64>,"c":<ciphertext+tag b64>} whose
+plaintext is the v1 JSON; additional data "shipwright-pages-v2:page" (to the device) and "shipwright-pages-v2:reply" (back).
+The server, topic, message ids, times and sizes stay visible to the relay. Vectors: docs/protocol/pages-vectors.json.
 """
 import argparse
+import base64
+import hmac
 import json
 import os
 import sys
@@ -31,10 +39,179 @@ import urllib.request
 EXIT_OK, EXIT_ERR, EXIT_TIMEOUT = 0, 1, 2
 MAX_CHOICES = 4
 MAX_BODY = 3500  # ntfy limits a message to 4096 bytes; leave room for the JSON envelope
+MAX_BODY_ENC = 2900  # the same limit after AES-GCM (16 byte tag) and base64 (4/3) and the envelope
+AAD_PAGE = b"shipwright-pages-v2:page"
+AAD_REPLY = b"shipwright-pages-v2:reply"
 
 
 class PageError(Exception):
     pass
+
+
+# ---- AES-256-GCM (pure Python, so the CLI needs nothing installed) -------------------------------------------------
+# ponytail: table-free textbook AES and bitwise GHASH, not constant time and slow (about 1 ms per block); pages are
+# 3 KB at most. Upgrade path: use the `cryptography` package when it is installed. Checked against the shared vectors.
+def _make_sbox():
+    sbox = [0] * 256
+    p = q = 1
+    while True:
+        p = p ^ ((p << 1) & 0xFF) ^ (0x1B if p & 0x80 else 0)  # p * 3
+        q ^= q << 1
+        q ^= q << 2
+        q ^= q << 4
+        q &= 0xFF
+        if q & 0x80:
+            q ^= 0x09
+        x = q ^ ((q << 1) | (q >> 7)) & 0xFF ^ ((q << 2) | (q >> 6)) & 0xFF ^ ((q << 3) | (q >> 5)) & 0xFF ^ ((q << 4) | (q >> 4)) & 0xFF
+        sbox[p] = (x ^ 0x63) & 0xFF
+        if p == 1:
+            break
+    sbox[0] = 0x63
+    return sbox
+
+
+_SBOX = _make_sbox()
+
+
+def _xtime(x):
+    return ((x << 1) ^ 0x1B) & 0xFF if x & 0x80 else x << 1
+
+
+def _expand(key):
+    w = [list(key[4 * i:4 * i + 4]) for i in range(8)]
+    rcon = 1
+    for i in range(8, 60):
+        t = list(w[i - 1])
+        if i % 8 == 0:
+            t = [_SBOX[t[1]] ^ rcon, _SBOX[t[2]], _SBOX[t[3]], _SBOX[t[0]]]
+            rcon = _xtime(rcon)
+        elif i % 8 == 4:
+            t = [_SBOX[b] for b in t]
+        w.append([a ^ b for a, b in zip(w[i - 8], t)])
+    return [bytes(sum(w[4 * r:4 * r + 4], [])) for r in range(15)]
+
+
+def _encrypt_block(rk, block):
+    s = [b ^ k for b, k in zip(block, rk[0])]
+    for r in range(1, 15):
+        s = [_SBOX[b] for b in s]
+        s = [s[4 * ((c + row) % 4) + row] for c in range(4) for row in range(4)]  # ShiftRows
+        if r < 14:
+            n = []
+            for c in range(4):
+                a = s[4 * c:4 * c + 4]
+                allx = a[0] ^ a[1] ^ a[2] ^ a[3]
+                n += [a[row] ^ allx ^ _xtime(a[row] ^ a[(row + 1) % 4]) for row in range(4)]
+            s = n
+        s = [b ^ k for b, k in zip(s, rk[r])]
+    return bytes(s)
+
+
+def _gmul(x, h):
+    z, v = 0, h
+    for i in range(128):
+        if (x >> (127 - i)) & 1:
+            z ^= v
+        v = (v >> 1) ^ (0xE1 << 120) if v & 1 else v >> 1
+    return z
+
+
+def _ghash(h, aad, ct):
+    y = 0
+    for data in (aad, ct):
+        for i in range(0, len(data), 16):
+            blk = data[i:i + 16].ljust(16, b"\0")
+            y = _gmul(y ^ int.from_bytes(blk, "big"), h)
+    return _gmul(y ^ ((len(aad) * 8) << 64 | len(ct) * 8), h)
+
+
+def _ctr(rk, j0, data):
+    out = bytearray()
+    ctr = int.from_bytes(j0, "big")
+    for i in range(0, len(data), 16):
+        ctr = (ctr & ~0xFFFFFFFF) | ((ctr + 1) & 0xFFFFFFFF)
+        ks = _encrypt_block(rk, ctr.to_bytes(16, "big"))
+        out += bytes(a ^ b for a, b in zip(data[i:i + 16], ks))
+    return bytes(out)
+
+
+def gcm_seal(key, nonce, aad, plain):
+    """AES-256-GCM: returns ciphertext + 16-byte tag."""
+    rk = _expand(key)
+    h = int.from_bytes(_encrypt_block(rk, bytes(16)), "big")
+    j0 = nonce + b"\0\0\0\1"
+    ct = _ctr(rk, j0, plain)
+    tag = _ghash(h, aad, ct) ^ int.from_bytes(_encrypt_block(rk, j0), "big")
+    return ct + tag.to_bytes(16, "big")
+
+
+def gcm_open(key, nonce, aad, data):
+    """Plaintext, or None when the tag does not verify."""
+    if len(data) < 16:
+        return None
+    rk = _expand(key)
+    h = int.from_bytes(_encrypt_block(rk, bytes(16)), "big")
+    j0 = nonce + b"\0\0\0\1"
+    ct, tag = data[:-16], data[-16:]
+    want = (_ghash(h, aad, ct) ^ int.from_bytes(_encrypt_block(rk, j0), "big")).to_bytes(16, "big")
+    if not hmac.compare_digest(want, tag):
+        return None
+    return _ctr(rk, j0, ct)
+
+
+def _b64d(s):
+    """Base64 in either alphabet, padding optional; None when it is not base64."""
+    if not isinstance(s, str) or not s.isascii():
+        return None
+    t = s.rstrip("=")
+    if len(s) - len(t) > 2 or len(t) % 4 == 1:
+        return None
+    try:
+        return base64.b64decode(t.replace("-", "+").replace("_", "/") + "=" * (-len(t) % 4), validate=True)
+    except ValueError:
+        return None
+
+
+def parse_key(text):
+    """The 32-byte key from its base64 text (Harbor shows base64url). PageError when it is not one."""
+    raw = _b64d(text.strip()) if text else None
+    if raw is None or len(raw) != 32:
+        raise PageError("SHIPWRIGHT_PAGE_KEY must be the 43 character key shown in Harbor")
+    return raw
+
+
+def seal_envelope(key, aad, plain_text, nonce=None):
+    """The v2 envelope (compact JSON text) for a v1 JSON text."""
+    nonce = nonce or os.urandom(12)
+    ct = gcm_seal(key, nonce, aad, plain_text.encode())
+    return json.dumps({"v": 2, "n": base64.b64encode(nonce).decode(), "c": base64.b64encode(ct).decode()},
+                      separators=(",", ":"))
+
+
+def open_envelope(key, aad, text):
+    """The inner v1 JSON object of a v2 envelope, or None when it is not one that opens with this key."""
+    try:
+        env = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(env, dict) or env.get("v") != 2:
+        return None
+    nonce, ct = _b64d(env.get("n")), _b64d(env.get("c"))
+    if nonce is None or len(nonce) != 12 or ct is None:
+        return None
+    plain = gcm_open(key, nonce, aad, ct)
+    if plain is None:
+        return None
+    try:
+        inner = json.loads(plain.decode())
+    except ValueError:
+        return None
+    return inner if isinstance(inner, dict) else None
+
+
+class Config:
+    def __init__(self, base, topic, poll, sender, key=None):
+        self.base, self.topic, self.poll, self.sender, self.key = base, topic, poll, sender, key
 
 
 def config():
@@ -50,10 +227,11 @@ def config():
         poll = float(os.environ.get("SHIPWRIGHT_PAGE_POLL", "5"))
     except ValueError:
         raise PageError("SHIPWRIGHT_PAGE_POLL must be a number")
-    return base, topic, max(poll, 0.01), os.environ.get("SHIPWRIGHT_PAGE_FROM", "agent")
+    key = os.environ.get("SHIPWRIGHT_PAGE_KEY", "").strip()
+    return Config(base, topic, max(poll, 0.01), os.environ.get("SHIPWRIGHT_PAGE_FROM", "agent"), parse_key(key) if key else None)
 
 
-def build_page(args, sender):
+def build_page(args, sender, limit=MAX_BODY):
     page = {"v": 1, "title": args.title, "body": args.body or "", "from": sender}
     choices = [c.strip() for c in (args.choices or "").split(",") if c.strip()]
     if len(choices) > MAX_CHOICES:
@@ -64,8 +242,8 @@ def build_page(args, sender):
         page["text"] = True
     if args.thread:
         page["thread"] = args.thread
-    if len(json.dumps(page).encode()) > MAX_BODY:
-        raise PageError("page too long (limit about %d bytes)" % MAX_BODY)
+    if len(json.dumps(page).encode()) > limit:
+        raise PageError("page too long (limit about %d bytes)" % limit)
     return page
 
 
@@ -79,8 +257,11 @@ def http(req):
         raise PageError("network error: %s" % e)
 
 
-def publish(base, topic, page):
-    req = urllib.request.Request("%s/%s" % (base, topic), data=json.dumps(page).encode(), method="POST",
+def publish(base, topic, page, key=None):
+    body = json.dumps(page)
+    if key:
+        body = seal_envelope(key, AAD_PAGE, body)
+    req = urllib.request.Request("%s/%s" % (base, topic), data=body.encode(), method="POST",
                                  headers={"Content-Type": "text/plain; charset=utf-8"})
     text = http(req)
     try:
@@ -90,7 +271,7 @@ def publish(base, topic, page):
         raise PageError("unexpected reply from server when posting")
 
 
-def poll_replies(base, topic, since):
+def poll_replies(base, topic, since, key=None):
     url = "%s/%s-r/json?poll=1&since=%s" % (base, topic, urllib.parse.quote(str(since)))
     out = []
     for line in http(urllib.request.Request(url)).splitlines():
@@ -103,25 +284,33 @@ def poll_replies(base, topic, since):
             continue
         if ev.get("event") != "message":
             continue
-        try:
-            msg = json.loads(ev.get("message", ""))
-        except ValueError:
-            continue
+        text = ev.get("message", "")
+        if key:
+            # With a key only an authentic encrypted reply counts: a plaintext one could have been posted by anyone
+            # who can reach the topic (the relay included).
+            msg = open_envelope(key, AAD_REPLY, text)
+        else:
+            try:
+                msg = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(msg, dict) and msg.get("v") == 2:
+                continue  # an envelope, and no key to open it
         if isinstance(msg, dict):
             out.append(msg)
     return out
 
 
-def wait_reply(base, topic, since, deadline, poll, match):
+def wait_reply(cfg, since, deadline, match):
     """Poll until a reply for which match(msg) is true arrives. Returns it, or None on timeout."""
     while True:
-        for msg in poll_replies(base, topic, since):
+        for msg in poll_replies(cfg.base, cfg.topic, since, cfg.key):
             if match(msg):
                 return msg
         left = deadline - time.monotonic()
         if left <= 0:
             return None
-        time.sleep(min(poll, left))
+        time.sleep(min(cfg.poll, left))
 
 
 def show(msg, as_json):
@@ -134,21 +323,21 @@ def show(msg, as_json):
 
 
 def cmd_send(args):
-    base, topic, _, sender = config()
-    pid, _ = publish(base, topic, build_page(args, sender))
+    cfg = config()
+    pid, _ = publish(cfg.base, cfg.topic, build_page(args, cfg.sender, MAX_BODY_ENC if cfg.key else MAX_BODY), cfg.key)
     print(pid)
     return EXIT_OK
 
 
 def cmd_ask(args):
-    base, topic, poll, sender = config()
-    page = build_page(args, sender)
+    cfg = config()
+    page = build_page(args, cfg.sender, MAX_BODY_ENC if cfg.key else MAX_BODY)
     if "choices" not in page and not page.get("text"):
         raise PageError("ask needs --choices or --text")
     deadline = time.monotonic() + args.wait
-    pid, since = publish(base, topic, page)
+    pid, since = publish(cfg.base, cfg.topic, page, cfg.key)
     print("posted page %s, waiting up to %ds" % (pid, args.wait), file=sys.stderr)
-    msg = wait_reply(base, topic, since, deadline, poll, lambda m: str(m.get("re")) == pid)
+    msg = wait_reply(cfg, since, deadline, lambda m: str(m.get("re")) == pid)
     if msg is None:
         print("timed out waiting for an answer to page %s" % pid, file=sys.stderr)
         return EXIT_TIMEOUT
@@ -157,13 +346,13 @@ def cmd_ask(args):
 
 
 def cmd_wait(args):
-    base, topic, poll, _ = config()
+    cfg = config()
     deadline = time.monotonic() + args.wait
 
     def match(m):
         return not args.thread or str(m.get("thread")) == args.thread
 
-    msg = wait_reply(base, topic, args.since, deadline, poll, match)
+    msg = wait_reply(cfg, args.since, deadline, match)
     if msg is None:
         print("timed out", file=sys.stderr)
         return EXIT_TIMEOUT
