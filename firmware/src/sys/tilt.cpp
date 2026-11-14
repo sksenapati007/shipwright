@@ -1,9 +1,12 @@
 #include "sys/tilt.h"
 
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 #include "hal/clock.h"
 #include "hal/imu.h"
+#include "sys/log.h"
 
 namespace sys::tilt {
 
@@ -117,6 +120,18 @@ Gesture g_pending = Gesture::None;
 uint32_t g_activity = 0;
 float g_ax = 0, g_ay = 0;
 
+// Live tilt log for on-device tuning (serial only, never the card: it runs once a second while tilt is held).
+void live(const char* fmt, ...) {
+  if (!sys::log_sink()) return;
+  char b[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(b, sizeof b, fmt, ap);
+  va_end(ap);
+  sys::log_sink()(b);
+}
+uint32_t g_live_ms = 0;
+
 void apply_mode() {
   Config c = g_det.config();
   c.auto_rest = !g_held[(int)Holder::Ship];  // games need a steady held tilt to stay put
@@ -134,9 +149,24 @@ void stop_if_idle() {
 bool available() { return hal::imu::present(); }
 
 bool hold(Holder h) {
-  if (!hal::imu::present()) return false;
+  static uint32_t s_fail_ms = 0;  // the reader retries every loop pass: one failure line per 5 s
+  const bool say = hal::clock::millis() - s_fail_ms >= 5000;
+  if (!hal::imu::present()) {
+    if (say) {
+      s_fail_ms = hal::clock::millis();
+      live("tilt: hold %d: no IMU (begin failed or WHO_AM_I mismatch)", (int)h);
+    }
+    return false;
+  }
   if (!g_running) {
-    if (!hal::imu::start(25)) return false;
+    if (!hal::imu::start(25)) {
+      if (say) {
+        s_fail_ms = hal::clock::millis();
+        live("tilt: hold %d: IMU wake failed", (int)h);
+      }
+      return false;
+    }
+    live("tilt: hold %d: IMU awake", (int)h);
     g_running = true;
     g_det.reset();
     g_pending = Gesture::None;
@@ -169,7 +199,15 @@ void tick() {
   float ax, ay, az;
   if (!hal::imu::read(ax, ay, az)) return;
   const Gesture g = g_det.feed(ax, ay, az, now);
+  if (now - g_live_ms >= 1000) {
+    g_live_ms = now;
+    const float mag = sqrtf(ax * ax + ay * ay + az * az);
+    live("tilt: a=(%.2f %.2f %.2f) |a|=%.2f roll(x)=%.0f pitch=%.0f roll(y)=%.0f x=%.2f", ax, ay, az, mag,
+         mag > 0 ? asinf(fmaxf(-1.f, fminf(1.f, ax / mag))) * 57.2958f : 0.f, atan2f(ay, az) * 57.2958f,
+         mag > 0 ? asinf(fmaxf(-1.f, fminf(1.f, ay / mag))) * 57.2958f : 0.f, g_det.x());
+  }
   if (g != Gesture::None) {
+    live("tilt: gesture %s", g == Gesture::Next ? "next" : "prev");
     g_pending = g;
     g_activity++;
   }
