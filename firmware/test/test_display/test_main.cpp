@@ -458,6 +458,63 @@ void test_lut_verdict_names() {
     TEST_ASSERT_TRUE(strcmp(display::lut_verdict_name((LutVerdict)v), "?") != 0);
 }
 
+// ---------------- invert colours ----------------
+static void fill_fb(uint8_t v) { memset(hal::display::fb(), v, 48000); }
+void test_invert_off_leaves_frame() {
+  pol.boot(display::Config());
+  fill_fb(0xFF);
+  pol.show(Mode::Clean);
+  TEST_ASSERT_EQUAL_HEX8(0xFF, hal::display::prev()[0]);
+}
+void test_invert_on_inverts_panel_frame_not_app_buffer() {
+  display::Config c;
+  c.invert = true;
+  pol.boot(c);
+  fill_fb(0xFF);
+  hal::display::fb()[5] = 0x0F;
+  pol.show(Mode::Clean);
+  TEST_ASSERT_EQUAL_HEX8(0x00, hal::display::prev()[0]);
+  TEST_ASSERT_EQUAL_HEX8(0xF0, hal::display::prev()[5]);
+  TEST_ASSERT_EQUAL_HEX8(0xFF, hal::display::fb()[0]);  // app buffer back in logical colours
+  TEST_ASSERT_EQUAL_HEX8(0x0F, hal::display::fb()[5]);
+}
+void test_invert_fast_dirty_box_still_works() {
+  display::Config c;
+  c.invert = true;
+  c.fast = true;
+  pol.boot(c);
+  fill_fb(0xFF);
+  pol.show(Mode::Clean);
+  TEST_ASSERT_EQUAL((int)Result::NoChange, (int)pol.show(Mode::Fast));  // unchanged logical frame
+  dirty_pixel(10, 10);
+  TEST_ASSERT_EQUAL((int)Result::Drawn, (int)pol.show(Mode::Fast));
+}
+void test_invert_toggle_forces_full_refresh() {
+  pol.boot(display::Config());
+  fill_fb(0xFF);
+  pol.show(Mode::Clean);
+  display::Config c;
+  c.invert = true;
+  pol.set_config(c);
+  H::display_clear_calls();
+  TEST_ASSERT_EQUAL((int)Result::Drawn, (int)pol.show(Mode::Fast));
+  TEST_ASSERT_EQUAL((int)Mode::Clean, (int)pol.last_mode());
+  TEST_ASSERT_EQUAL_HEX8(0x00, hal::display::prev()[0]);
+  c.invert = false;
+  pol.set_config(c);
+  TEST_ASSERT_EQUAL((int)Result::Drawn, (int)pol.show(Mode::Fast));
+  TEST_ASSERT_EQUAL((int)Mode::Clean, (int)pol.last_mode());
+  TEST_ASSERT_EQUAL_HEX8(0xFF, hal::display::prev()[0]);
+}
+void test_invert_applies_to_every_tier_incl_deep_sleep_screen() {
+  display::Config c;
+  c.invert = true;
+  pol.boot(c);
+  fill_fb(0xFF);
+  pol.show(Mode::Deep);
+  TEST_ASSERT_EQUAL_HEX8(0x00, hal::display::prev()[47999]);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_fast_served_as_fastsafe_when_disabled);
@@ -495,5 +552,10 @@ int main(int, char**) {
   RUN_TEST(test_lut_rejects_any_blob_for_uc_and_unknown);
   RUN_TEST(test_lut_build_fast_passes_check);
   RUN_TEST(test_lut_verdict_names);
+  RUN_TEST(test_invert_off_leaves_frame);
+  RUN_TEST(test_invert_on_inverts_panel_frame_not_app_buffer);
+  RUN_TEST(test_invert_fast_dirty_box_still_works);
+  RUN_TEST(test_invert_toggle_forces_full_refresh);
+  RUN_TEST(test_invert_applies_to_every_tier_incl_deep_sleep_screen);
   return UNITY_END();
 }

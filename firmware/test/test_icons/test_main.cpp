@@ -151,7 +151,14 @@ void test_golden_sheet() {
     const int x = (i % cols) * cw + 8, y = (i / cols) * ch + 4;
     gfx::draw_icon(t, x, y + 12, ic, 1);
     gfx::draw_icon(t, x + 34, y, ic, 2);
-    t.text(x, y + 54, ic->name, gfx::Font::Small);
+    char label[24];  // the mono label font is wide: cut a name that would run into the next column
+    snprintf(label, sizeof label, "%s", ic->name);
+    for (size_t n = strlen(label); n > 3 && t.text_width(label, gfx::Font::Small) > cw - 12; n--) {
+      label[n - 1] = 0;
+      label[n - 2] = '.';
+      label[n - 3] = '.';
+    }
+    t.text(x, y + 54, label, gfx::Font::Small);
   }
   check_golden("icons_sheet");
 }

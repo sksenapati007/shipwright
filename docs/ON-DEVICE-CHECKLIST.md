@@ -211,3 +211,14 @@ Items are appended as phases add hardware-dependent behaviour (USB Drive, Wi-Fi,
 - [ ] After two NTP syncs at least 6 h apart, clock.drift_ppm in /data/settings.json is a plausible small number.
 - [ ] Slow server: fetch from a deliberately slow HTTPS host (stalls for 20+ s on connect, headers or body) in Browser, Dock and ship.fetch. The device must not reset on the task watchdog; it should show a network error after the timeout. (Device redirect limit is 3 hops so connect plus headers stay under 30 s.)
 - [ ] After a reboot, or 60+ s after the last page, follow a link in the Browser, refresh Dock, open Wi-Fi transfer and use Settings > Time > Set from internet with no manual join: each re-joins the remembered network by itself (a short pause) and only says "Not connected to Wi-Fi" when no remembered network is in range.
+
+## Phase 5.5a
+
+- [ ] Check on the e-ink panel that UI text (Medium 1-bit, threshold 128) and reader text at 19/22 px with the Dithered frame format look solid and not too light or thin.
+- [ ] Confirm the reader opens with the subset TTFs embedded (Serif and Mono), including accents, curly quotes, dashes and f-ligatures.
+- [ ] Reader: open a book, press Ok for the menu, then Chapters and Bookmarks. Check the book title in the status bar, row spacing and the key-hint labels (book/select/up/down). Hold Ok on a bookmark to delete it.
+- [ ] Browser: open a page from cache (offline) and confirm the last text line sits fully above the 'cached' status line.
+- [ ] Check that ship screens (Snake, Blackjack, a Lua error screen) and the Wi-Fi password keyboard are readable in JetBrains Mono at 16/20 px.
+- [ ] Toggle Settings > Invert colours and check that the whole UI, including the sleep screen, is inverted and the first refresh after the toggle is a full Clean. Check that Fast page turns still work while inverted (no ghosting from a stale prev frame).
+- [ ] With each Settings > Button layout (default, swap_sides, left_handed), press every side and bottom button in the reader and a menu. Check that the hint-bar labels sit above the buttons that actually trigger them.
+- [ ] Settings > Time shows a "Last synced <age>" line after a sync; system screens redraw the battery percent when it changes (not more than every 30 s).

@@ -367,7 +367,7 @@ void test_settings_reader_keys_default_and_cycle() {
   sys::settings::get_str("reader.spacing", v, sizeof v);
   TEST_ASSERT_TRUE(strcmp(v, "normal") != 0);  // default Roomy
   open_settings();
-  for (int i = 0; i < 5; i++) tap(hal::input::Next);  // Font
+  for (int i = 0; i < 7; i++) tap(hal::input::Next);  // Font (after Invert colours, Button layout)
   tap(hal::input::Ok);
   sys::settings::get_str("reader.font", v, sizeof v);
   TEST_ASSERT_EQUAL_STRING("serif", v);
@@ -382,6 +382,23 @@ void test_settings_reader_keys_default_and_cycle() {
   tap(hal::input::Ok);  // Line spacing back to roomy
   sys::settings::get_str("reader.spacing", v, sizeof v);
   TEST_ASSERT_EQUAL_STRING("roomy", v);
+}
+
+void test_settings_invert_and_layout_rows() {
+  sh::boot();
+  step(3);
+  open_settings();
+  for (int i = 0; i < 5; i++) tap(hal::input::Next);  // Invert colours
+  tap(hal::input::Ok);
+  TEST_ASSERT_TRUE(sys::settings::get_bool("display.invert"));
+  TEST_ASSERT_TRUE(sh::display_config().invert);
+  tap(hal::input::Next);  // Button layout
+  tap(hal::input::Ok);
+  char v[16];
+  sys::settings::get_str("keys.layout", v, sizeof v);
+  TEST_ASSERT_EQUAL_STRING("swap_sides", v);
+  TEST_ASSERT_TRUE(input::layout() == input::Layout::SwapSides);
+  input::set_layout(input::Layout::Default);
 }
 
 void test_transfer_usb_drive_is_reachable_from_home() {
@@ -681,6 +698,7 @@ int main(int, char**) {
   RUN_TEST(test_home_lists_builtins_then_ships_and_right_pins);
   RUN_TEST(test_pins_are_capped_at_eight);
   RUN_TEST(test_settings_reader_keys_default_and_cycle);
+  RUN_TEST(test_settings_invert_and_layout_rows);
   RUN_TEST(test_transfer_usb_drive_is_reachable_from_home);
   RUN_TEST(test_transfer_needs_a_card);
   RUN_TEST(test_settings_change_persists_to_the_card);

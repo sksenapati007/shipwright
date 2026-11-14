@@ -290,25 +290,8 @@ void key(input::Key k, bool held) {
   }
 }
 
-// Signal bars at (x, y), 22 x 14, in the row's ink (the chrome icon is black only; selected rows are inverted).
-void draw_bars(gfx::Target& t, int x, int y, int bars, gfx::Ink ink) {
-  const int bw = 4, gap = 2, base = y + 14;
-  for (int i = 0; i < 4; i++) {
-    const int h = 4 + i * 3;
-    const int bx = x + i * (bw + gap);
-    if (i < bars) t.fill(bx, base - h, bw, h, ink);
-    else t.fill(bx, base - 2, bw, 2, ink);
-  }
-}
-
-void draw_centered_note(Painter& p, const char* l1, const char* l2) {
-  const ui::chrome::Rect c = Painter::content_rect();
-  const int x = ui::chrome::MARGIN, w = gfx::W - 2 * ui::chrome::MARGIN;
-  int y = c.y + 60;
-  sysui::draw_icon_ink(p.target(), x, y, "wifi", false, 2);
-  y += gfx::ICON_PX_2X + 20;
-  y = sysui::draw_para(p, x, y, w, l1, Font::LargeBold) + 10;
-  if (l2 && l2[0]) sysui::draw_para(p, x, y, w, l2, Font::Body);
+void draw_wifi_note(Painter& p, const char* l1, const char* l2) {
+  sysui::draw_note(p, Painter::content_rect(), "wifi", l1, l2);
 }
 
 void draw_list(Painter& p) {
@@ -333,10 +316,8 @@ void draw_list(Painter& p) {
     row.rule = true;
     row.chevron = false;
     row.selected = i == g_sel;
-    const int h = sysui::draw_row(p, y, row);
-    if (bars >= 0) draw_bars(p.target(), gfx::W - ui::chrome::MARGIN - 22, y + (h - 14) / 2, bars,
-                             row.selected ? gfx::Ink::White : gfx::Ink::Black);
-    y += h;
+    row.signal = bars;
+    y += sysui::draw_row(p, y, row);
   }
   const char* hint = g_msg[0] ? g_msg
                      : g_n && g_rows[g_sel].saved ? "Hold Ok: forget   Hold Next: rescan"
@@ -355,9 +336,11 @@ void draw() {
     char prompt[48];
     snprintf(prompt, sizeof prompt, "Password: %.30s", g_target);
     char shown[48];
-    p.fit(prompt, Font::BodyBold, gfx::W - 32, shown, sizeof shown);
-    p.text(16, ui::chrome::TOP_H + 18, shown, Font::BodyBold);
-    if (g_msg[0]) p.text(16, ui::chrome::TOP_H + 118, g_msg, Font::SmallBold);
+    // ponytail: the typed Wi-Fi password is shown in clear on the keyboard screen (no masked keyboard mode); upgrade
+    // path: a masked mode in ui::Keyboard that shows the last typed character only.
+    p.fit(prompt, Font::BodyBold, ui::layout::CONTENT_W, shown, sizeof shown);
+    p.text(ui::layout::MARGIN, ui::layout::TOP_H + ui::layout::PROMPT_TOP, shown, Font::BodyBold);
+    if (g_msg[0]) p.text(ui::layout::MARGIN, ui::layout::TOP_H + ui::layout::PROMPT_MSG_TOP, g_msg, Font::SmallBold);
     g_painted = true;
     return;
   }
@@ -367,19 +350,19 @@ void draw() {
   switch (g_phase) {
     case Phase::Scan:
       sysui::top_bar(p, "Wi-Fi");
-      draw_centered_note(p, "Scanning for networks...", nullptr);
+      draw_wifi_note(p, "Scanning for networks...", nullptr);
       sysui::hint_bar(p, "", "", "", "");
       break;
     case Phase::Join:
       sysui::top_bar(p, "Wi-Fi");
       snprintf(buf, sizeof buf, "Joining %s...", g_target);
-      draw_centered_note(p, buf, "This can take up to 15 seconds.");
+      draw_wifi_note(p, buf, "This can take up to 15 seconds.");
       sysui::hint_bar(p, "", "", "", "");
       break;
     case Phase::Forget:
       sysui::top_bar(p, "Wi-Fi");
       snprintf(buf, sizeof buf, "Forget %s?", g_target);
-      draw_centered_note(p, buf, "The saved password is removed from this device.");
+      draw_wifi_note(p, buf, "The saved password is removed from this device.");
       sysui::hint_bar(p, "cancel", "forget", "", "");
       break;
     default: draw_list(p); break;

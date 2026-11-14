@@ -527,6 +527,39 @@ void test_style_change_uses_its_own_cache_generation() {
   TEST_ASSERT_TRUE(pg.runCount > 0);
 }
 
+void test_bottom_margin_reserves_room_above_the_hint_bar() {
+  open_ok("plain.txt");
+  const uint32_t n0 = s.chapter_pages(0);
+  Page pg;
+  int lowest0 = 0;
+  for (uint32_t i = 0; i < n0 && i < 4; i++) {
+    TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.page(PagePos{0, i}, &pg));
+    for (uint16_t k = 0; k < pg.runCount; k++) lowest0 = pg.runs[k].baselineY > lowest0 ? pg.runs[k].baselineY : lowest0;
+  }
+  const uint32_t built0 = s.chapters_built();
+  const int extra = 34;  // ui::chrome::STATUS_LINE_H
+  s.set_bottom_margin(extra);
+  TEST_ASSERT_EQUAL_INT(extra, s.bottom_margin());
+  const uint32_t n1 = s.chapter_pages(0);
+  TEST_ASSERT_EQUAL_UINT32(built0 + 1, s.chapters_built());  // its own layout generation: paginated again
+  TEST_ASSERT_TRUE(n1 >= n0);
+  int lowest1 = 0;
+  for (uint32_t i = 0; i < n1 && i < 4; i++) {
+    TEST_ASSERT_EQUAL_INT((int)Err::Ok, (int)s.page(PagePos{0, i}, &pg));
+    for (uint16_t k = 0; k < pg.runCount; k++) lowest1 = pg.runs[k].baselineY > lowest1 ? pg.runs[k].baselineY : lowest1;
+  }
+  TEST_ASSERT_TRUE_MESSAGE(lowest1 <= lowest0, "no text baseline lower than before");
+  TEST_ASSERT_TRUE_MESSAGE(lowest1 <= reader::PAGE_H - reader::HINT_H - extra, "text stays above the status line");
+  // The margin survives close()/open() and 0 restores the original layout (paginated again: the build pruned it).
+  s.close();
+  open_ok("plain.txt");
+  TEST_ASSERT_EQUAL_INT(extra, s.bottom_margin());
+  s.set_bottom_margin(0);
+  TEST_ASSERT_EQUAL_UINT32(n0, s.chapter_pages(0));
+  s.set_bottom_margin(-5);
+  TEST_ASSERT_EQUAL_INT(0, s.bottom_margin());
+}
+
 // ------------------------------------------------------------------ book_io
 
 void test_book_io_adapters() {
@@ -593,5 +626,6 @@ int main(int, char**) {
   RUN_TEST(test_settings_select_layout);
   RUN_TEST(test_settings_select_face_and_spacing);
   RUN_TEST(test_style_change_uses_its_own_cache_generation);
+  RUN_TEST(test_bottom_margin_reserves_room_above_the_hint_bar);
   return UNITY_END();
 }

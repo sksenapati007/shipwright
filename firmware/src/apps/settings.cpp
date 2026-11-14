@@ -11,6 +11,7 @@
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "gfx/target.h"
+#include "input/keys.h"
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/net.h"
@@ -136,7 +137,16 @@ void time_draw() {
   char z[16], line[64];
   tz_text(z, sizeof z);
   snprintf(line, sizeof line, "Now %s, %s", now, z);
-  y = sysui::draw_para(p, ui::chrome::MARGIN, y + 8, gfx::W - 2 * ui::chrome::MARGIN, line) + 8;
+  y = sysui::draw_para(p, ui::layout::MARGIN, y + ui::layout::INTRO_GAP, ui::layout::CONTENT_W, line) + ui::layout::INTRO_GAP;
+  {
+    const int32_t ls = sys::settings::get_int("clock.last_sync", 0);
+    if (ls > 0) {
+      char age[32], l2[64];
+      timeutil::format_age(hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0, ls, age, sizeof age);
+      snprintf(l2, sizeof l2, "Last synced %s", age);
+      y = sysui::draw_para(p, ui::layout::MARGIN, y, ui::layout::CONTENT_W, l2) + ui::layout::INTRO_GAP;
+    }
+  }
   for (int i = 0; i < kTimeRows; i++) {
     ui::ListView::Row r;
     time_row(i, &r);
@@ -157,11 +167,12 @@ const ui::Screen time_screen = {time_enter, time_key, nullptr, time_draw, nullpt
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kFont, kSpacing, kDiag, kAbout, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kDiag, kAbout, kRows };
 
 char g_vals[kRows][32];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
 bool g_active = false;
+int g_scroll = 0;  // first drawn row of the Settings list
 
 bool serif() {
   char v[16];
@@ -182,7 +193,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Font", "Line spacing", "Diagnostics", "About"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Diagnostics", "About"};
   out->label = labels[i];
   char* v = g_vals[i];
   v[0] = 0;
@@ -197,6 +208,8 @@ void row(void*, int i, ui::ListView::Row* out) {
     case kUsb: snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_int("sleep.usb_awake", 1) ? "on" : "off"); break;
     case kClean: snprintf(v, sizeof g_vals[0], "%d pages", (int)display_config().clean_every); break;
     case kFast: snprintf(v, sizeof g_vals[0], "%s, calibrate", sys::settings::get_bool("disp.fast") ? "on" : "off"); break;
+    case kInvert: snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_bool("display.invert") ? "on" : "off"); break;
+    case kLayout: snprintf(v, sizeof g_vals[0], "%s", input::layout_name(input::layout())); break;
     case kFont: snprintf(v, sizeof g_vals[0], "%s", serif() ? "Serif" : "Mono"); break;
     case kSpacing: snprintf(v, sizeof g_vals[0], "%s", roomy() ? "Roomy" : "Normal"); break;
     case kDiag: snprintf(v, sizeof g_vals[0], "Hardware and storage checks"); break;
@@ -219,6 +232,18 @@ void activate(int i) {
       calibration().begin();
       push(&calibration_screen);
       return;
+    case kInvert:
+      sys::settings::set_int("display.invert", sys::settings::get_bool("display.invert") ? 0 : 1);
+      policy().set_config(display_config());  // the policy forces one Clean refresh on the toggle
+      break;
+    case kLayout: {
+      const input::Layout l = input::layout();
+      sys::settings::set_str("keys.layout", input::layout_name(l == input::Layout::Default     ? input::Layout::SwapSides
+                                                               : l == input::Layout::SwapSides ? input::Layout::LeftHanded
+                                                                                               : input::Layout::Default));
+      apply_layout();
+      break;
+    }
     case kFont: sys::settings::set_str("reader.font", serif() ? "mono" : "serif"); break;
     case kSpacing: sys::settings::set_str("reader.spacing", roomy() ? "normal" : "roomy"); break;
     case kDiag: push(&diagnostics_screen); return;
@@ -230,6 +255,7 @@ void activate(int i) {
 
 void enter() {
   g_active = true;
+  g_scroll = 0;
   g_list.set(kRows, row, nullptr);
   mark_dirty();
 }
@@ -249,15 +275,31 @@ void leave() { g_active = false; }
 void draw() {
   if (!g_active) return;
   using ui::chrome::Painter;
-  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "book", "library", "gear", "anchor"};
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "sun", "settings", "book", "library", "gear", "anchor"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Settings");
-  int y = Painter::content_rect().y;
-  for (int i = 0; i < kRows; i++) {
-    if (i == kTime) y += sysui::draw_section(p, y, "General");
-    if (i == kFont) y += sysui::draw_section(p, y, "Reading");
-    if (i == kDiag) y += sysui::draw_section(p, y, "System");
+  const ui::chrome::Rect cr = Painter::content_rect();
+  int y = cr.y;
+  const int bottom = cr.y + cr.h;
+  // Scroll window in whole items (sections + rows): the first drawn row is the earliest one such that the selected row
+  // still fits above the hint bar. A section heading goes with the first row under it.
+  auto section_of = [](int i) -> const char* {
+    return i == kTime ? "General" : i == kFont ? "Reading" : i == kDiag ? "System" : nullptr;
+  };
+  auto item_h = [&](int i) { return ui::layout::ROW2_H + (section_of(i) ? ui::layout::SECTION_H : 0); };
+  const int sel = g_list.selected();
+  int first = g_scroll < 0 ? 0 : g_scroll > sel ? sel : g_scroll;
+  for (;;) {
+    int used = 0;
+    for (int i = first; i <= sel; i++) used += item_h(i);
+    if (used <= cr.h || first >= sel) break;
+    first++;
+  }
+  g_scroll = first;
+  for (int i = first; i < kRows; i++) {
+    if (y + item_h(i) > bottom) break;
+    if (section_of(i)) y += sysui::draw_section(p, y, section_of(i));
     ui::ListView::Row r;
     row(nullptr, i, &r);
     sysui::Row sr;
@@ -265,7 +307,7 @@ void draw() {
     sr.label = r.label;
     sr.sub = r.value;
     sr.two_line = true;
-    sr.selected = i == g_list.selected();
+    sr.selected = i == sel;
     sr.chevron = i == kTime || i == kFast || i == kDiag;
     sr.rule = true;
     y += sysui::draw_row(p, y, sr);

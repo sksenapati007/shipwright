@@ -2,9 +2,9 @@
 
 #include <string.h>
 
-#include "gfx/fonts/NotoSans14Font.h"
-#include "gfx/fonts/NotoSans20BoldFont.h"
-#include "gfx/fonts/NotoSans20Font.h"
+#include "gfx/fonts/JetBrains16Font.h"
+#include "gfx/fonts/JetBrains20BoldFont.h"
+#include "gfx/fonts/JetBrains20Font.h"
 
 namespace gfx {
 namespace ui = freeink::ui;
@@ -14,9 +14,9 @@ static ui::Orientation orientation(board::UiOrientation o) {
 }
 
 Target::Target(uint8_t* fb, board::UiOrientation o) : t_(fb, NATIVE_W, NATIVE_H, NATIVE_STRIDE, orientation(o)) {
-  t_.setFont(0, ui::kNotoSans20Font);
-  t_.setFont(1, ui::kNotoSans14Font);
-  t_.setFont(2, ui::kNotoSans20BoldFont);
+  t_.setFont(0, ui::kJetBrains20Font);
+  t_.setFont(1, ui::kJetBrains16Font);
+  t_.setFont(2, ui::kJetBrains20BoldFont);
 }
 
 void Target::clear() { t_.fill(ui::Rect{0, 0, W, H}, ui::Paint::solid(ui::Color::White)); }

@@ -14,6 +14,7 @@
 
 #include "apps/reader.h"
 #include "apps/shell.h"
+#include "apps/sysui.h"
 #include "budget.h"
 #include "gfx/icons.h"
 #include "gfx/target.h"
@@ -43,9 +44,7 @@ namespace {
 
 constexpr int MAX_DEPTH = 8;
 constexpr uint32_t NO_AUTHOR = UINT32_MAX;
-constexpr int ROW_H = 66;      // two-line row: bold title over a small second line
-constexpr int ICON_X = ui::chrome::MARGIN;
-constexpr int TEXT_X = ICON_X + gfx::ICON_PX + 12;
+constexpr int ROW_H = ui::layout::ROW2_H;  // two-line row: bold title over a small second line (the grid's)
 
 // Everything the scan keeps lives in one PSRAM arena (plan 1.6; internal SRAM is never used for per-book data):
 // [Rec array of LIBRARY_MAX_BOOKS][string pool]. Strings grow from the front of the pool (paths, titles); the
@@ -386,26 +385,23 @@ void file_desc(const Rec& b, char* out, size_t cap) {
   else snprintf(out, cap, "%s  %u KB", kind, (unsigned)((b.size + 1023) >> 10));
 }
 
+// One book row through the shared sysui row painter (grid columns, inverted when selected).
 void draw_row(ui::chrome::Painter& pt, const Rec& b, int y, bool sel) {
-  using ui::chrome::Font;
-  const int right = gfx::W - ui::chrome::MARGIN;
-  if (sel) pt.target().frame(ui::chrome::MARGIN / 2, y + 1, gfx::W - ui::chrome::MARGIN, ROW_H - 2, 2);
-  gfx::draw_icon(pt.target(), ICON_X, y + (ROW_H - gfx::ICON_PX) / 2, "book");
-  const int h1 = pt.line_h(Font::BodyBold), h2 = pt.line_h(Font::Small);
-  const int ty = y + (ROW_H - (h1 + h2 + 2)) / 2;
-  char buf[160];
-  pt.fit(pstr(b.title), Font::BodyBold, right - TEXT_X, buf, sizeof buf);
-  pt.text(TEXT_X, ty, buf, Font::BodyBold);
   char who[96];
   if (b.author != NO_AUTHOR) snprintf(who, sizeof who, "%s", pstr(b.author));
   else file_desc(b, who, sizeof who);
   char prog[12];
   if (b.pct >= 0) snprintf(prog, sizeof prog, "%d%%", b.pct);
   else snprintf(prog, sizeof prog, "new");
-  const int pw = pt.text_width(prog, Font::Small);
-  pt.text(right - pw, ty + h1 + 2, prog, Font::Small);
-  pt.fit(who, Font::Small, right - TEXT_X - pw - 16, buf, sizeof buf);
-  pt.text(TEXT_X, ty + h1 + 2, buf, Font::Small);
+  sysui::Row r;
+  r.icon = "book";
+  r.label = pstr(b.title);
+  r.sub = who;
+  r.trail = prog;
+  r.two_line = true;
+  r.selected = sel;
+  r.chevron = false;
+  sysui::draw_row(pt, y, r);
 }
 
 void draw() {

@@ -7,6 +7,8 @@
 #include "apps/browser.h"
 #include "apps/reader.h"
 #include "apps/settings.h"
+#include "apps/sysui.h"
+#include "input/keys.h"
 #include "apps/wifi.h"
 #include "lua/api.h"
 #include "board.h"
@@ -60,7 +62,7 @@ int sleep_wrap(ui::chrome::Painter& p, int y, const char* text, ui::chrome::Font
     char cand[96];
     snprintf(cand, sizeof cand, "%s%s%.*s", line, ll ? " " : "", (int)wl, w);
     if (ll && p.text_width(cand, f) > max_w) {
-      p.text((gfx::W - p.text_width(line, f)) / 2, y, line, f);
+      p.text_centered(ui::layout::SCREEN_W / 2, y, line, f);
       y += step;
       ll = 0;
       line[0] = 0;
@@ -72,7 +74,7 @@ int sleep_wrap(ui::chrome::Painter& p, int y, const char* text, ui::chrome::Font
     if (*w == ' ') w++;
   }
   if (ll) {
-    p.text((gfx::W - p.text_width(line, f)) / 2, y, line, f);
+    p.text_centered(ui::layout::SCREEN_W / 2, y, line, f);
     y += step;
   }
   return y;
@@ -88,30 +90,36 @@ void draw_sleep_screen(SleepKind kind) {
   ui::chrome::Painter p(hal::display::fb());
   gfx::Target& t = p.target();
   t.clear();
+  namespace L = ui::layout;
+  const int axis = L::SCREEN_W / 2;
   gfx::Sbm art;
-  int art_bottom = 40;
+  int art_bottom = L::SLEEP_ART_TOP;
   if (gfx::sbm_parse(gfx::LOCK_ART_SBM, gfx::LOCK_ART_SBM_LEN, &art)) {
-    gfx::sbm_draw(t, (gfx::W - art.w) / 2, 40, art);
-    art_bottom = 40 + art.h;
+    gfx::sbm_draw(t, L::center_x(art.w), L::SLEEP_ART_TOP, art);
+    art_bottom = L::SLEEP_ART_TOP + art.h;
   }
-  auto centred = [&](int y, const char* s, Font f) { p.text((gfx::W - p.text_width(s, f)) / 2, y, s, f); };
-  const int cw = gfx::W - 2 * 32;
+  auto centred = [&](int y, const char* s, Font f) { p.text_centered(axis, y, s, f); };
+  const int cw = L::SCREEN_W - 2 * L::SLEEP_TEXT_MARGIN;
   if (kind == SleepKind::Flat) {
-    centred(art_bottom + 60, "Battery flat", Font::LargeBold);
-    t.hline(gfx::W / 2 - 60, art_bottom + 112, 120, 2);
-    centred(art_bottom + 140, "Charge the device,", Font::Body);
-    centred(art_bottom + 172, "then press Power.", Font::Body);
+    centred(art_bottom + L::SLEEP_FLAT_HEAD, "Battery flat", Font::LargeBold);
+    t.hline(axis - L::SLEEP_FLAT_RULE_W / 2, art_bottom + L::SLEEP_FLAT_RULE, L::SLEEP_FLAT_RULE_W, 2);
+    centred(art_bottom + L::SLEEP_FLAT_L1, "Charge the device,", Font::Body);
+    centred(art_bottom + L::SLEEP_FLAT_L2, "then press Power.", Font::Body);
     return;
   }
-  int y = art_bottom + 34;
-  y = sleep_wrap(p, y, "A ship in harbor is safe, but that is not what ships are built for.", Font::Body, cw, 28);
-  // attribution: the em dash is drawn as a rule (the JetBrains subsets stop at U+017F)
+  int y = art_bottom + L::SLEEP_QUOTE_GAP;
+  y = sleep_wrap(p, y, "A ship in harbor is safe, but that is not what ships are built for.", Font::Body, cw,
+                 L::SLEEP_QUOTE_STEP);
+  // attribution: the em dash is drawn as a rule (the JetBrains subsets stop at U+017F); rule + name are centred together
   const char* who = "John A. Shedd";
-  const int ww = p.text_width(who, Font::Small), dash = 16, gap = 8;
-  const int ax = (gfx::W - (dash + gap + ww)) / 2;
-  t.hline(ax, y + 6 + p.line_h(Font::Small) / 2, dash, 2);
-  p.text(ax + dash + gap, y + 6, who, Font::Small);
-  y += 6 + p.line_h(Font::Small) + 26;
+  const int ww = p.text_width(who, Font::Small), dash = L::SLEEP_WHO_DASH, gap = L::SLEEP_WHO_GAP;
+  const int ax = L::center_x(dash + gap + ww);
+  const int wy = y + L::SLEEP_WHO_PAD;
+  t.hline(ax, wy + p.line_h(Font::Small) / 2, dash, 2);
+  p.text(ax + dash + gap, wy, who, Font::Small);
+  ui::chrome::rec::emit_text(ui::chrome::rec::Align::Center, axis,
+                             ui::chrome::rec::Box{ax, wy, dash + gap + ww, p.line_h(Font::Small), true}, "-- attribution");
+  y += L::SLEEP_WHO_PAD + p.line_h(Font::Small) + L::SLEEP_TAG_GAP;
   centred(y, "just ship it!", Font::LargeBold);
   char hhmm[12] = "--:--";
   if (hal::clock::rtc_ok()) {
@@ -125,7 +133,7 @@ void draw_sleep_screen(SleepKind kind) {
   // "\xC2\xB7" is U+00B7 MIDDLE DOT
   snprintf(line, sizeof line, "%s \xC2\xB7 %s%s%s", hhmm, pct, pct[0] ? " \xC2\xB7 " : "",
            kind == SleepKind::Idle ? "Idle. Press Power to wake" : "Press Power to wake");
-  centred(gfx::H - 20 - p.line_h(Font::Small), line, Font::Small);
+  centred(L::SCREEN_H - L::SLEEP_BOTTOM - p.line_h(Font::Small), line, Font::Small);
 }
 
 void boot_draw() {
@@ -221,6 +229,7 @@ display::Config display_config() {
   display::Config c;
   c.fast = sys::settings::get_bool("disp.fast");
   c.clean_every = sys::settings::get_int("disp.clean_every");
+  c.invert = sys::settings::get_bool("display.invert");
   return c;
 }
 
@@ -241,8 +250,14 @@ uint32_t idle_timeout_min() {
   sleepmgr::sleep_now();
 }
 
+void apply_layout() {
+  char b[16];
+  input::set_layout(input::layout_from_string(sys::settings::get_str("keys.layout", b, sizeof b) ? b : nullptr));
+}
+
 static display::Config load_config() {
   sys::settings::load();  // after the card is mounted; no card: defaults
+  apply_layout();
   // Home was entered before the card was mounted: install the built-in ships and list /ships before the first frame.
   home_refresh();
   return display_config();
@@ -317,6 +332,15 @@ Flow loop_once() {
     sleep_now();
   }
 
+  // System screens redraw when the battery percent changes; the reader and ships are never redrawn for it.
+  // ponytail: rate-limited to once per 30 s so a screen that never draws the sysui top bar cannot redraw every tick.
+  static uint32_t s_batt_redraw_ms = 0;
+  if (sysui::battery_changed() && g_stack.top() != &book_reader::reader_screen &&
+      g_stack.top() != &lua::ship_screen::screen && g_stack.top() != &calibration_screen &&
+      (s_batt_redraw_ms == 0 || now - s_batt_redraw_ms >= 30000)) {
+    s_batt_redraw_ms = now ? now : 1;
+    mark_dirty();
+  }
   if (g_stack.dirty()) {
     const bool changed = g_stack.top() != g_last_top;
     g_last_top = g_stack.top();

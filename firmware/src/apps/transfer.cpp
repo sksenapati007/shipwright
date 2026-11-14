@@ -122,13 +122,12 @@ void WifiTransfer::status_text(char* out, size_t cap) const {
 
 void draw_wifitransfer(const WifiTransfer& w) {
   using ui::chrome::Font;
+  namespace L = ui::layout;
   ui::chrome::Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Wi-Fi transfer");
-  const int x = ui::chrome::MARGIN, cw = gfx::W - 2 * ui::chrome::MARGIN;
   if (w.phase() != WifiTransfer::Phase::Active) {
-    const ui::chrome::Rect c = ui::chrome::Painter::content_rect();
-    int y = c.y + 28;
+    const char* icon = "wifi";
     const char* heading = "";
     const char* l1 = "";
     const char* l2 = "";
@@ -139,42 +138,39 @@ void draw_wifitransfer(const WifiTransfer& w) {
         break;
       case WifiTransfer::Phase::NoWifi:
         heading = "Not connected to Wi-Fi";
-        l1 = "Connect to your network in";
-        l2 = "Settings, then open this again.";
+        l1 = "Connect in Wi-Fi on the Home screen,";
+        l2 = "then open this again.";
         break;
       default:
         heading = "Could not start";
         l1 = w.failure();
         break;
     }
-    sysui::draw_icon_ink(p.target(), x, y, "wifi", false, 2);
-    y += gfx::ICON_PX_2X + 20;
-    y = sysui::draw_para(p, x, y, cw, heading, Font::LargeBold) + 10;
-    if (l1[0]) y = sysui::draw_para(p, x, y, cw, l1, Font::Body) + 6;
-    if (l2[0]) y = sysui::draw_para(p, x, y, cw, l2, Font::Body) + 6;
+    sysui::draw_note(p, ui::chrome::Painter::content_rect(), icon, heading, l1, l2);
     sysui::hint_bar(p, "back", "", "", "");
     return;
   }
   const ui::chrome::Rect c = ui::chrome::Painter::content_rect(true);
-  int y = c.y + 22;
-  const char* lbl = "PIN";
-  p.text((gfx::W - p.text_width(lbl, Font::BodyBold)) / 2, y, lbl, Font::BodyBold);
-  y += p.line_h(Font::BodyBold) + 10;
-  constexpr int kScale = 14;  // 4 digits: 23 cells wide, 98 px tall
-  const int dw = gfx::digits::width(w.pin(), kScale);
-  gfx::digits::draw(p.target(), (gfx::W - dw) / 2, y, kScale, w.pin());
-  y += gfx::digits::height(kScale) + 34;
+  const int axis = L::SCREEN_W / 2;
+  int y = c.y + L::PIN_TOP;
+  p.text_centered(axis, y, "PIN", Font::BodyBold);
+  y += p.line_h(Font::BodyBold) + L::PIN_LABEL_GAP;
+  const int dw = gfx::digits::width(w.pin(), L::PIN_DIGIT_SCALE);
+  gfx::digits::draw(p.target(), L::center_x(dw), y, L::PIN_DIGIT_SCALE, w.pin());
+  ui::chrome::rec::emit_text(ui::chrome::rec::Align::Center, axis,
+                             ui::chrome::rec::Box{L::center_x(dw), y, dw, gfx::digits::height(L::PIN_DIGIT_SCALE), true},
+                             "PIN digits");
+  y += gfx::digits::height(L::PIN_DIGIT_SCALE) + L::PIN_BELOW;
   const char* l0 = "Open this on a phone or computer on the same Wi-Fi:";
-  y = sysui::draw_para(p, x, y, cw, l0, Font::Body) + 12;
-  const char* url = "shipwright.local";
-  p.text((gfx::W - p.text_width(url, Font::LargeBold)) / 2, y, url, Font::LargeBold);
-  y += p.line_h(Font::LargeBold) + 14;
+  y = sysui::draw_para(p, L::MARGIN, y, L::CONTENT_W, l0, Font::Body, true) + L::PIN_INFO_GAP;
+  p.text_centered(axis, y, "shipwright.local", Font::LargeBold);
+  y += p.line_h(Font::LargeBold) + L::PIN_URL_GAP;
   char ip[24];
   sys::transfer_http::local_ip(ip, sizeof ip);
   if (ip[0]) {
     char line[48];
     snprintf(line, sizeof line, "or http://%s", ip);
-    p.text((gfx::W - p.text_width(line, Font::Body)) / 2, y, line, Font::Body);
+    p.text_centered(axis, y, line, Font::Body);
   }
   char st[40];
   w.status_text(st, sizeof st);

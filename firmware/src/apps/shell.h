@@ -57,6 +57,7 @@ void transfer_reset();  // releases the Transfer / USB Drive frame arena (shell:
 uint32_t screen_id(const ui::Screen* s);
 
 // Settings helpers used by several screens.
+void apply_layout();                  // settings keys.layout -> input::set_layout
 display::Config display_config();   // from settings disp.fast / disp.clean_every
 uint32_t idle_timeout_min();        // from settings sleep.idle_s (0 = never)
 

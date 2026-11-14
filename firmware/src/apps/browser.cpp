@@ -486,13 +486,7 @@ void paint_message(const char* line, const char* sub) {
   sysui::top_bar(p, "Browser");
   const ui::chrome::Rect cr = ui::chrome::Painter::content_rect();
   using ui::chrome::Font;
-  const int y = cr.y + cr.h / 3;
-  p.text(ui::chrome::MARGIN, y, line, Font::LargeBold);
-  if (sub && sub[0]) {
-    char b[96];
-    p.fit(sub, Font::Small, gfx::W - 2 * ui::chrome::MARGIN, b, sizeof b);
-    p.text(ui::chrome::MARGIN, y + p.line_h(Font::LargeBold) + 8, b, Font::Small);
-  }
+  sysui::draw_note(p, cr, nullptr, line, sub);
   sysui::hint_bar(p, "", "", "", "");
 }
 
@@ -670,6 +664,7 @@ bool load_page(const char* url_in, bool prefer_net) {
   }
   g_s.close();
   g_s.set_build_hook(layout_hook, nullptr);
+  g_s.set_bottom_margin(from_cache ? ui::chrome::STATUS_LINE_H : 0);  // the layout reserves the "cached" line
   const Err e = g_s.open(txt);
   if (e != Err::Ok) {
     g_url = url;
@@ -833,8 +828,8 @@ void draw_page() {
   pt.top_bar(tb);
   const char* labels[ui::chrome::HINT_SLOTS] = {"back", "links", "prev", "next"};  // slot order: Back, Ok, Left, Right
   pt.hint_bar(labels);
-  // ponytail: the status line overlays the lower margin of the page (the layout reserves only the hint bar), so a
-  // cached page loses the bottom edge of its last text line; upgrade path: a bottom-margin parameter on Session.
+  // ponytail: a cached page is paginated under its own layout generation (the status line height is part of the
+  // bottom margin), so the same page cached and fresh costs two layout caches; upgrade path: none needed.
   if (g_cached) pt.status_line("cached");
 }
 
@@ -844,10 +839,7 @@ void draw_error() {
   sysui::top_bar(p, "Browser");
   const ui::chrome::Rect cr = ui::chrome::Painter::content_rect();
   using ui::chrome::Font;
-  int y = cr.y + 24;
-  p.text(ui::chrome::MARGIN, y, g_err[0] ? g_err : "Cannot load page", Font::LargeBold);
-  y += p.line_h(Font::LargeBold) + 12;
-  if (!g_url.empty()) sysui::draw_para(p, ui::chrome::MARGIN, y, gfx::W - 2 * ui::chrome::MARGIN, g_url.c_str(), Font::Small);
+  sysui::draw_note(p, cr, nullptr, g_err[0] ? g_err : "Cannot load page", g_url.empty() ? nullptr : g_url.c_str());
   sysui::hint_bar(p, "back", "", "", "");
 }
 

@@ -136,6 +136,51 @@ void test_resume_magic() {
   TEST_ASSERT_TRUE(resume_valid(good));
 }
 
+static const char* age(int64_t d) {
+  static char b[32];
+  format_age(2000000000, 2000000000 - d, b, sizeof b);
+  return b;
+}
+void test_format_age_boundaries() {
+  const int64_t M = 60, H = 3600, D = 86400;
+  TEST_ASSERT_EQUAL_STRING("just now", age(0));
+  TEST_ASSERT_EQUAL_STRING("just now", age(59));
+  TEST_ASSERT_EQUAL_STRING("1 min ago", age(60));
+  TEST_ASSERT_EQUAL_STRING("59 min ago", age(59 * M + 59));
+  TEST_ASSERT_EQUAL_STRING("an hour ago", age(60 * M));
+  TEST_ASSERT_EQUAL_STRING("an hour ago", age(2 * H - 1));
+  TEST_ASSERT_EQUAL_STRING("2 hours ago", age(2 * H));
+  TEST_ASSERT_EQUAL_STRING("23 hours ago", age(24 * H - 1));
+  TEST_ASSERT_EQUAL_STRING("yesterday", age(24 * H));
+  TEST_ASSERT_EQUAL_STRING("yesterday", age(48 * H - 1));
+  TEST_ASSERT_EQUAL_STRING("2 days ago", age(48 * H));
+  TEST_ASSERT_EQUAL_STRING("6 days ago", age(7 * D - 1));
+  TEST_ASSERT_EQUAL_STRING("1w ago", age(7 * D));
+  TEST_ASSERT_EQUAL_STRING("1w ago", age(14 * D - 1));
+  TEST_ASSERT_EQUAL_STRING("2w ago", age(14 * D));
+  TEST_ASSERT_EQUAL_STRING("4w ago", age(34 * D));
+  TEST_ASSERT_EQUAL_STRING("4w ago", age(35 * D - 1));
+  TEST_ASSERT_EQUAL_STRING("1mo ago", age(35 * D));
+  TEST_ASSERT_EQUAL_STRING("2mo ago", age(60 * D));
+  TEST_ASSERT_EQUAL_STRING("11mo ago", age(364 * D));
+  TEST_ASSERT_EQUAL_STRING("1y ago", age(365 * D));
+  TEST_ASSERT_EQUAL_STRING("1y ago", age(729 * D));
+  TEST_ASSERT_EQUAL_STRING("2y ago", age(730 * D));
+}
+void test_format_age_unknown() {
+  char b[32];
+  format_age(0, 100, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("time unknown", b);
+  format_age(1000, 0, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("time unknown", b);
+  format_age(1000, 1000 + 301, b, sizeof b);
+  TEST_ASSERT_EQUAL_STRING("time unknown", b);
+  format_age(1000, 1000 + 300, b, sizeof b);  // within 5 min of skew: just now
+  TEST_ASSERT_EQUAL_STRING("just now", b);
+  format_age(1000, 500, b, 4);  // truncates, never overflows
+  TEST_ASSERT_EQUAL_INT(3, (int)strlen(b));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_tz_before_after_change);
@@ -145,5 +190,7 @@ int main() {
   RUN_TEST(test_idle_decision);
   RUN_TEST(test_battery_flat);
   RUN_TEST(test_resume_magic);
+  RUN_TEST(test_format_age_boundaries);
+  RUN_TEST(test_format_age_unknown);
   return UNITY_END();
 }

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "budget.h"
 #include "display/dirty.h"
 #include "display/limits.h"
 #include "display/lut_check.h"
@@ -102,7 +103,24 @@ void Policy::check_busy(Mode m, uint32_t busy) {
   if (busy < e / L::BUSY_LOW_DIV || busy > e * L::BUSY_HIGH_MUL) disable_tuning("refresh busy time outside the expected window");
 }
 
+static void invert_fb() {
+  uint8_t* f = hal::display::fb();
+  for (size_t i = 0; i < budget::FB_BYTES; i++) f[i] = (uint8_t)~f[i];
+}
+
+// Invert colours happens here and nowhere else: the app's buffer stays in logical colours, the panel (and the HAL's
+// prev(), which dirty_box compares against) holds the inverted frame. A change of the setting forces one Clean.
 Result Policy::show(Mode requested, uint32_t* busy_ms) {
+  const bool inv = cfg_.invert;
+  if (inv != inverted_on_panel_ && (requested == Mode::Fast || requested == Mode::FastSafe)) requested = Mode::Clean;
+  if (inv) invert_fb();
+  Result r = show_inner(requested, busy_ms);
+  if (inv) invert_fb();
+  if (r == Result::Drawn) inverted_on_panel_ = inv;
+  return r;
+}
+
+Result Policy::show_inner(Mode requested, uint32_t* busy_ms) {
   uint32_t busy = 0;
   if (busy_ms) *busy_ms = 0;
   if (unresponsive_) return Result::Unresponsive;

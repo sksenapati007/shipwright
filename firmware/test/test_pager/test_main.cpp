@@ -184,7 +184,9 @@ static Bytes make_epub(bool with_image) {
                             {"OEBPS/pic.png", make_png()}};
   return make_zip(f);
 }
+static std::string g_txt_override;  // when set, make_txt() returns this instead of the generated chapters
 static Bytes make_txt() {
+  if (!g_txt_override.empty()) return B(g_txt_override);
   std::string s;
   for (int i = 0; i < 20; i++) s += paragraph(i, 3 + (i % 4)) + "\n\n";
   return B(s);
@@ -198,11 +200,11 @@ struct Fonts {
   TtfFont ttf[3];
   FontChain chain;
   void load(bool mono = false) {
-    const char* serif[3] = {"assets/fonts/NotoSerif/NotoSerif-Regular.ttf", "assets/fonts/NotoSerif/NotoSerif-Bold.ttf",
-                            "assets/fonts/NotoSerif/NotoSerif-Italic.ttf"};
-    const char* jb[3] = {"assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf",
-                         "assets/fonts/JetBrainsMono/JetBrainsMono-Bold.ttf",
-                         "assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf"};  // no mono italic: Regular stands in
+    const char* serif[3] = {"assets/fonts/subset/NotoSerif-Regular.ttf", "assets/fonts/subset/NotoSerif-Bold.ttf",
+                            "assets/fonts/subset/NotoSerif-Italic.ttf"};
+    const char* jb[3] = {"assets/fonts/subset/JetBrainsMono-Medium.ttf",
+                         "assets/fonts/subset/JetBrainsMono-Bold.ttf",
+                         "assets/fonts/subset/JetBrainsMono-Medium.ttf"};  // no mono italic: Medium stands in
     const char** paths = mono ? jb : serif;
     const uint8_t flags[3] = {StyleNone, StyleBold, StyleItalic};
     for (int i = 0; i < 3; i++) {
@@ -352,6 +354,69 @@ void test_golden_mono_roomy() { Case c; c.mono = true; c.roomy = true; golden_se
 void test_golden_mono_normal() { Case c; c.mono = true; c.txt = true; golden_case("page_mono_normal", c, BOOK_TITLE); }
 void test_golden_serif_roomy() { Case c; c.roomy = true; c.justify = true; golden_case("page_serif_roomy", c, BOOK_TITLE); }
 void test_golden_mono_roomy_image() { Case c; c.mono = true; c.roomy = true; c.image = true; golden_case("page_mono_roomy_image", c, BOOK_TITLE); }
+
+// Latin text must never fall back to .notdef: precomposed accents, NFD (base + combining mark, as macOS writes file
+// names and many TXT files), Latin Extended Additional (Vietnamese), modifier letters, curly quotes, guillemets, euro.
+void test_latin_text_has_no_missing_glyphs() {
+  g_txt_override =
+      "The quick brown fox: \xC3\xA9\xC3\xA8\xC3\xAA\xC3\xAB \xC3\xA0\xC3\xA2 \xC3\xBC\xC3\xB6\xC3\xA4 \xC3\xB1 \xC3\xA7 "
+      "\xC5\x81\xC3\xB3" "d\xC5\xBA Dvo\xC5\x99\xC3\xA1k \xE2\x80\x9Cquoted\xE2\x80\x9D \xE2\x80\x98it\xE2\x80\x99s\xE2\x80\x99 "
+      "\xC2\xAB""guillemets\xC2\xBB \xE2\x80\x94 \xE2\x82\xAC 5 \xE2\x84\xA2\n\n"
+      "NFD: e\xCC\x81 a\xCC\x80 o\xCC\x88 n\xCC\x83 c\xCC\xA7 u\xCC\x8A z\xCC\x8C\n\n"
+      "Extended: \xE1\xBA\xA1 \xE1\xBB\x87 \xE1\xBB\xB3 \xE1\xBA\x81 \xE1\xBA\x9E \xCB\x86 \xCB\x9C \xCB\x87 \xCA\xBC\n";
+  for (int mono = 0; mono < 2; mono++) {
+    Case c;
+    c.txt = true;
+    c.page = 0;
+    c.mono = mono;
+    Bytes keep;
+    Pick p = produce(c, nullptr, &keep);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(0, p.result.missing_glyphs, mono ? "mono face" : "serif face");
+  }
+  g_txt_override.clear();
+}
+
+// Serif punctuation must survive the text threshold at every reader size: a comma has ink below the baseline (the
+// period's lowest row) and its bitmap differs from the period's.
+static void ink_bbox(int* top, int* bottom, int* count) {
+  *top = 1 << 20;
+  *bottom = -1;
+  *count = 0;
+  for (int y = reader::BODY_TOP; y < reader::BODY_BOTTOM; y++)
+    for (int x = 0; x < reader::PAGE_W; x++) {
+      int nx, ny;
+      gfx::to_native(x, y, board::UI_ORIENTATION, &nx, &ny);
+      if (!((g_fb[ny * gfx::NATIVE_STRIDE + (nx >> 3)] >> (7 - (nx & 7))) & 1)) {
+        if (y < *top) *top = y;
+        if (y > *bottom) *bottom = y;
+        (*count)++;
+      }
+    }
+}
+void test_serif_comma_differs_from_period_at_every_size() {
+  for (int mono = 0; mono < 2; mono++)
+    for (int s = 0; s < reader::NUM_TEXT_SIZES; s++) {
+      int t[2], b[2], n[2];
+      for (int k = 0; k < 2; k++) {
+        g_txt_override = k ? ".........." : ",,,,,,,,,,";
+        Case c;
+        c.txt = true;
+        c.page = 0;
+        c.size = s;
+        c.mono = mono;
+        Bytes keep;
+        produce(c, nullptr, &keep);
+        ink_bbox(&t[k], &b[k], &n[k]);
+        TEST_ASSERT_TRUE_MESSAGE(n[k] > 0, "punctuation drew nothing");
+      }
+      g_txt_override.clear();
+      char m[96];
+      snprintf(m, sizeof m, "%s size %d: comma must reach below the period", mono ? "mono" : "serif", reader::TEXT_SIZES_PX[s]);
+      TEST_ASSERT_TRUE_MESSAGE(b[0] > b[1], m);
+      snprintf(m, sizeof m, "%s size %d: comma must differ from the period", mono ? "mono" : "serif", reader::TEXT_SIZES_PX[s]);
+      TEST_ASSERT_TRUE_MESSAGE(n[0] != n[1] || t[0] != t[1], m);
+    }
+}
 
 void test_text_stays_between_bars_in_every_combination() {
   for (int mono = 0; mono < 2; mono++)
@@ -522,7 +587,9 @@ int main(int, char**) {
   g_fonts = &g_serif;
   UNITY_BEGIN();
   RUN_TEST(test_geometry);
+  RUN_TEST(test_latin_text_has_no_missing_glyphs);
   RUN_TEST(test_footer_text_and_truncation);
+  RUN_TEST(test_serif_comma_differs_from_period_at_every_size);
   RUN_TEST(test_text_stays_between_bars_in_every_combination);
   RUN_TEST(test_roomy_spacing_means_fewer_lines_per_page);
   RUN_TEST(test_justify_changes_right_edge);

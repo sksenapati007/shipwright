@@ -1,6 +1,6 @@
 // Drawing target over the native 800x480 framebuffer (plan 2.4, 2.6). Thin wrapper on the SDK's DisplayTarget so
 // screens draw in the logical (portrait) space and never think about the panel's native orientation.
-// Portable: no Arduino or HAL includes. Fonts: Noto Sans 20 / 14 / 20 bold (src/gfx/fonts, committed).
+// Portable: no Arduino or HAL includes. Fonts: JetBrains Mono Medium 20 / 16 and Bold 20 (src/gfx/fonts, committed).
 #pragma once
 #include <stdint.h>
 

@@ -1,5 +1,6 @@
 #include <climits>
 #include "ui/chrome.h"
+#include "input/keys.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -22,7 +23,7 @@ static const input::Key KEY_SLOTS[HINT_SLOTS] = {input::Key::Back, input::Key::O
                                                  input::Key::Right};
 
 input::Key slot_key(int slot) { return slot >= 0 && slot < HINT_SLOTS ? KEY_SLOTS[slot] : input::Key::None; }
-int slot_center_x(int slot) { return (gfx::W / HINT_SLOTS) * slot + gfx::W / HINT_SLOTS / 2; }
+int slot_center_x(int slot) { return layout::slot_center_x(slot); }
 
 int format_clock(char* buf, size_t n, int hour, int minute, bool clock_24h) {
   if (!buf || n < 8) return 0;
@@ -53,13 +54,57 @@ int Painter::text_width(const char* s, Font f) const {
 }
 int Painter::line_h(Font f) const { return dt_.lineHeight((fu::FontId)f); }
 
-int Painter::text(int x, int y, const char* s, Font f, Ink ink) {
+namespace rec {
+static Hook g_hook = nullptr;
+void set_hook(Hook h) { g_hook = h; }
+bool active() { return g_hook != nullptr; }
+void emit(const Event& e) {
+  if (g_hook) g_hook(e);
+}
+static void copy_text(char* dst, size_t cap, const char* s) {
+  size_t n = s ? strlen(s) : 0;
+  if (n >= cap) n = cap - 1;
+  if (n) memcpy(dst, s, n);
+  dst[n] = 0;
+}
+void emit_text(Align a, int anchor, const Box& b, const char* s) {
+  if (!g_hook) return;
+  Event e;
+  e.kind = Kind::Text;
+  e.align = a;
+  e.anchor = anchor;
+  e.box = b;
+  e.box.ok = true;
+  copy_text(e.text, sizeof e.text, s);
+  g_hook(e);
+}
+void emit_icon(int x, int y, int w, int h) {
+  if (!g_hook) return;
+  Event e;
+  e.kind = Kind::Icon;
+  e.box = Box{x, y, w, h, true};
+  g_hook(e);
+}
+}  // namespace rec
+
+int Painter::place(int x, int y, const char* s, Font f, Ink ink, rec::Align a, int anchor) {
   fu::TextStyle st;
   st.font = (fu::FontId)f;
   st.color = ink == Ink::White ? fu::Color::White : ink == Ink::Gray ? fu::Color::LightGray : fu::Color::Black;
   const int w = text_width(s, f);
   dt_.text(fu::Rect{(int16_t)x, (int16_t)y, (int16_t)(w + 2), (int16_t)line_h(f)}, s, st);
+  rec::emit_text(a, anchor, rec::Box{x, y, w, line_h(f), true}, s);
   return w;
+}
+
+int Painter::text(int x, int y, const char* s, Font f, Ink ink) {
+  return place(x, y, s, f, ink, rec::Align::Left, x);
+}
+int Painter::text_centered(int cx, int y, const char* s, Font f, Ink ink) {
+  return place(cx - text_width(s, f) / 2, y, s, f, ink, rec::Align::Center, cx);
+}
+int Painter::text_right(int rx, int y, const char* s, Font f, Ink ink) {
+  return place(rx - text_width(s, f), y, s, f, ink, rec::Align::Right, rx);
 }
 
 void Painter::fit(const char* s, Font f, int max_w, char* out, size_t cap) const {
@@ -87,17 +132,18 @@ void Painter::fit(const char* s, Font f, int max_w, char* out, size_t cap) const
   out[0] = 0;
 }
 
-int Painter::wifi_icon(int x, int y, int bars) {
+int Painter::wifi_icon(int x, int y, int bars, Ink ink) {
   if (bars < 0) return 0;
   if (bars > 4) bars = 4;
-  const int bw = 4, gap = 2, base = y + 14;
+  const int bw = 4, gap = 2, base = y + layout::WIFI_H;
   for (int i = 0; i < 4; i++) {
     const int h = 4 + i * 3;  // 4, 7, 10, 13
     const int bx = x + i * (bw + gap);
-    if (i < bars) tg_.fill(bx, base - h, bw, h, Ink::Black);
-    else tg_.fill(bx, base - 2, bw, 2, Ink::Black);  // inactive: a short stub on the baseline
+    if (i < bars) tg_.fill(bx, base - h, bw, h, ink);
+    else tg_.fill(bx, base - 2, bw, 2, ink);  // inactive: a short stub on the baseline
   }
-  return 4 * bw + 3 * gap;
+  rec::emit_icon(x, y, layout::WIFI_W, layout::WIFI_H);
+  return layout::WIFI_W;
 }
 
 int Painter::battery_icon(int x, int y, int pct, bool charging) {
@@ -110,56 +156,86 @@ int Painter::battery_icon(int x, int y, int pct, bool charging) {
     tg_.fill(x + 3, y + 8, 3, 2, Ink::Black);
     tg_.fill(x + 2, y + 10, 3, 2, Ink::Black);
     tg_.fill(x + 1, y + 12, 3, 2, Ink::Black);
-    used = 10;
+    used = layout::BATT_BOLT_W;
   }
-  const int bx = x + used, bw = 26, bh = 14;
+  const int bx = x + used, bw = layout::BATT_W, bh = layout::BATT_H;
   tg_.frame(bx, y, bw, bh, 2);
-  tg_.fill(bx + bw, y + 4, 3, bh - 8, Ink::Black);  // terminal nub
+  tg_.fill(bx + bw, y + 4, layout::BATT_NUB_W, bh - 8, Ink::Black);  // terminal nub
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
   const int inner = bw - 6;  // 1 px air inside the 2 px frame
   const int fillw = (inner * pct + 50) / 100;
   if (fillw > 0) tg_.fill(bx + 3, y + 3, fillw, bh - 6, Ink::Black);
-  return used + bw + 3;
+  rec::emit_icon(x, y, used + bw + layout::BATT_NUB_W, bh);
+  return used + bw + layout::BATT_NUB_W;
 }
 
 void Painter::top_bar(const TopBar& bar) {
+  using namespace layout;
   tg_.fill(0, 0, gfx::W, TOP_H, Ink::White);
-  int right = gfx::W - MARGIN;
+  int right = RIGHT_X;
   if (bar.show_clock) {
     char clk[10];
     format_clock(clk, sizeof clk, bar.hour, bar.minute, bar.clock_24h);
-    const int w = text_width(clk, Font::SmallBold);
-    text(right - w, (TOP_H - 2 - line_h(Font::SmallBold)) / 2, clk, Font::SmallBold);
-    right -= w + 12;
+    const int w = text_right(right, center(TOP_INNER_H, line_h(Font::SmallBold)), clk, Font::SmallBold);
+    right -= w + BAR_GAP;
   }
-  const int icon_y = (TOP_H - 2 - 14) / 2;
-  if (bar.battery_pct >= 0) {
-    const int w = bar.charging ? 10 + 26 + 3 : 26 + 3;
-    battery_icon(right - w, icon_y, bar.battery_pct, bar.charging);
-    right -= w + 12;
+  const int icon_y = center(TOP_INNER_H, BATT_H);
+  if (bar.battery_pct != BATT_NONE) {
+    // "87%" (or "?%" when the gauge is unknown) left of the icon, charging bolt inside the icon's span.
+    const bool unknown = bar.battery_pct < 0;
+    const int pct = unknown ? 0 : bar.battery_pct > 100 ? 100 : bar.battery_pct;
+    char txt[8];
+    if (unknown) snprintf(txt, sizeof txt, "?%%");
+    else snprintf(txt, sizeof txt, "%d%%", pct);
+    const int iw = (bar.charging ? BATT_BOLT_W : 0) + BATT_W + BATT_NUB_W;
+    battery_icon(right - iw, icon_y, pct, bar.charging);
+    const int tw = text_right(right - iw - BATT_TEXT_GAP, center(TOP_INNER_H, line_h(Font::SmallBold)), txt,
+                              Font::SmallBold);
+    right -= iw + BATT_TEXT_GAP + tw + BAR_GAP;
   }
   if (bar.wifi_bars >= 0) {
-    const int w = 4 * 4 + 3 * 2;
-    wifi_icon(right - w, icon_y, bar.wifi_bars);
-    right -= w + 12;
+    wifi_icon(right - WIFI_W, icon_y, bar.wifi_bars);
+    right -= WIFI_W + BAR_GAP;
   }
   char t[96];
   fit(bar.title, Font::BodyBold, right - MARGIN, t, sizeof t);
-  text(MARGIN, (TOP_H - 2 - line_h(Font::BodyBold)) / 2, t, Font::BodyBold);
+  text(MARGIN, center(TOP_INNER_H, line_h(Font::BodyBold)), t, Font::BodyBold);
   tg_.fill(0, TOP_H - 1, gfx::W, 1, Ink::Black);
 }
 
 void Painter::hint_bar(const char* const labels[HINT_SLOTS]) {
+  using namespace layout;
   const int y = gfx::H - HINT_H;
   tg_.fill(0, y, gfx::W, HINT_H, Ink::White);
   tg_.fill(0, y, gfx::W, 1, Ink::Black);
-  const int ty = y + 1 + (HINT_H - 1 - line_h(Font::Small)) / 2;
-  for (int i = 0; i < HINT_SLOTS; i++) {
-    if (!labels || !labels[i] || !labels[i][0]) continue;
+  const int ty = y + 1 + center(HINT_H - 1, line_h(Font::Small));
+  // The label written for slot i belongs to the logical key of that slot in the default layout; it is drawn above the
+  // physical button that actually produces that key (input::slot_for), so button remaps keep the hints truthful.
+  static const input::Key kSlotKey[HINT_SLOTS] = {input::Key::Back, input::Key::Ok, input::Key::Left, input::Key::Right};
+  for (int src = 0; src < HINT_SLOTS; src++) {
+    if (!labels || !labels[src] || !labels[src][0]) continue;
+    int i = src;
+    const input::Key phys = input::slot_for(kSlotKey[src]);
+    for (int j = 0; j < HINT_SLOTS; j++)
+      if (kSlotKey[j] == phys) i = j;
     char t[40];
-    fit(labels[i], Font::Small, gfx::W / HINT_SLOTS - 8, t, sizeof t);
-    text(slot_center_x(i) - text_width(t, Font::Small) / 2, ty, t, Font::Small);
+    fit(labels[src], Font::Small, HINT_SLOT_W - HINT_PAD, t, sizeof t);
+    const int w = text_width(t, Font::Small);
+    const int x = slot_center_x(i) - w / 2;
+    // Drawn without a Text event: the recorder gets one Hint event with the slot.
+    fu::TextStyle st;
+    st.font = (fu::FontId)Font::Small;
+    st.color = fu::Color::Black;
+    dt_.text(fu::Rect{(int16_t)x, (int16_t)ty, (int16_t)(w + 2), (int16_t)line_h(Font::Small)}, t, st);
+    if (rec::active()) {
+      rec::Event e;
+      e.kind = rec::Kind::Hint;
+      e.anchor = i;
+      e.box = rec::Box{x, ty, w, line_h(Font::Small), true};
+      strncpy(e.text, t, sizeof e.text - 1);
+      rec::emit(e);
+    }
   }
 }
 
@@ -168,8 +244,8 @@ void Painter::status_line(const char* s) {
   tg_.fill(0, y, gfx::W, STATUS_LINE_H, Ink::White);
   if (!s || !s[0]) return;
   char t[96];
-  fit(s, Font::SmallBold, gfx::W - 2 * MARGIN, t, sizeof t);
-  text(MARGIN, y + (STATUS_LINE_H - line_h(Font::SmallBold)) / 2, t, Font::SmallBold);
+  fit(s, Font::SmallBold, layout::CONTENT_W, t, sizeof t);
+  text(MARGIN, y + layout::center(STATUS_LINE_H, line_h(Font::SmallBold)), t, Font::SmallBold);
 }
 
 Rect Painter::content_rect(bool has_status_line) {

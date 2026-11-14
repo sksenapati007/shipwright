@@ -4,3 +4,7 @@ sha256 of the zip: 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7
 Files taken from fonts/ttf/: JetBrainsMono-Regular.ttf, JetBrainsMono-Bold.ttf (unmodified).
 5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb  firmware/assets/fonts/JetBrainsMono/JetBrainsMono-Bold.ttf
 a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f  firmware/assets/fonts/JetBrainsMono/JetBrainsMono-Regular.ttf
+Added: JetBrainsMono-Medium.ttf from the same zip (fonts/ttf/), unmodified,
+sha256 31c92d01a8a08528b718a43addf0ad3df0af2ca4b7b3290a452f70f358e14d3d.
+Medium is the regular-weight face for the UI bitmaps (scripts/gen_fonts.py) and the Mono reader.
+Regular.ttf is kept only as source; the reader embeds the subset files in ../subset/.

@@ -104,22 +104,22 @@ bool prune_cb(void* ctx, const hal::fs::Ent& e) {
 #if defined(FREEINK_DEVICE_X4CLASSIC)
 // Linked in by board_build.embed_files; weak so the firmware still links until platformio.ini lists the files.
 extern "C" {
-extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Regular_ttf_start[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Regular_ttf_end[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Italic_ttf_start[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Italic_ttf_end[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Bold_ttf_start[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_NotoSerif_NotoSerif_Bold_ttf_end[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_start[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_end[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_start[] __attribute__((weak));
-extern const uint8_t _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerif_Regular_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerif_Regular_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerif_Italic_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerif_Italic_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerif_Bold_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_NotoSerif_Bold_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Medium_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Medium_ttf_end[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Bold_ttf_start[] __attribute__((weak));
+extern const uint8_t _binary_assets_fonts_subset_JetBrainsMono_Bold_ttf_end[] __attribute__((weak));
 }
 bool builtin_fonts_mono(FontSet* out) {
-  const uint8_t* const volatile a = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_start;
-  const uint8_t* const volatile ae = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Regular_ttf_end;
-  const uint8_t* const volatile c = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_start;
-  const uint8_t* const volatile ce = _binary_assets_fonts_JetBrainsMono_JetBrainsMono_Bold_ttf_end;
+  const uint8_t* const volatile a = _binary_assets_fonts_subset_JetBrainsMono_Medium_ttf_start;
+  const uint8_t* const volatile ae = _binary_assets_fonts_subset_JetBrainsMono_Medium_ttf_end;
+  const uint8_t* const volatile c = _binary_assets_fonts_subset_JetBrainsMono_Bold_ttf_start;
+  const uint8_t* const volatile ce = _binary_assets_fonts_subset_JetBrainsMono_Bold_ttf_end;
   if (!a || !c) return false;
   out->regular = out->italic = a;
   out->regular_n = out->italic_n = (uint32_t)(ae - a);
@@ -128,12 +128,12 @@ bool builtin_fonts_mono(FontSet* out) {
   return true;
 }
 bool builtin_fonts(FontSet* out) {
-  const uint8_t* const volatile a = _binary_assets_fonts_NotoSerif_NotoSerif_Regular_ttf_start;
-  const uint8_t* const volatile ae = _binary_assets_fonts_NotoSerif_NotoSerif_Regular_ttf_end;
-  const uint8_t* const volatile b = _binary_assets_fonts_NotoSerif_NotoSerif_Italic_ttf_start;
-  const uint8_t* const volatile be = _binary_assets_fonts_NotoSerif_NotoSerif_Italic_ttf_end;
-  const uint8_t* const volatile c = _binary_assets_fonts_NotoSerif_NotoSerif_Bold_ttf_start;
-  const uint8_t* const volatile ce = _binary_assets_fonts_NotoSerif_NotoSerif_Bold_ttf_end;
+  const uint8_t* const volatile a = _binary_assets_fonts_subset_NotoSerif_Regular_ttf_start;
+  const uint8_t* const volatile ae = _binary_assets_fonts_subset_NotoSerif_Regular_ttf_end;
+  const uint8_t* const volatile b = _binary_assets_fonts_subset_NotoSerif_Italic_ttf_start;
+  const uint8_t* const volatile be = _binary_assets_fonts_subset_NotoSerif_Italic_ttf_end;
+  const uint8_t* const volatile c = _binary_assets_fonts_subset_NotoSerif_Bold_ttf_start;
+  const uint8_t* const volatile ce = _binary_assets_fonts_subset_NotoSerif_Bold_ttf_end;
   if (!a || !b || !c) return false;
   out->regular = a;
   out->regular_n = (uint32_t)(ae - a);
@@ -172,9 +172,9 @@ bool builtin_fonts(FontSet* out) {
     const char* dir = getenv("SHIPWRIGHT_FONT_DIR");
     if (!dir || !*dir) dir = "assets/fonts";
     FontSet f;
-    if (!load_ttf(dir, "NotoSerif", "NotoSerif-Regular.ttf", &f.regular, &f.regular_n) ||
-        !load_ttf(dir, "NotoSerif", "NotoSerif-Italic.ttf", &f.italic, &f.italic_n) ||
-        !load_ttf(dir, "NotoSerif", "NotoSerif-Bold.ttf", &f.bold, &f.bold_n))
+    if (!load_ttf(dir, "subset", "NotoSerif-Regular.ttf", &f.regular, &f.regular_n) ||
+        !load_ttf(dir, "subset", "NotoSerif-Italic.ttf", &f.italic, &f.italic_n) ||
+        !load_ttf(dir, "subset", "NotoSerif-Bold.ttf", &f.bold, &f.bold_n))
       return false;
     cached = f;
     have = true;
@@ -189,8 +189,8 @@ bool builtin_fonts_mono(FontSet* out) {
     const char* dir = getenv("SHIPWRIGHT_FONT_DIR");
     if (!dir || !*dir) dir = "assets/fonts";
     FontSet f;
-    if (!load_ttf(dir, "JetBrainsMono", "JetBrainsMono-Regular.ttf", &f.regular, &f.regular_n) ||
-        !load_ttf(dir, "JetBrainsMono", "JetBrainsMono-Bold.ttf", &f.bold, &f.bold_n))
+    if (!load_ttf(dir, "subset", "JetBrainsMono-Medium.ttf", &f.regular, &f.regular_n) ||
+        !load_ttf(dir, "subset", "JetBrainsMono-Bold.ttf", &f.bold, &f.bold_n))
       return false;
     f.italic = f.regular;
     f.italic_n = f.regular_n;
@@ -371,6 +371,7 @@ Err Session::open(const char* path, const FontSet* fonts, const Sizes* sizes) {
 
 void Session::layout_params(LayoutParams* p) {
   apply_geometry(*p);
+  p->marginBottom += extra_bottom_;
   p->baseSizePx = TEXT_SIZES_PX[size_idx_];
   p->lineSpacingPct = roomy_ ? SPACING_ROOMY_PCT : SPACING_NORMAL_PCT;
   const char* lang = txt_ ? "" : book_.metadata().language;

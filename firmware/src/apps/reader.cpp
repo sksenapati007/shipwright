@@ -9,6 +9,7 @@
 #include <epub/ImageProbe.h>
 
 #include "apps/settings.h"
+#include "apps/sysui.h"
 #include "apps/shell.h"
 #include "budget.h"
 #include "gfx/target.h"
@@ -22,8 +23,8 @@
 #include "sys/radio.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
-#include "ui/dl.h"
-#include "ui/dl_render.h"
+#include "ui/chrome.h"
+#include "ui/layout.h"
 
 namespace apps {
 namespace book_reader {
@@ -36,7 +37,6 @@ using ::reader::Session;
 
 constexpr int MAX_MARKS = 32;
 constexpr int LABEL_MAX = 48;
-constexpr int CHAPTER_WINDOW = 200;  // entries per frame of the chapter list (the display list holds 256)
 
 struct Mark {
   uint16_t spine = 0;
@@ -67,8 +67,6 @@ int g_sel = 0;        // selection in the menu / lists
 int g_scroll = 0;
 char g_err[48] = "";
 char g_note[40] = "";
-ui::DisplayList g_dl;
-bool g_dl_ok = false;
 bool g_cover_up = false;  // the cover is the frame on the panel: it stands in for "Working..." on a first open
 
 // ---------------------------------------------------------------------------------------------- state.json
@@ -442,20 +440,11 @@ void working_frame(void*) {
     g_cover_up = false;
     return;
   }
-  uint8_t* fb = hal::display::fb();
-  if (g_dl_ok) {
-    g_dl.clear();
-    g_dl.status(g_s.title());
-    g_dl.heading("Working...");
-    g_dl.note("Laying out the text");
-    ui::render(g_dl, fb, 0);
-  } else {
-    // ponytail: memory-failure fallback frame drawn directly, since the display list itself failed to allocate;
-    // upgrade path: none needed, this is the last-resort path when no arena exists.
-    gfx::Target t(fb);
-    t.clear();
-    t.text(24, 40, "Working...", gfx::Font::Bold);
-  }
+  ui::chrome::Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, g_s.title());
+  sysui::draw_note(p, ui::chrome::Painter::content_rect(), nullptr, "Working...", "Laying out the text");
+  sysui::hint_bar(p, "", "", "", "");
   shell::policy().on_key();
   shell::policy().show(hal::display::Mode::Fast);
 }
@@ -507,69 +496,115 @@ void draw_page() {
   ::reader::render(hal::display::fb(), pg, g_s.fonts(), src, &f);
 }
 
-void build_menu() {
-  g_dl.status(g_s.title());
-  if (g_note[0]) g_dl.note(g_note);
-  char v[24];
-  for (int i = 0; i < g_nacts; i++) {
-    const bool sel = i == g_sel;
-    switch (g_acts[i]) {
-      case kResume: g_dl.item("Resume reading", sel); break;
-      case kChapters: g_dl.item("Chapters", sel); break;
-      case kAddMark: g_dl.item("Add bookmark", sel); break;
-      case kMarks:
-        snprintf(v, sizeof v, "%d", g_st.n);
-        g_dl.item("Bookmarks", sel, v);
-        break;
-      case kSize: g_dl.item("Text size", sel, kSizeNames[g_s.size_index()]); break;
-      case kJustify: g_dl.item("Justify text", sel, g_s.justify() ? "on" : "off"); break;
-      case kClose: g_dl.item("Back to library", sel); break;
-    }
+// Sub-screens on the chrome (status bar with the book title, section header, rows of sysui's row sizes, key hints).
+// Rows are fetched on demand; g_scroll is the index of the first visible row.
+using RowFn = void (*)(int i, sysui::Row* r, char* buf, size_t cap);
+
+void draw_list(const char* section, int count, RowFn fn, bool two_line, const char* status, const char* const hints[4]) {
+  ui::chrome::Painter p(hal::display::fb());
+  p.target().clear();
+  const ui::chrome::Rect cr = ui::chrome::Painter::content_rect(status && status[0]);
+  int y = cr.y;
+  y += sysui::draw_section(p, y, section);
+  sysui::Row probe;
+  probe.two_line = two_line;
+  const int rh = sysui::row_h(probe);
+  int vis = (cr.y + cr.h - y) / rh;
+  if (vis < 1) vis = 1;
+  if (g_sel < g_scroll) g_scroll = g_sel;
+  if (g_sel >= g_scroll + vis) g_scroll = g_sel - vis + 1;
+  if (g_scroll > count - vis) g_scroll = count > vis ? count - vis : 0;
+  if (g_scroll < 0) g_scroll = 0;
+  char buf[128];
+  for (int i = g_scroll; i < count && i < g_scroll + vis; i++) {
+    sysui::Row r;
+    r.two_line = two_line;
+    r.chevron = false;
+    r.rule = true;
+    r.selected = i == g_sel;
+    buf[0] = 0;
+    fn(i, &r, buf, sizeof buf);
+    y += sysui::draw_row(p, y, r);
   }
-  g_dl.footer("Ok select    Prev/Next move    Back to book");
+  sysui::top_bar(p, g_s.title());
+  p.status_line(status);
+  sysui::hint_bar(p, hints[0], hints[1], hints[2], hints[3]);
 }
 
-void build_chapters() {
-  g_dl.status("Chapters");
-  const int total = g_s.toc_count();
-  const int start = g_sel > CHAPTER_WINDOW / 2 ? g_sel - CHAPTER_WINDOW / 2 : 0;
-  const int end = start + CHAPTER_WINDOW < total ? start + CHAPTER_WINDOW : total;
-  ::reader::TocRow r;
-  char label[110];
-  for (int i = start; i < end; i++) {
-    if (!g_s.toc((uint16_t)i, &r)) continue;
-    snprintf(label, sizeof label, "%s%s", r.depth ? "  " : "", r.title);
-    g_dl.item(label, i == g_sel);
+char g_val[24];
+
+void menu_row(int i, sysui::Row* r, char*, size_t) {
+  switch (g_acts[i]) {
+    case kResume: r->label = "Resume reading"; break;
+    case kChapters: r->label = "Chapters"; break;
+    case kAddMark: r->label = "Add bookmark"; break;
+    case kMarks:
+      snprintf(g_val, sizeof g_val, "%d", g_st.n);
+      r->label = "Bookmarks";
+      r->trail = g_val;
+      break;
+    case kSize:
+      r->label = "Text size";
+      r->trail = kSizeNames[g_s.size_index()];
+      break;
+    case kJustify:
+      r->label = "Justify text";
+      r->trail = g_s.justify() ? "on" : "off";
+      break;
+    case kClose: r->label = "Back to library"; break;
   }
-  g_dl.footer("Ok jump    Prev/Next move    Back");
 }
 
-void build_marks() {
-  g_dl.status("Bookmarks");
-  if (g_st.n == 0) {
-    g_dl.note("No bookmarks yet. Add one from the menu.");
-  }
-  char v[8];
-  for (int i = 0; i < g_st.n; i++) {
-    snprintf(v, sizeof v, "%u%%", (unsigned)g_st.marks[i].pct);
-    g_dl.item(g_st.marks[i].label, i == g_sel, v);
-  }
-  g_dl.footer("Ok jump    hold Ok delete    Back");
+void chapter_row(int i, sysui::Row* r, char* buf, size_t cap) {
+  ::reader::TocRow t;
+  if (!g_s.toc((uint16_t)i, &t)) return;
+  snprintf(buf, cap, "%s%s", t.depth ? "  " : "", t.title);
+  r->label = buf;
 }
 
-void build_error() {
-  g_dl.status("Reader");
-  g_dl.heading(g_err[0] ? g_err : "Cannot open book");
-  g_dl.note(g_path);
-  g_dl.footer("Back to library");
+void mark_row(int i, sysui::Row* r, char* buf, size_t cap) {
+  snprintf(buf, cap, "%u%% through the book", (unsigned)g_st.marks[i].pct);
+  r->label = g_st.marks[i].label;
+  r->sub = buf;
+}
+
+void draw_menu() {
+  const char* const hints[4] = {"book", "select", "up", "down"};
+  draw_list("Menu", g_nacts, menu_row, false, g_note, hints);
+}
+
+void draw_chapters() {
+  const char* const hints[4] = {"menu", "jump", "up", "down"};
+  draw_list("Chapters", (int)g_s.toc_count(), chapter_row, false, nullptr, hints);
+}
+
+void draw_marks() {
+  const char* const hints[4] = {"menu", g_st.n ? "jump" : "", "up", "down"};
+  if (g_st.n > 0) {
+    draw_list("Bookmarks", g_st.n, mark_row, true, "hold Ok to delete", hints);
+    return;
+  }
+  ui::chrome::Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::draw_note(p, ui::chrome::Painter::content_rect(), nullptr, "No bookmarks yet", "Add one from the menu.");
+  sysui::top_bar(p, g_s.title());
+  sysui::hint_bar(p, hints[0], hints[1], hints[2], hints[3]);
+}
+
+void draw_error() {
+  ui::chrome::Painter p(hal::display::fb());
+  p.target().clear();
+  sysui::top_bar(p, "Reader");
+  char path[96];  // one line: a long path (no spaces to wrap at) is cut with "..."
+  p.fit(g_path, ui::chrome::Font::Small, ui::layout::CONTENT_W, path, sizeof path);
+  sysui::draw_note(p, ui::chrome::Painter::content_rect(), nullptr, g_err[0] ? g_err : "Cannot open book", path);
+  sysui::hint_bar(p, "library", "", "", "");
 }
 
 // ---------------------------------------------------------------------------------------------- screen
 
 void release_all() {
   g_s.close();
-  g_dl.release();
-  g_dl_ok = false;
   g_pages = 0;
 }
 
@@ -580,7 +615,6 @@ void enter() {
   g_sel = g_scroll = 0;
   g_mode = Mode::Error;
   shell::policy().set_config(shell::display_config());  // settings changed since boot apply now
-  g_dl_ok = g_dl.alloc();
   g_cover_up = false;
   g_s.set_build_hook(working_frame, nullptr);
   const Err e = g_s.open(g_path);
@@ -654,27 +688,16 @@ void key(input::Key k, bool held) {
 }
 
 void draw() {
-  uint8_t* fb = hal::display::fb();
   if (g_mode == Mode::Page) {
     draw_page();
     if (g_mode == Mode::Page) return;  // draw_page may have switched to the error screen
   }
-  if (!g_dl_ok) {
-    // ponytail: memory-failure fallback frame drawn directly, since the display list arena could not be allocated;
-    // upgrade path: none needed, this is the last-resort path when no arena exists.
-    gfx::Target t(fb);
-    t.clear();
-    t.text(24, 40, g_err[0] ? g_err : "Reader unavailable", gfx::Font::Bold);
-    return;
-  }
-  g_dl.clear();
   switch (g_mode) {
-    case Mode::Menu: build_menu(); break;
-    case Mode::Chapters: build_chapters(); break;
-    case Mode::Marks: build_marks(); break;
-    default: build_error(); break;
+    case Mode::Menu: draw_menu(); break;
+    case Mode::Chapters: draw_chapters(); break;
+    case Mode::Marks: draw_marks(); break;
+    default: draw_error(); break;
   }
-  g_scroll = ui::render(g_dl, fb, g_scroll).scroll;
 }
 
 }  // namespace

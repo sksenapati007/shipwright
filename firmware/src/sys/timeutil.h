@@ -33,6 +33,11 @@ Civil civil_from_unix(int64_t t);
 // "HH:MM" into out (>= 6 bytes). When !rtc_ok writes "--:--".
 void format_hhmm(int64_t local_unix, bool rtc_ok, char* out, size_t cap);
 
+// Relative age for status lines ("updated " + this). `now`/`then` are UTC unix seconds; now <= 0 means the clock is not
+// set. 'just now' (<60 s), 'N min ago', 'an hour ago', 'N hours ago', 'yesterday', 'N days ago' (2-6 d), 'Nw ago'
+// (7-34 d), 'Nmo ago', 'Ny ago'; 'time unknown' when the clock is unset, then <= 0, or then > now + 5 min.
+void format_age(int64_t now, int64_t then, char* out, size_t cap);
+
 // Manual timezone: whole-hour steps -12..+14 wrapping; a manual offset drops any known DST change.
 int32_t next_manual_offset_min(int32_t offset_min);
 Tz with_manual_offset(const Tz& tz, int32_t offset_min);

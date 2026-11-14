@@ -80,6 +80,30 @@ void format_hhmm(int64_t local_unix, bool rtc_ok, char* out, size_t cap) {
   snprintf(out, cap, "%02d:%02d", c.hour, c.minute);
 }
 
+void format_age(int64_t now, int64_t then, char* out, size_t cap) {
+  if (cap == 0) return;
+  // now <= 0: callers pass 0 when the clock is not set.
+  if (now <= 0 || then <= 0 || then > now + 300) {
+    snprintf(out, cap, "time unknown");
+    return;
+  }
+  int64_t d = now - then;
+  if (d < 0) d = 0;  // up to 5 min in the future reads as just now
+  const int64_t min = d / 60, hr = d / 3600, day = d / 86400;
+  if (min < 1) snprintf(out, cap, "just now");
+  else if (min < 60) snprintf(out, cap, "%d min ago", (int)min);
+  else if (hr < 2) snprintf(out, cap, "an hour ago");
+  else if (hr < 24) snprintf(out, cap, "%d hours ago", (int)hr);
+  else if (hr < 48) snprintf(out, cap, "yesterday");
+  else if (day < 7) snprintf(out, cap, "%d days ago", (int)day);
+  else if (day < 35) snprintf(out, cap, "%dw ago", (int)(day / 7));
+  else if (day < 365) {
+    // ponytail: 30-day months, so 360..364 days clamp to 11mo instead of rolling to 12mo.
+    int m = (int)(day / 30);
+    snprintf(out, cap, "%dmo ago", m > 11 ? 11 : m);
+  } else snprintf(out, cap, "%dy ago", (int)(day / 365));
+}
+
 int32_t next_manual_offset_min(int32_t offset_min) {
   int h = (int)(offset_min / 60) + 1;
   if (h > 14) h = -12;

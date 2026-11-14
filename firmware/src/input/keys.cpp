@@ -1,5 +1,7 @@
 #include "input/keys.h"
 
+#include <string.h>
+
 namespace input {
 
 Key key_from_bit(uint8_t bit) {
@@ -28,9 +30,41 @@ static uint8_t bit_of(Key k) {
   }
 }
 
+static Layout g_layout = Layout::Default;
+void set_layout(Layout l) { g_layout = l; }  // ponytail: a press in flight across a layout change is remapped mid-press, acceptable for a settings toggle
+Layout layout() { return g_layout; }
+Layout layout_from_string(const char* s) {
+  if (!s) return Layout::Default;
+  if (!strcmp(s, "swap_sides")) return Layout::SwapSides;
+  if (!strcmp(s, "left_handed")) return Layout::LeftHanded;
+  return Layout::Default;
+}
+const char* layout_name(Layout l) {
+  return l == Layout::SwapSides ? "swap_sides" : l == Layout::LeftHanded ? "left_handed" : "default";
+}
+Key remap(Key k) {
+  if (g_layout == Layout::Default) return k;
+  if (k == Key::Prev) return Key::Next;
+  if (k == Key::Next) return Key::Prev;
+  if (g_layout == Layout::LeftHanded) {
+    if (k == Key::Left) return Key::Right;
+    if (k == Key::Right) return Key::Left;
+  }
+  return k;
+}
+Key slot_for(Key k) { return remap(k); }
+
+static uint8_t remap_mask(uint8_t m) {
+  uint8_t out = m & (uint8_t)~(4 | 8 | 16 | 32);
+  for (uint8_t b = 4; b <= 32; b = (uint8_t)(b << 1))
+    if (m & b) out |= bit_of(remap(key_from_bit(b)));
+  return out;
+}
+
 Event Keys::poll(uint8_t raw, uint32_t now_ms) {
   Event ev;
   raw &= 0x7F;
+  raw = remap_mask(raw);
   if (!started_) {
     started_ = true;
     last_sample_ = now_ms - SAMPLE_MS;

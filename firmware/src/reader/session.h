@@ -43,7 +43,7 @@ struct FontSet {
   uint32_t regular_n = 0, italic_n = 0, bold_n = 0;
 };
 // NotoSerif Regular/Italic/Bold. Device: the embedded flash copies (platformio.ini embed_files; false until they
-// are linked in). Host: read once from <SHIPWRIGHT_FONT_DIR or "assets/fonts">/NotoSerif/*.ttf, kept for the run.
+// are linked in). Host: read once from <SHIPWRIGHT_FONT_DIR or "assets/fonts">/subset/*.ttf, kept for the run.
 bool builtin_fonts(FontSet* out);
 // The "Mono" reader face: embedded JetBrains Mono Regular/Bold (platformio.ini embed_files; host: <fonts>/JetBrainsMono/).
 // There is no mono italic: the italic slot reuses Regular. ponytail: no mono italic, upgrade path: vendor the Italic TTF.
@@ -111,6 +111,11 @@ class Session {
   bool mono() const { return mono_; }
   bool roomy() const { return roomy_; }
   void set_style(bool mono, bool roomy);
+  // Extra pixels reserved above the hint bar (the browser's "cached" status line), added to the bottom margin. Kept
+  // across close()/open(); part of the layout generation, so a changed value paginates the chapter again. Set it
+  // before open() (or before the next page()/locate()): positions stay valid.
+  void set_bottom_margin(int px) { extra_bottom_ = px < 0 ? 0 : px; }
+  int bottom_margin() const { return extra_bottom_; }
 
   // ---- pages ----
   // Paginates the chapter on demand (blocking), or reuses the cache. 0 pages with `err` set on failure.
@@ -153,6 +158,7 @@ class Session {
   FontSet serif_, mono_set_;
   bool init_fonts();
   int size_idx_ = 1;
+  int extra_bottom_ = 0;
   char path_[128] = "";
   char id8_[9] = "";
   char title_[96] = "";

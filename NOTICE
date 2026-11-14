@@ -29,8 +29,14 @@ This project includes or builds on third-party work:
   (https://github.com/JetBrains/JetBrainsMono). Source:
   https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip,
   sha256 6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf. License text:
-  firmware/assets/fonts/JetBrainsMono/OFL.txt. TTFs are kept in assets so the reader can embed them;
-  rasterized bitmaps are in firmware/src/gfx/fonts/JetBrains*.
+  firmware/assets/fonts/JetBrainsMono/OFL.txt. TTFs are kept in assets as sources (Regular, Medium, Bold);
+  rasterized 1-bit bitmaps (from Medium and Bold) are in firmware/src/gfx/fonts/JetBrains*.
+- Subsetted fonts (modified versions of the OFL fonts above, produced by scripts/subset_fonts.py with
+  fontTools pyftsubset): firmware/assets/fonts/subset/{NotoSerif-Regular,NotoSerif-Italic,NotoSerif-Bold,
+  JetBrainsMono-Medium,JetBrainsMono-Bold}.ttf are what the reader embeds. Glyphs outside U+0020-007E,
+  U+00A0-024F, U+02B0-02FF, U+0300-036F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-21FF, U+2212, U+25CC, U+FB00-FB06 and U+FFFD were removed;
+  layout features (kerning, ligatures) and hinting are kept. The OFL texts are firmware/assets/fonts/subset/OFL-NotoSerif.txt (Noto Serif, Copyright 2022 The Noto Project Authors) and
+  firmware/assets/fonts/subset/OFL-JetBrainsMono.txt (JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors).
 - pixelarticons v2.4.2 (MIT), Copyright (c) 2019 Gerrit Halfmann. https://github.com/halfmage/pixelarticons
   (release tag v2.4.2, archive sha256 c33e5b14a11607718bb80ff76a553f68ba8ed94472b0aac827fcf8125a75b68e).
   Selected SVGs vendored unmodified in firmware/assets/icons (license text: firmware/assets/icons/LICENSE);

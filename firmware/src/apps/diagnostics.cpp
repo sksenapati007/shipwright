@@ -178,8 +178,8 @@ void Diagnostics::run_tiers() {
     draw();
     gfx::Target t(hal::display::fb());
     // A band that flips each frame so even Fast has something to draw.
-    if (i % 2 == 0) t.fill(16, 712, 448, 36, gfx::Ink::Black);
-    else t.frame(16, 712, 448, 36, 3);
+    if (i % 2 == 0) t.fill(ui::layout::MARGIN, ui::layout::DIAG_BAND_Y, ui::layout::CONTENT_W, ui::layout::DIAG_BAND_H, gfx::Ink::Black);
+    else t.frame(ui::layout::MARGIN, ui::layout::DIAG_BAND_Y, ui::layout::CONTENT_W, ui::layout::DIAG_BAND_H, 3);
     uint32_t ms = 0;
     pol_->on_key();
     pol_->show(kTiers[i], &ms);
@@ -255,15 +255,17 @@ Flow Diagnostics::loop_once() {
 void Diagnostics::draw() {
   using gfx::Font;
   using gfx::Ink;
+  namespace L = ui::layout;
+  const int M = L::MARGIN;
   gfx::Target t(hal::display::fb());
   t.clear();
 
   if (fail_screen_) {
-    t.text(16, 24, "Self-test failed", Font::Bold);
-    t.hline(16, 58, gfx::W - 32, 2);
-    t.text(16, 80, verdict_.text, Font::Body);
-    t.text(16, 130, fail_switching_ ? "Switching to the other firmware." : "No other bootable firmware.", Font::Small);
-    t.text(16, 156, fail_switching_ ? "The device restarts now." : "Staying on this screen. Press a key.", Font::Small);
+    t.text(M, L::DIAG_FAIL_TOP, "Self-test failed", Font::Bold);
+    t.hline(M, L::DIAG_FAIL_TOP + 34, L::CONTENT_W, 2);
+    t.text(M, L::DIAG_FAIL_TOP + 56, verdict_.text, Font::Body);
+    t.text(M, L::DIAG_FAIL_TOP + 106, fail_switching_ ? "Switching to the other firmware." : "No other bootable firmware.", Font::Small);
+    t.text(M, L::DIAG_FAIL_TOP + 132, fail_switching_ ? "The device restarts now." : "Staying on this screen. Press a key.", Font::Small);
     return;
   }
 
@@ -273,10 +275,10 @@ void Diagnostics::draw() {
   sysui::top_bar(chrome, "Diagnostics");
   sysui::hint_bar(chrome, "back", "", "", "");
 
-  int y = ui::chrome::TOP_H + 8;
-  const int step = 24, vx = 128;
+  int y = L::TOP_H + L::DIAG_TOP;
+  const int step = L::DIAG_STEP, vx = L::DIAG_VALUE_X;
   auto row = [&](const char* label, const char* value) {
-    t.text(16, y, label, Font::Small);
+    t.text(M, y, label, Font::Small);
     t.text(vx, y, value, Font::Small);
     y += step;
   };
@@ -317,42 +319,42 @@ void Diagnostics::draw() {
   row("Self-test", buf);
 
   y += 8;
-  t.hline(16, y, gfx::W - 32, 1);
-  y += 12;
-  t.text(16, y, "Key tester", Font::Bold);
-  y += 34;
+  t.hline(M, y, L::CONTENT_W, 1);
+  y += L::DIAG_RULE_GAP;
+  t.text(M, y, "Key tester", Font::Bold);
+  y += L::DIAG_HEAD_STEP;
   // Two rows of boxes: the four front keys, then the two side keys and Power.
   const uint8_t down = shown_mask_;
-  const int bw = 100, bh = 52, gap = 12;
+  const int bw = L::DIAG_KEY_W, bh = L::DIAG_KEY_H, gap = L::DIAG_KEY_GAP;
   for (int i = 0; i < 7; i++) {
     const int col = i < 4 ? i : i - 4;
-    const int bx = 16 + col * (bw + gap), by = y + (i < 4 ? 0 : bh + gap);
+    const int bx = M + col * (bw + gap), by = y + (i < 4 ? 0 : bh + gap);
     const bool on = (down & kKeys[i].bit) != 0;
     if (on) t.fill(bx, by, bw, bh, Ink::Black);
     else t.frame(bx, by, bw, bh, 2);
     const int tw = t.text_width(kKeys[i].label, Font::Body);
-    t.text(bx + (bw - tw) / 2, by + (bh - t.line_h(Font::Body)) / 2, kKeys[i].label, Font::Body,
+    t.text(bx + L::center(bw, tw), by + L::center(bh, t.line_h(Font::Body)), kKeys[i].label, Font::Body,
            on ? Ink::White : Ink::Black);
   }
-  y += 2 * (bh + gap) + 4;
+  y += 2 * (bh + gap) + L::DIAG_KEY_AFTER;
   if (have_event_) snprintf(buf, sizeof buf, "Last: %s%s", key_name(last_event_.key), last_event_.held ? " (held)" : "");
   else snprintf(buf, sizeof buf, "Last: none");
-  t.text(16, y, buf, Font::Small);
-  y += 36;
+  t.text(M, y, buf, Font::Small);
+  y += L::DIAG_LAST_STEP;
 
-  t.hline(16, y, gfx::W - 32, 1);
-  y += 12;
-  t.text(16, y, "Refresh tiers", Font::Bold);
-  y += 34;
+  t.hline(M, y, L::CONTENT_W, 1);
+  y += L::DIAG_RULE_GAP;
+  t.text(M, y, "Refresh tiers", Font::Bold);
+  y += L::DIAG_HEAD_STEP;
   if (tiers_done_) {
     for (int i = 0; i < 4; i++) {
       snprintf(buf, sizeof buf, "%lu ms", (unsigned long)tier_ms_[i]);
-      t.text(16, y, mode_name(i), Font::Small);
+      t.text(M, y, mode_name(i), Font::Small);
       t.text(vx, y, buf, Font::Small);
       y += step;
     }
   } else {
-    t.text(16, y, "Hold Ok to time each refresh tier", Font::Small);
+    t.text(M, y, "Hold Ok to time each refresh tier", Font::Small);
   }
 }
 
@@ -369,15 +371,15 @@ void draw_cal_pattern(int variant, const char* title) {
   using gfx::Ink;
   gfx::Target t(hal::display::fb());
   t.clear();
-  t.text(16, 12, title, Font::Bold);
-  t.hline(16, 46, gfx::W - 32, 2);
-  t.text(16, 60, "The quick brown fox jumps over the lazy dog.", Font::Small);
-  t.text(16, 88, "0123456789  ABCDEFGHIJKLM  nopqrstuvwxyz", Font::Body);
-  for (int i = 0; i < 10; i++) t.hline(16, 140 + i * 6, gfx::W - 32, 1);
+  t.text(ui::layout::MARGIN, 12, title, Font::Bold);
+  t.hline(ui::layout::MARGIN, 46, ui::layout::CONTENT_W, 2);
+  t.text(ui::layout::MARGIN, 60, "The quick brown fox jumps over the lazy dog.", Font::Small);
+  t.text(ui::layout::MARGIN, 88, "0123456789  ABCDEFGHIJKLM  nopqrstuvwxyz", Font::Body);
+  for (int i = 0; i < 10; i++) t.hline(ui::layout::MARGIN, 140 + i * 6, ui::layout::CONTENT_W, 1);
   const int cell = 24;
   for (int r = 0; r < 4; r++)
-    for (int col = 0; col < (gfx::W - 32) / cell; col++)
-      if (((r + col + variant) & 1) == 0) t.fill(16 + col * cell, 220 + r * cell, cell, cell, Ink::Black);
+    for (int col = 0; col < ui::layout::CONTENT_W / cell; col++)
+      if (((r + col + variant) & 1) == 0) t.fill(ui::layout::MARGIN + col * cell, 220 + r * cell, cell, cell, Ink::Black);
 }
 
 }  // namespace
@@ -470,21 +472,21 @@ void Calibration::draw(ui::Canvas& c) {
   sysui::hint_bar(chrome, stage_ == Stage::Intro ? "cancel" : "back", stage_ == Stage::Intro ? "start" : "done", "", "");
   int y = ui::chrome::TOP_H + 20;
   if (stage_ == Stage::Intro) {
-    t.text(16, y, "This times each refresh tier, then shows a", Font::Small);
-    t.text(16, y + 24, "sample drawn with fast updates.", Font::Small);
-    t.text(16, y + 64, "Answer Sharp? Yes only if the sample is as", Font::Small);
-    t.text(16, y + 88, "crisp as the earlier frames. No keeps the", Font::Small);
-    t.text(16, y + 112, "safe default.", Font::Small);
-    t.text(16, y + 160, "Ok starts (about 20 seconds). Back cancels.", Font::Small);
+    t.text(ui::layout::MARGIN, y, "This times each refresh tier, then shows a", Font::Small);
+    t.text(ui::layout::MARGIN, y + 24, "sample drawn with fast updates.", Font::Small);
+    t.text(ui::layout::MARGIN, y + 64, "Answer Sharp? Yes only if the sample is as", Font::Small);
+    t.text(ui::layout::MARGIN, y + 88, "crisp as the earlier frames. No keeps the", Font::Small);
+    t.text(ui::layout::MARGIN, y + 112, "safe default.", Font::Small);
+    t.text(ui::layout::MARGIN, y + 160, "Ok starts (about 20 seconds). Back cancels.", Font::Small);
   } else {
-    t.text(16, y, msg_, Font::Body);
+    t.text(ui::layout::MARGIN, y, msg_, Font::Body);
     char buf[48];
     for (int i = 0; i < 4; i++) {
       snprintf(buf, sizeof buf, "%lu ms", (unsigned long)ms_[i]);
-      t.text(16, y + 56 + i * 28, mode_name(i), Font::Small);
+      t.text(ui::layout::MARGIN, y + 56 + i * 28, mode_name(i), Font::Small);
       t.text(128, y + 56 + i * 28, buf, Font::Small);
     }
-    t.text(16, y + 200, "Ok or Back to leave.", Font::Small);
+    t.text(ui::layout::MARGIN, y + 200, "Ok or Back to leave.", Font::Small);
   }
 }
 

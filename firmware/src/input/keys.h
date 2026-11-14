@@ -41,4 +41,16 @@ class Keys {
 
 Key key_from_bit(uint8_t bit);
 
+// Button remap (settings keys.layout). Applied in the mapping layer only: Keys::poll remaps the raw mask, so every
+// screen sees logical keys. default = identity; swap_sides = Prev/Next swapped; left_handed = also Left/Right swapped.
+enum class Layout : uint8_t { Default, SwapSides, LeftHanded };
+void set_layout(Layout l);
+Layout layout();
+Layout layout_from_string(const char* s);  // unknown/null -> Default
+const char* layout_name(Layout l);
+// Logical key produced by a physical button, and the physical slot that produces a logical key (the swap is its
+// own inverse, so both are the same map). The hint bar draws the label of logical key K at slot_for(K).
+Key remap(Key physical);
+Key slot_for(Key logical);
+
 }  // namespace input

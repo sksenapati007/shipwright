@@ -3,9 +3,9 @@
 
 #include <string.h>
 
-#include "gfx/fonts/NotoSans14Font.h"
-#include "gfx/fonts/NotoSans20BoldFont.h"
-#include "gfx/fonts/NotoSans20Font.h"
+#include "gfx/fonts/JetBrains16Font.h"
+#include "gfx/fonts/JetBrains20BoldFont.h"
+#include "gfx/fonts/JetBrains20Font.h"
 
 namespace ui {
 namespace fu = freeink::ui;
@@ -204,9 +204,9 @@ static fu::Orientation orientation() {
 }
 
 Canvas::Canvas(uint8_t* fb) : fb_(fb), t_(fb, gfx::NATIVE_W, gfx::NATIVE_H, gfx::NATIVE_STRIDE, orientation()) {
-  t_.setFont(fu::FONT_SLOT_SMALL, fu::kNotoSans14Font);
-  t_.setFont(fu::FONT_SLOT_BODY, fu::kNotoSans20Font);
-  t_.setFont(fu::FONT_SLOT_TITLE, fu::kNotoSans20BoldFont);
+  t_.setFont(fu::FONT_SLOT_SMALL, fu::kJetBrains16Font);
+  t_.setFont(fu::FONT_SLOT_BODY, fu::kJetBrains20Font);
+  t_.setFont(fu::FONT_SLOT_TITLE, fu::kJetBrains20BoldFont);
   dev_.width = gfx::W;
   dev_.height = gfx::H;
   dev_.hasTouch = false;

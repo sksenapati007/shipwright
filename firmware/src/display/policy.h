@@ -10,6 +10,7 @@ namespace display {
 struct Config {
   bool fast = true;                 // settings disp.fast; false = Fast is served as FastSafe, tuning off
   int clean_every = 8;              // settings disp.clean_every, 1..30
+  bool invert = false;              // settings display.invert: the whole frame is inverted at present time (this class is the single choke point)
 };
 
 enum class Result : uint8_t {
@@ -57,6 +58,7 @@ class Policy {
   bool apply_tuning(const uint8_t* blob, size_t n);
 
  private:
+  Result show_inner(hal::display::Mode requested, uint32_t* busy_ms);
   bool do_show(hal::display::Mode m, uint32_t* busy);
   void check_busy(hal::display::Mode m, uint32_t busy);
   void disable_tuning(const char* why);
@@ -73,6 +75,7 @@ class Policy {
   const char* reason_ = "";
   hal::display::Mode last_mode_ = hal::display::Mode::Deep;
   bool last_window_ = false;
+  bool inverted_on_panel_ = false;  // the frame the panel (and hal prev()) holds is inverted
 };
 
 }  // namespace display

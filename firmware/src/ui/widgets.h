@@ -43,7 +43,7 @@ void draw_hand(gfx::Target& t, int x, int y, int width, const char* cards);
 // ---------------- 2. FreeInkUI wrappers ----------------
 
 // A DisplayTarget over a native framebuffer with the Shipwright fonts bound to the SDK slot convention
-// (0 small 14 px, 1 body 20 px, 2 title 20 px bold), plus the matching DeviceContext.
+// (small 16 px, body 20 px Medium, title 20 px Bold, JetBrains Mono), plus the matching DeviceContext.
 class Canvas {
  public:
   explicit Canvas(uint8_t* native_fb);

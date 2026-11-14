@@ -25,6 +25,7 @@ void run(uint8_t mask, uint32_t ms) {
 }  // namespace
 
 void setUp() {
+  set_layout(Layout::Default);
   k = Keys();
   T = 1000;
   ev.clear();
@@ -150,6 +151,69 @@ void test_sampling_is_rate_limited() {
   TEST_ASSERT_EQUAL(0, (int)ev.size());
 }
 
+// ---------------- layouts ----------------
+static Key press_one(uint8_t mask) {
+  ev.clear();
+  k = Keys();
+  run(0, 50);
+  run(mask, 100);
+  run(0, 100);
+  return ev.size() == 1 ? ev[0].key : Key::None;
+}
+void test_layout_default_identity() {
+  set_layout(Layout::Default);
+  TEST_ASSERT_EQUAL((int)Key::Prev, (int)press_one(16));
+  TEST_ASSERT_EQUAL((int)Key::Next, (int)press_one(32));
+  TEST_ASSERT_EQUAL((int)Key::Left, (int)press_one(4));
+  TEST_ASSERT_EQUAL((int)Key::Right, (int)press_one(8));
+  TEST_ASSERT_EQUAL((int)Key::Left, (int)slot_for(Key::Left));
+}
+void test_layout_swap_sides() {
+  set_layout(Layout::SwapSides);
+  TEST_ASSERT_EQUAL((int)Key::Next, (int)press_one(16));
+  TEST_ASSERT_EQUAL((int)Key::Prev, (int)press_one(32));
+  TEST_ASSERT_EQUAL((int)Key::Left, (int)press_one(4));
+  TEST_ASSERT_EQUAL((int)Key::Right, (int)press_one(8));
+  TEST_ASSERT_EQUAL((int)Key::Back, (int)press_one(1));
+  TEST_ASSERT_EQUAL((int)Key::Ok, (int)press_one(2));
+  TEST_ASSERT_EQUAL((int)Key::Power, (int)press_one(64));
+  TEST_ASSERT_EQUAL((int)Key::Next, (int)slot_for(Key::Prev));
+  TEST_ASSERT_EQUAL((int)Key::Left, (int)slot_for(Key::Left));
+  set_layout(Layout::Default);
+}
+void test_layout_left_handed() {
+  set_layout(Layout::LeftHanded);
+  TEST_ASSERT_EQUAL((int)Key::Next, (int)press_one(16));
+  TEST_ASSERT_EQUAL((int)Key::Prev, (int)press_one(32));
+  TEST_ASSERT_EQUAL((int)Key::Right, (int)press_one(4));
+  TEST_ASSERT_EQUAL((int)Key::Left, (int)press_one(8));
+  TEST_ASSERT_EQUAL((int)Key::Back, (int)press_one(1));
+  TEST_ASSERT_EQUAL((int)Key::Ok, (int)press_one(2));
+  TEST_ASSERT_EQUAL((int)Key::Right, (int)slot_for(Key::Left));
+  TEST_ASSERT_EQUAL((int)Key::Left, (int)slot_for(Key::Right));
+  set_layout(Layout::Default);
+}
+void test_layout_hold_follows_remap() {
+  set_layout(Layout::SwapSides);
+  k = Keys();
+  run(0, 50);
+  run(16, 700);
+  TEST_ASSERT_EQUAL(1, (int)ev.size());
+  TEST_ASSERT_EQUAL((int)Key::Next, (int)ev[0].key);
+  TEST_ASSERT_TRUE(ev[0].held);
+  set_layout(Layout::Default);
+}
+void test_layout_strings() {
+  TEST_ASSERT_EQUAL((int)Layout::Default, (int)layout_from_string("default"));
+  TEST_ASSERT_EQUAL((int)Layout::Default, (int)layout_from_string(nullptr));
+  TEST_ASSERT_EQUAL((int)Layout::Default, (int)layout_from_string("bogus"));
+  TEST_ASSERT_EQUAL((int)Layout::SwapSides, (int)layout_from_string("swap_sides"));
+  TEST_ASSERT_EQUAL((int)Layout::LeftHanded, (int)layout_from_string("left_handed"));
+  TEST_ASSERT_EQUAL_STRING("left_handed", layout_name(Layout::LeftHanded));
+  TEST_ASSERT_EQUAL_STRING("swap_sides", layout_name(Layout::SwapSides));
+  TEST_ASSERT_EQUAL_STRING("default", layout_name(Layout::Default));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_bounce_under_30ms_ignored);
@@ -163,5 +227,10 @@ int main(int, char**) {
   RUN_TEST(test_power_short_press);
   RUN_TEST(test_power_wake_hold_ignored_until_release);
   RUN_TEST(test_sampling_is_rate_limited);
+  RUN_TEST(test_layout_default_identity);
+  RUN_TEST(test_layout_swap_sides);
+  RUN_TEST(test_layout_left_handed);
+  RUN_TEST(test_layout_hold_follows_remap);
+  RUN_TEST(test_layout_strings);
   return UNITY_END();
 }

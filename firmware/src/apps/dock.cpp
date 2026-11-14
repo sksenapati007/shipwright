@@ -332,51 +332,46 @@ void item_sub(const Item& it, char* out, size_t cap) {
 
 void draw_empty(Painter& pt, const ui::chrome::Rect& r) {
   const bool card = hal::fs::mounted();
-  const char* l1 = card ? "No catalogue yet" : "No SD card";
-  const char* l2 = card ? "Choose Refresh to download it." : "Insert a card to use the Dock.";
-  pt.text(ui::chrome::MARGIN, r.y + 24, l1, Font::LargeBold);
-  pt.text(ui::chrome::MARGIN, r.y + 24 + pt.line_h(Font::LargeBold) + 10, l2, Font::Body);
+  sysui::draw_note(pt, r, nullptr, card ? "No catalogue yet" : "No SD card",
+                   card ? "Choose Refresh to download it." : "Insert a card to use the Dock.");
 }
 
 void draw_busy(Painter& pt, const ui::chrome::Rect& r) {
-  const int y = r.y + r.h / 3;
-  pt.text(ui::chrome::MARGIN, y, g_busy1, Font::LargeBold);
-  pt.text(ui::chrome::MARGIN, y + pt.line_h(Font::LargeBold) + 10, g_busy2, Font::Body);
+  sysui::draw_note(pt, r, nullptr, g_busy1, g_busy2);
 }
 
 void draw_detail(Painter& pt, const ui::chrome::Rect& r) {
+  namespace L = ui::layout;
   const Item& it = g_cat.items[g_item];
-  const int m = ui::chrome::MARGIN;
-  int y = r.y + 18;
-  sysui::draw_icon_ink(pt.target(), m, y, item_icon(it), false, 2);
-  const int tx = m + gfx::ICON_PX_2X + 16;
+  int y = r.y + L::DETAIL_TOP;
+  sysui::draw_icon_ink(pt.target(), L::MARGIN, y, item_icon(it), false, 2);
+  const int tx = L::MARGIN + L::ICON_PX_2X + L::DETAIL_ICON_GAP;
   char buf[96];
-  pt.fit(it.title, Font::LargeBold, gfx::W - m - tx, buf, sizeof buf);
+  pt.fit(it.title, Font::LargeBold, L::RIGHT_X - tx, buf, sizeof buf);
   pt.text(tx, y, buf, Font::LargeBold);
   if (it.author[0]) {
     char by[96];
     snprintf(by, sizeof by, "by %s", it.author);
-    pt.fit(by, Font::Small, gfx::W - m - tx, buf, sizeof buf);
-    pt.text(tx, y + pt.line_h(Font::LargeBold) + 4, buf, Font::Small);
+    pt.fit(by, Font::Small, L::RIGHT_X - tx, buf, sizeof buf);
+    pt.text(tx, y + pt.line_h(Font::LargeBold) + L::DETAIL_TITLE_GAP, buf, Font::Small);
   }
-  y += gfx::ICON_PX_2X + 22;
+  y += L::ICON_PX_2X + L::DETAIL_BELOW_ICON;
   char sub[96];
   item_sub(it, sub, sizeof sub);
-  pt.text(m, y, sub, Font::BodyBold);
-  y += pt.line_h(Font::BodyBold) + 8;
-  pt.target().fill(m, y, gfx::W - 2 * m, 1, gfx::Ink::Black);
-  y += 14;
-  if (it.summary[0]) y = sysui::draw_para(pt, m, y, gfx::W - 2 * m, it.summary);
+  pt.text(L::MARGIN, y, sub, Font::BodyBold);
+  y += pt.line_h(Font::BodyBold) + L::DETAIL_RULE_GAP;
+  pt.target().fill(L::MARGIN, y, L::CONTENT_W, L::RULE_H, gfx::Ink::Black);
+  y += L::DETAIL_AFTER_RULE;
+  if (it.summary[0]) y = sysui::draw_para(pt, L::MARGIN, y, L::CONTENT_W, it.summary);
   // Install button, bottom of the content area.
   const net::dock::State st = net::dock::state_of(it);
   const char* label = net::dock::needs_newer_os(it) ? "Unavailable" : st == net::dock::State::Update ? "Update" : st == net::dock::State::Installed ? "Reinstall" : "Install";
-  const int bh = 52, by = r.y + r.h - bh - 16, bw = gfx::W - 2 * m;
+  const int bh = L::BUTTON_H, by = r.y + r.h - bh - L::BUTTON_BOTTOM, bw = L::CONTENT_W;
   const bool live = !net::dock::needs_newer_os(it);
-  if (live) pt.target().fill(m, by, bw, bh, gfx::Ink::Black);
-  else pt.target().frame(m, by, bw, bh, 2);
-  const int lw = pt.text_width(label, Font::BodyBold);
-  const int ly = by + (bh - pt.line_h(Font::BodyBold)) / 2;
-  pt.text(m + (bw - lw) / 2, ly, label, Font::BodyBold, live ? gfx::Ink::White : gfx::Ink::Black);
+  if (live) pt.target().fill(L::MARGIN, by, bw, bh, gfx::Ink::Black);
+  else pt.target().frame(L::MARGIN, by, bw, bh, L::BUTTON_FRAME);
+  pt.text_centered(L::MARGIN + bw / 2, by + L::center(bh, pt.line_h(Font::BodyBold)), label, Font::BodyBold,
+                   live ? gfx::Ink::White : gfx::Ink::Black);
 }
 
 void draw() {
@@ -424,7 +419,7 @@ void draw() {
         row.selected = i == g_sel;
         row.rule = true;
         // keep the "Refresh" row at the bottom of the list, not floating in the empty-state text
-        const int yy = g_ncats ? y : y + (i == g_ncats ? r.h - sysui::ROW1_H - 8 : 0);
+        const int yy = g_ncats ? y : y + (i == g_ncats ? r.h - ui::layout::ROW1_H - ui::layout::RIGHT_GAP : 0);
         sysui::draw_row(pt, yy, row);
         y += sysui::ROW1_H;
       }

@@ -65,13 +65,9 @@ UsbDrive::Result UsbDrive::tick() {
 
 // Chrome frame (the shell screen draws this; build() below is the flow-layout form kept for tests and fallbacks).
 void draw_usbdrive(const UsbDrive& u) {
-  using ui::chrome::Font;
   ui::chrome::Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "USB drive");
-  const ui::chrome::Rect c = ui::chrome::Painter::content_rect();
-  const int x = ui::chrome::MARGIN, w = gfx::W - 2 * ui::chrome::MARGIN;
-  int y = c.y + 28;
   const char* heading = "";
   const char* l1 = "";
   const char* l2 = "";
@@ -96,12 +92,7 @@ void draw_usbdrive(const UsbDrive& u) {
       sysui::hint_bar(p, "back", "back", "", "");
       break;
   }
-  sysui::draw_icon_ink(p.target(), x, y, "usb", false, 2);
-  y += gfx::ICON_PX_2X + 20;
-  y = sysui::draw_para(p, x, y, w, heading, Font::LargeBold) + 10;
-  const char* const lines[3] = {l1, l2, l3};
-  for (const char* l : lines)
-    if (l[0]) y = sysui::draw_para(p, x, y, w, l, Font::Body) + 6;
+  sysui::draw_note(p, ui::chrome::Painter::content_rect(), "usb", heading, l1, l2, l3);
 }
 
 void UsbDrive::build(ui::DisplayList& dl) const {
