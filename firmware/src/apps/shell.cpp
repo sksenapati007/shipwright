@@ -247,6 +247,10 @@ void boot_draw() {
 
 // ---- quiet wake (8L) ----
 bool quiet_cancel_hook() { return (hal::input::raw() & hal::input::Power) != 0; }
+int quiet_local_date(int64_t utc) {
+  const timeutil::Civil c = timeutil::civil_from_unix(timeutil::local_time(load_tz(), utc));
+  return c.year * 10000 + c.month * 100 + c.day;
+}
 int quiet_local_hour(int64_t utc) { return timeutil::civil_from_unix(timeutil::local_time(load_tz(), utc)).hour; }
 bool quiet_autojoin(uint32_t ms) { return apps::wifi::autojoin(ms); }
 int64_t utc_now() { return hal::clock::rtc_ok() ? (int64_t)hal::clock::now() : 0; }
@@ -623,7 +627,7 @@ static display::Config load_config_quiet() {
 }
 
 Flow boot() {
-  sys::quietwake::set_hooks({quiet_autojoin, quiet_local_hour, quiet_cancel_hook});
+  sys::quietwake::set_hooks({quiet_autojoin, quiet_local_hour, quiet_cancel_hook, quiet_local_date});
   lua::api::set_autojoin([]() { return apps::wifi::autojoin(); });
   book_reader::register_builtin_entries();
   library_set_open_handler([](const char* path) { return book_reader::open(path); });

@@ -33,20 +33,30 @@ struct Item {
 struct NvsItem {
   std::string ns, key, val;
 };
+// One weather city (Phase 9.8): name, lat, lon and nothing else (the search text "q" of /data/cities.json is not kept).
+struct City {
+  std::string name;  // 1..kCityNameMax printable ASCII
+  double lat = 0, lon = 0;
+};
+constexpr int kCityMax = 5;
+constexpr size_t kCityNameMax = 48;
 struct Parsed {
   std::vector<Item> settings;
   std::vector<NvsItem> nvs;
+  std::vector<City> cities;  // "cities":[{"name","lat","lon"}] (1..5); only when has_cities
+  bool has_cities = false;   // false: an old backup, the city list on the card stays as it is
 };
 
 // Checks the file bytes. Order: too_large (size), not_json (syntax of the whole document), then the first schema /
 // key / value problem in document order. `out` (optional) receives the normalised content on success.
 Err validate(const char* text, size_t n, Parsed* out);
-// Settings keys then "nvs:<ns>.<key>" entries, comma separated (what the vectors file lists as `keys`).
+// Settings keys then "nvs:<ns>.<key>" entries then "cities" (when present), comma separated (what the vectors file lists as `keys`).
 std::string keys_line(const Parsed& p);
 
 // The current whitelisted settings and display timings as backup JSON (always passes validate()).
 std::string build(const char* created);
-// Merges a validated file into settings (saved) and NVS. False when the settings file cannot be written.
+// Merges a validated file into settings (saved) and NVS; a city list is written to /data/cities.json (atomic) and
+// weather.cur is clamped into the list that is then on the card. False when the settings file cannot be written.
 bool apply(const Parsed& p);
 
 // "YYYYMMDD-HHMM" of a local unix time (out >= 14 bytes).

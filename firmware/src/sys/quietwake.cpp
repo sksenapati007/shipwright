@@ -25,6 +25,8 @@
 #include "sys/safemode.h"
 #include "sys/secrets.h"
 #include "sys/settings.h"
+#include "sys/quotes.h"
+#include "sys/timeutil.h"
 #include "sys/watchdog.h"
 
 namespace lua::api {
@@ -37,7 +39,7 @@ namespace {
 
 constexpr const char* kNs = "sw";
 constexpr size_t kGhBodyMax = budget::LOCK_GITHUB_BODY_MAX;  // search response (six issues are about 30 KB)
-Hooks g_hooks = {nullptr, nullptr, nullptr};
+Hooks g_hooks = {nullptr, nullptr, nullptr, nullptr};
 
 int64_t kv_i64(const char* key) {
   char v[24];
@@ -56,7 +58,7 @@ struct ModeDef {
   const char* key;
   const char* label;
 };
-const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"smart", "Smart"},    {"timeweather", "Time & weather"}, {"todo", "Todo list"},
+const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"smart", "Smart"},    {"timeweather", "Time & weather"}, {"thought", "Thought of the day"}, {"todo", "Todo list"},
                                {"reminders", "Reminders"}, {"github", "GitHub issues"}, {"weather", "Weather"},
                                {"news", "News headlines"}, {"book", "Current book"}};
 
@@ -294,6 +296,42 @@ bool footer_offline_at_wake(Mode m, int64_t now) {
   if (!is_live(m)) return false;
   return last_offline() || skip_now(now) != Skip::None;
 }
+// ---------------------------------------------------------------- the Thought page
+int local_date_key(int64_t utc) {
+  if (utc <= 0) return 0;
+  if (g_hooks.local_date) return g_hooks.local_date(utc);
+  int64_t off_s = 0;
+  const int lm = local_minute_of_day(utc);
+  if (lm >= 0) {
+    const int um = (int)(((utc / 60) % 1440 + 1440) % 1440);
+    const int diff = (((lm - um + 600) % 1440) + 1440) % 1440 - 600;  // [-10:00, +14:00)
+    off_s = (int64_t)diff * 60;
+  }
+  const timeutil::Civil c = timeutil::civil_from_unix(utc + off_s);
+  return sys::quotes::date_key(c.year, c.month, c.day);
+}
+int64_t thought_next_due(int64_t now) {
+  const int lm = local_minute_of_day(now);
+  int64_t due;
+  if (lm >= 0) due = now + (int64_t)(1440 - lm) * 60 - now % 60;
+  else due = now - ((now % 86400) + 86400) % 86400 + 86400;  // no hook: UTC midnight
+  due += kThoughtAfterMidnightS;
+  // A daylight saving change makes the day 23 or 25 hours long: step until the local time at `due` is just after midnight.
+  for (int i = 0; i < 3 && lm >= 0; i++) {
+    const int l2 = local_minute_of_day(due);
+    if (l2 < 0 || (l2 >= 1 && l2 <= 30)) break;
+    if (l2 >= 1380) due += (int64_t)(1440 - l2 + 2) * 60;  // still before midnight
+    else due -= (int64_t)(l2 - 2) * 60;                    // too long after it (l2 == 0 gets the 2 minutes)
+  }
+  return due;
+}
+Pause thought_pause() {
+  if (!hal::clock::rtc_ok()) return Pause::None;
+  if (sys::safemode::active()) return Pause::SafeMode;
+  if (battery_blocks_wakes()) return Pause::LowBattery;
+  return Pause::None;
+}
+
 const char* skip_text(Skip s) {
   switch (s) {
     case Skip::LowBattery: return "low battery";
@@ -306,7 +344,7 @@ const char* skip_text(Skip s) {
 }
 
 void set_hooks(const Hooks& h) { g_hooks = h; }
-void reset() { g_hooks = Hooks{nullptr, nullptr, nullptr}; }
+void reset() { g_hooks = Hooks{}; }
 
 // ---------------------------------------------------------------- scheduling
 bool pending(int64_t now) {
@@ -335,15 +373,16 @@ bool battery_blocks_wakes() {
 bool arm_next(int64_t now) {
   const Mode m = mode();
   const int iv = interval_min(m);
-  if (iv <= 0 || !hal::clock::rtc_ok() || sys::safemode::active() || battery_blocks_wakes()) {
+  const bool th = m == Mode::Thought;  // one wake per day, after local midnight
+  if ((iv <= 0 && !th) || !hal::clock::rtc_ok() || sys::safemode::active() || battery_blocks_wakes()) {
     hal::kv::del(kNs, "lk_next");
     return false;
   }
   const bool clk = is_clock_like(m);
   const int64_t span = (int64_t)iv * 60;
   const int64_t last = kv_i64("lk_try");
-  int64_t due = clk ? clock_next_due(now) : last > 0 ? last + span : now + kMinDelayS;
-  if (!clk) {
+  int64_t due = th ? thought_next_due(now) : clk ? clock_next_due(now) : last > 0 ? last + span : now + kMinDelayS;
+  if (!clk && !th) {
     if (due > now + span) due = now + span;  // the clock moved back
     if (quiet_hours_enabled() && g_hooks.local_hour) {
       // ponytail: walks forward in 15 minute steps until the quiet window is over (a window can last 23 h), upgrade path: compute the end directly.
@@ -585,7 +624,7 @@ Result refresh(Mode m, int64_t now) {
   }
   sys::watchdog::feed();
   sys::perf::Boost boost;
-  bool ok = false;
+  bool ok = false, quote_ok = false;
   if (cancelled()) {
     r.cancelled = true;
     return r;
@@ -610,11 +649,16 @@ Result refresh(Mode m, int64_t now) {
         }
         default: break;
       }
+      // Thought of the day: the one online quote of the local day rides on this session (never a session of its own).
+      if ((m == Mode::Smart || m == Mode::TimeWeather) && !cancelled()) {
+        sys::watchdog::feed();
+        quote_ok = sys::quotes::fetch_if_due(local_date_key(now)) == sys::quotes::Fetch::Ok;
+      }
     }
     sys::radio::wifi_release();
   }
   if (cancelled()) r.cancelled = true;
-  r.fetched = ok;
+  r.fetched = ok || quote_ok;  // a new quote changes the page like new weather does
   r.offline = !ok;
   if (!r.cancelled) set_last_offline(!ok);
   return r;

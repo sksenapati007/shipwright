@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <set>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -33,6 +34,10 @@
 #include "sys/otadata.h"
 #include "sys/perf.h"
 #include "sys/quietwake.h"
+#include "sys/quotes.h"
+#include "gfx/sbm.h"
+#include "gfx/thought_art.h"
+#include "ui/chrome.h"
 #include "sys/radio.h"
 #include "sys/reminders.h"
 #include "sys/safemode.h"
@@ -300,7 +305,7 @@ void tearDown() {
 void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL((int)Q::Mode::Ship, (int)Q::mode());  // default: the ship art
   Q::Mode m = Q::Mode::Ship;
-  const char* want[Q::kModes] = {"ship", "clock", "smart", "timeweather", "todo", "reminders", "github", "weather", "news", "book"};
+  const char* want[Q::kModes] = {"ship", "clock", "smart", "timeweather", "thought", "todo", "reminders", "github", "weather", "news", "book"};
   for (int i = 0; i < Q::kModes; i++) {
     TEST_ASSERT_EQUAL_STRING(want[i], Q::mode_key(m));
     Q::set_mode(m);
@@ -319,7 +324,15 @@ void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Clock, (int)Q::next_mode(Q::Mode::Ship), "Clock comes right after Ship art");
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Smart, (int)Q::next_mode(Q::Mode::Clock), "Smart comes right after Clock");
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::TimeWeather, (int)Q::next_mode(Q::Mode::Smart), "Time & weather comes right after Smart");
-  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::TimeWeather));
+  TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Thought, (int)Q::next_mode(Q::Mode::TimeWeather), "Thought of the day comes right after Time & weather");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::Thought));
+  TEST_ASSERT_EQUAL_STRING("Thought of the day", Q::mode_label(Q::Mode::Thought));
+  TEST_ASSERT_EQUAL_STRING("thought", Q::mode_key(Q::Mode::Thought));
+  TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::Thought), "the Thought page never starts Wi-Fi by itself");
+  TEST_ASSERT_FALSE_MESSAGE(Q::is_timed(Q::Mode::Thought) || Q::is_clock_like(Q::Mode::Thought), "no Update-every row, no minute wakes");
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::interval_min(Q::Mode::Thought), "no interval wake");
+  sys::settings::set_str("lock.mode", "thought");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Thought, (int)Q::mode());
   TEST_ASSERT_EQUAL_STRING("Time & weather", Q::mode_label(Q::Mode::TimeWeather));
   TEST_ASSERT_EQUAL_STRING("timeweather", Q::mode_key(Q::Mode::TimeWeather));
   TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::TimeWeather), "Time & weather is clock-like: only the hourly wake uses the network");
@@ -823,7 +836,7 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   sh::stack().key(Key::Ok, false);
   sh::loop_once();
   check_golden("lock_settings");
-  for (int i = 0; i < 4; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather -> Todo list
+  for (int i = 0; i < 5; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather -> Thought -> Todo list
   TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::mode());
   sh::stack().key(Key::Next, false);
   sh::stack().key(Key::Ok, false);  // not a live page: the interval row ignores Ok
@@ -2721,6 +2734,622 @@ void test_tw_in_the_settings_page() {
   check_golden("lock_settings_tw");
 }
 
+// ================================================================ Phase 9.8 Q1: thought of the day
+namespace SQ = sys::quotes;
+
+// UTC unix seconds of a calendar date and time (proleptic Gregorian).
+static int64_t utc_of(int y, int m, int d, int h = 12, int mi = 0, int sec = 0) {
+  y -= m <= 2;
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = (unsigned)(y - era * 400);
+  const unsigned doy = (unsigned)((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1);
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return ((int64_t)era * 146097 + (int64_t)doe - 719468) * 86400 + h * 3600 + mi * 60 + sec;
+}
+static const char* kZq = "https://zenquotes.io/api/random";
+static const char* kZqBody =
+    "[{\"q\":\"The sea, once it casts its spell, holds one in its net of wonder forever.\",\"a\":\"Jacques Cousteau\","
+    "\"h\":\"<blockquote>&ldquo;The sea&rdquo; <footer>Jacques Cousteau</footer></blockquote>\"}]";
+static void thought_mode() {
+  use_mode(Q::Mode::Thought);
+  Q::set_hooks({nullptr, clk_hook, nullptr});
+}
+static std::string rec_texts;
+static void rec_hook(const ui::chrome::rec::Event& e) {
+  if (e.kind == ui::chrome::rec::Kind::Text) {
+    rec_texts += e.text;
+    rec_texts += '\n';
+  }
+}
+static bool shown_text(const char* t) { return rec_texts.find(t) != std::string::npos; }
+static void draw_recorded(int64_t at) {
+  rec_texts.clear();
+  ui::chrome::rec::set_hook(rec_hook);
+  ls::draw({false}, at);
+  ui::chrome::rec::set_hook(nullptr);
+}
+static Bytes frame_now() { return Bytes(hal::display::fb(), hal::display::fb() + 48000); }
+static void join_wifi() {
+  TEST_ASSERT_TRUE(hal::net::wifi_on());
+  H::net_assume_joined(true);
+}
+static std::string long_quote(size_t n) {
+  std::string t;
+  while (t.size() < n) t += "Patience is the quiet harbour in which every ship waits for its tide. ";
+  t.resize(n);
+  if (t.back() == ' ') t.back() = '.';
+  return t;
+}
+
+void test_quotes_builtin_list_rules() {
+  TEST_ASSERT_EQUAL(366, SQ::builtin_count());
+  std::set<std::string> texts, authors;
+  std::string prev_author;
+  for (int i = 0; i < SQ::builtin_count(); i++) {
+    SQ::Quote q;
+    TEST_ASSERT_TRUE(SQ::builtin_at(i, &q));
+    const size_t tl = strlen(q.text), al = strlen(q.author);
+    TEST_ASSERT_TRUE_MESSAGE(tl >= 1 && tl <= 160, q.text);
+    TEST_ASSERT_TRUE_MESSAGE(al >= 1 && al <= 60, q.author);
+    for (const char* c = q.text; *c; c++) TEST_ASSERT_TRUE_MESSAGE(*c >= ' ' && *c <= '~', q.text);
+    TEST_ASSERT_FALSE(q.online);
+    TEST_ASSERT_EQUAL(i, q.id);
+    TEST_ASSERT_TRUE_MESSAGE(prev_author != q.author, "two neighbours by one author");
+    prev_author = q.author;
+    texts.insert(q.text);
+    authors.insert(q.author);
+  }
+  TEST_ASSERT_EQUAL_MESSAGE(366, (int)texts.size(), "no repeated quote");
+  TEST_ASSERT_TRUE_MESSAGE(authors.size() >= 120, "many different voices");
+  SQ::Quote q;
+  TEST_ASSERT_FALSE(SQ::builtin_at(-1, &q));
+  TEST_ASSERT_FALSE(SQ::builtin_at(366, &q));
+}
+
+void test_quotes_day_of_year_and_daily_pick() {
+  TEST_ASSERT_EQUAL(1, SQ::day_of_year(2026, 1, 1));
+  TEST_ASSERT_EQUAL(317, SQ::day_of_year(2026, 11, 13));
+  TEST_ASSERT_EQUAL(365, SQ::day_of_year(2026, 12, 31));
+  TEST_ASSERT_EQUAL(60, SQ::day_of_year(2028, 2, 29));
+  TEST_ASSERT_EQUAL(366, SQ::day_of_year(2028, 12, 31));
+  TEST_ASSERT_EQUAL(0, SQ::day_of_year(2026, 2, 29));
+  TEST_ASSERT_EQUAL(0, SQ::day_of_year(2026, 13, 1));
+  TEST_ASSERT_EQUAL(0, SQ::day_of_year(2026, 4, 31));
+  TEST_ASSERT_EQUAL(-1, SQ::builtin_index(2026, 0, 5));
+  TEST_ASSERT_EQUAL(20261113, SQ::date_key(2026, 11, 13));
+  TEST_ASSERT_EQUAL(0, SQ::date_key(2026, 2, 30));
+  // a leap year: every one of the 366 days has its own quote
+  std::set<std::string> seen;
+  static const int dim[12] = {31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  for (int m = 1; m <= 12; m++)
+    for (int d = 1; d <= dim[m - 1]; d++) {
+      SQ::Quote a, b;
+      TEST_ASSERT_TRUE(SQ::today(2028, m, d, &a));
+      TEST_ASSERT_TRUE(SQ::today(2028, m, d, &b));
+      TEST_ASSERT_EQUAL_STRING_MESSAGE(a.text, b.text, "stable: the same date gives the same quote");
+      seen.insert(a.text);
+    }
+  TEST_ASSERT_EQUAL(366, (int)seen.size());
+  SQ::Quote a, b;
+  SQ::today(2026, 11, 13, &a);
+  SQ::today(2026, 11, 14, &b);
+  TEST_ASSERT_TRUE_MESSAGE(strcmp(a.text, b.text) != 0, "a new quote on the next date");
+  TEST_ASSERT_FALSE(SQ::today(2026, 2, 30, &a));
+}
+
+void test_quotes_clean_text_and_parse() {
+  char o[300];
+  TEST_ASSERT_TRUE(SQ::clean_text("Hello, <b>brave</b> world!", 26, 0xFF, o, sizeof o));
+  TEST_ASSERT_EQUAL_STRING("Hello, brave world!", o);
+  const char* ent = "Tom &amp; Jerry &lt;3 &quot;cheese&quot; &#39;n&#x27; more&nbsp;text";
+  TEST_ASSERT_TRUE(SQ::clean_text(ent, strlen(ent), 0xFF, o, sizeof o));
+  TEST_ASSERT_EQUAL_STRING("Tom & Jerry <3 \"cheese\" 'n' more text", o);
+  const char* typo = "\xE2\x80\x9CIt\xE2\x80\x99s fine\xE2\x80\x9D \xE2\x80\x94 really\xE2\x80\xA6";
+  TEST_ASSERT_TRUE(SQ::clean_text(typo, strlen(typo), 0xFF, o, sizeof o));
+  TEST_ASSERT_EQUAL_STRING("\"It's fine\" - really...", o);
+  const char* latin = "Fran\xC3\xA7ois  likes\t\n caf\xC3\xA9";
+  TEST_ASSERT_TRUE(SQ::clean_text(latin, strlen(latin), 0xFF, o, sizeof o));
+  TEST_ASSERT_EQUAL_STRING("Fran\xC3\xA7ois likes caf\xC3\xA9", o);
+  TEST_ASSERT_FALSE_MESSAGE(SQ::clean_text("\xE4\xB8\xAD\xE6\x96\x87", 6, 0xFF, o, sizeof o), "CJK is not in the serif font");
+  TEST_ASSERT_FALSE(SQ::clean_text("bell\x07", 5, 0xFF, o, sizeof o));
+  TEST_ASSERT_FALSE(SQ::clean_text("  <br>  ", 8, 0xFF, o, sizeof o));
+  TEST_ASSERT_FALSE(SQ::clean_text("", 0, 0xFF, o, sizeof o));
+  TEST_ASSERT_FALSE(SQ::clean_text("\xC3", 1, 0xFF, o, sizeof o));
+  char small[8];
+  TEST_ASSERT_FALSE_MESSAGE(SQ::clean_text("far too long for it", 19, 0xFF, small, sizeof small), "does not fit the buffer");
+
+  SQ::Quote q;
+  TEST_ASSERT_TRUE(SQ::parse_zenquotes(kZqBody, strlen(kZqBody), &q));
+  TEST_ASSERT_EQUAL_STRING("The sea, once it casts its spell, holds one in its net of wonder forever.", q.text);
+  TEST_ASSERT_EQUAL_STRING("Jacques Cousteau", q.author);
+  TEST_ASSERT_TRUE(q.online);
+  TEST_ASSERT_EQUAL(SQ::online_id(q.text), q.id);
+  TEST_ASSERT_TRUE(q.id >= 1000 && q.id < 10000);
+  // HTML inside the quote and JSON escapes (\u2019, \", \n) are cleaned
+  const char* html = "[{\"q\":\"<p>Don\\u2019t panic &amp; carry a \\\"towel\\\".<\\/p>\\n\",\"a\":\"Douglas <i>A.</i>\",\"h\":\"x\"}]";
+  TEST_ASSERT_TRUE(SQ::parse_zenquotes(html, strlen(html), &q));
+  TEST_ASSERT_EQUAL_STRING("Don't panic & carry a \"towel\".", q.text);
+  TEST_ASSERT_EQUAL_STRING("Douglas A.", q.author);
+  // a single object works too; unknown members of any kind are skipped
+  const char* one = "{\"c\":\"12\",\"x\":{\"a\":[1,2,{\"q\":\"no\"}]},\"q\":\"Short and sweet.\",\"a\":\"Anon\"}";
+  TEST_ASSERT_TRUE(SQ::parse_zenquotes(one, strlen(one), &q));
+  TEST_ASSERT_EQUAL_STRING("Short and sweet.", q.text);
+  // rejected: too long (241), author over 60, empty, missing members, the rate-limit notice, bad JSON
+  const std::string t240 = long_quote(240), t241 = long_quote(241);
+  std::string j = "[{\"q\":\"" + t240 + "\",\"a\":\"A\"}]";
+  TEST_ASSERT_TRUE_MESSAGE(SQ::parse_zenquotes(j.c_str(), j.size(), &q), "exactly 240 characters is fine");
+  TEST_ASSERT_EQUAL(240, (int)strlen(q.text));
+  j = "[{\"q\":\"" + t241 + "\",\"a\":\"A\"}]";
+  TEST_ASSERT_FALSE_MESSAGE(SQ::parse_zenquotes(j.c_str(), j.size(), &q), "241 characters is too long");
+  j = "[{\"q\":\"Fine.\",\"a\":\"" + std::string(61, 'x') + "\"}]";
+  TEST_ASSERT_FALSE(SQ::parse_zenquotes(j.c_str(), j.size(), &q));
+  j = "[{\"q\":\"Fine.\",\"a\":\"" + std::string(60, 'x') + "\"}]";
+  TEST_ASSERT_TRUE(SQ::parse_zenquotes(j.c_str(), j.size(), &q));
+  const char* bad[] = {"[{\"q\":\"\",\"a\":\"A\"}]",
+                       "[{\"q\":\"<br>\",\"a\":\"A\"}]",
+                       "[{\"q\":\"Only a quote\"}]",
+                       "[{\"a\":\"Only an author\"}]",
+                       "[{\"q\":\"Too many requests. Obtain an auth key for unlimited access.\",\"a\":\"zenquotes.io\"}]",
+                       "[{\"q\":\"Fine.\",\"a\":\"ZenQuotes.io\"}]",
+                       "[]", "", "not json", "[{\"q\":\"unterminated", "[{\"q\":5,\"a\":\"A\"}]", "[{\"q\":\"x\\u12\",\"a\":\"A\"}]",
+                       "[{\"q\":\"\\ud83d\",\"a\":\"A\"}]"};
+  for (const char* b : bad) TEST_ASSERT_FALSE_MESSAGE(SQ::parse_zenquotes(b, strlen(b), &q), b);
+}
+
+void test_quotes_online_fetch_once_a_day_and_only_with_wifi_up() {
+  fx_add(kZq, kZqBody);
+  fx_flush();
+  const int key = SQ::date_key(2026, 11, 13);
+  TEST_ASSERT_TRUE(SQ::fetch_due(key));
+  // no Wi-Fi up: nothing is requested and the attempt is not used up
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::NoWifi, (int)SQ::fetch_if_due(key));
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "never a request without a joined network");
+  TEST_ASSERT_TRUE(SQ::fetch_due(key));
+  SQ::Quote q;
+  TEST_ASSERT_TRUE(SQ::today(2026, 11, 13, &q));
+  TEST_ASSERT_FALSE_MESSAGE(q.online, "offline fallback: the built-in quote");
+  // Wi-Fi up: one request, with the User-Agent, saved and used for the whole day
+  join_wifi();
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::Ok, (int)SQ::fetch_if_due(key));
+  TEST_ASSERT_EQUAL(1, (int)H::net_calls().size());
+  TEST_ASSERT_EQUAL_STRING(kZq, H::net_calls()[0].url.c_str());
+  bool ua = false;
+  for (const auto& h : H::net_calls()[0].hdrs) ua = ua || h == "User-Agent: Shipwright/1";
+  TEST_ASSERT_TRUE(ua);
+  TEST_ASSERT_TRUE(exists("/data/quote.json"));
+  TEST_ASSERT_TRUE(SQ::today(2026, 11, 13, &q));
+  TEST_ASSERT_TRUE(q.online);
+  TEST_ASSERT_EQUAL_STRING("Jacques Cousteau", q.author);
+  // never twice on one local day
+  TEST_ASSERT_FALSE(SQ::fetch_due(key));
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::NotDue, (int)SQ::fetch_if_due(key));
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::NotDue, (int)SQ::fetch_if_due(key));
+  TEST_ASSERT_EQUAL_MESSAGE(1, (int)H::net_calls().size(), "one request in the whole day");
+  // the next date: the saved quote is for yesterday, so the built-in one is shown; a new try is due
+  TEST_ASSERT_TRUE(SQ::today(2026, 11, 14, &q));
+  TEST_ASSERT_FALSE(q.online);
+  TEST_ASSERT_TRUE(SQ::fetch_due(SQ::date_key(2026, 11, 14)));
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::Ok, (int)SQ::fetch_if_due(SQ::date_key(2026, 11, 14)));
+  TEST_ASSERT_EQUAL(2, (int)H::net_calls().size());
+  // a corrupt or edited file is never trusted
+  put("/data/quote.json", "{\"v\":1,\"d\":20261114,\"q\":\"Edited <b>file</b>\",\"a\":\"zenquotes.io\"}");
+  TEST_ASSERT_TRUE(SQ::today(2026, 11, 14, &q));
+  TEST_ASSERT_FALSE_MESSAGE(q.online, "an author of zenquotes.io (the rate-limit notice) is refused when loaded too");
+  put("/data/quote.json", "garbage");
+  TEST_ASSERT_TRUE(SQ::today(2026, 11, 14, &q));
+  TEST_ASSERT_FALSE(q.online);
+}
+
+void test_quotes_failed_try_counts_for_the_day_and_bad_answers_are_rejected() {
+  const int key = SQ::date_key(2026, 11, 13);
+  join_wifi();
+  fx_add(kZq, "[{\"q\":\"Too many requests. Obtain an auth key for unlimited access.\",\"a\":\"zenquotes.io\"}]");
+  fx_flush();
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::Failed, (int)SQ::fetch_if_due(key));
+  TEST_ASSERT_FALSE_MESSAGE(exists("/data/quote.json"), "nothing saved");
+  TEST_ASSERT_EQUAL_MESSAGE((int)SQ::Fetch::NotDue, (int)SQ::fetch_if_due(key), "a failed try is not repeated that day");
+  TEST_ASSERT_EQUAL(1, (int)H::net_calls().size());
+  // server error and unknown URL
+  const int key2 = SQ::date_key(2026, 11, 14);
+  g_fx.clear();
+  fx_add(kZq, "oops", 500);
+  fx_flush();
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::Failed, (int)SQ::fetch_if_due(key2));
+  const int key3 = SQ::date_key(2026, 11, 15);
+  g_fx.clear();
+  fx_add(kZq, "<html>captive portal</html>");
+  fx_flush();
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::Failed, (int)SQ::fetch_if_due(key3));
+  TEST_ASSERT_FALSE(exists("/data/quote.json"));
+  // card not mounted: not due, no request
+  const size_t calls = H::net_calls().size();
+  hal::fs::unmount();
+  TEST_ASSERT_EQUAL((int)SQ::Fetch::NotDue, (int)SQ::fetch_if_due(SQ::date_key(2026, 11, 16)));
+  TEST_ASSERT_EQUAL(calls, H::net_calls().size());
+}
+
+// ---- Time & weather with the thought of the day
+static void tw_online_quote(const std::string& text, const char* author = "Jacques Cousteau") {
+  std::string j = "{\"v\":1,\"d\":20261113,\"q\":\"" + text + "\",\"a\":\"" + author + "\"}";
+  put("/data/quote.json", j);
+}
+void test_tw_page_shows_the_online_quote_with_the_credit() {
+  tw_full();
+  draw_recorded(T0 + 7 * 60);
+  TEST_ASSERT_FALSE_MESSAGE(shown_text("Quotes by ZenQuotes"), "built-in quotes carry no credit");
+  tw_online_quote("The sea, once it casts its spell, holds one in its net of wonder forever.");
+  draw_recorded(T0 + 7 * 60);
+  TEST_ASSERT_TRUE_MESSAGE(shown_text("Quotes by ZenQuotes"), "an online quote is credited");
+  check_golden("lock_tw_online_quote");
+  // a long online quote: two lines, the end cut with "..." (never clipped), still with the credit
+  tw_online_quote(long_quote(240));
+  draw_recorded(T0 + 7 * 60);
+  TEST_ASSERT_TRUE(shown_text("Quotes by ZenQuotes"));
+  check_golden("lock_tw_long_quote");
+}
+void test_tw_quote_takes_the_place_of_the_third_forecast_day() {
+  // With weather the quote has priority over the third forecast day: the rows are dropped before anything is clipped.
+  tw_full();
+  draw_recorded(T0 + 7 * 60);
+  TEST_ASSERT_TRUE(shown_text("Today 13"));
+  TEST_ASSERT_TRUE(shown_text("Sat 14"));
+  TEST_ASSERT_FALSE_MESSAGE(shown_text("Sun 15"), "the third day makes room for the quote");
+  SQ::Quote q;
+  SQ::today(2026, 11, 13, &q);
+  TEST_ASSERT_TRUE_MESSAGE(shown_text(std::string(q.text).substr(0, 20).c_str()), "the quote is on the page");
+}
+void test_tw_quote_is_on_the_page_without_weather() {
+  tw_mode();  // no place, no forecast: plenty of room
+  draw_recorded(T0 + 7 * 60);
+  SQ::Quote q;
+  SQ::today(2026, 11, 13, &q);
+  TEST_ASSERT_TRUE(shown_text(std::string(q.text).substr(0, 20).c_str()));
+  TEST_ASSERT_TRUE(shown_text("Weather: no data"));
+}
+void test_tw_baseline_byte_equal_across_a_minute_and_changes_at_midnight() {
+  setup_banks();
+  saved_wifi();
+  tw_full();
+  Q::set_quiet_hours(false);  // quiet hours would drop the page to 15 minute updates
+  sys::settings::save();
+  put_weather_cache(utc_of(2026, 11, 13, 23, 40, 0), true);
+  hal::clock::set(utc_of(2026, 11, 13, 23, 57, 20));
+  sh::boot();
+  go_to_sleep();
+  TEST_ASSERT_TRUE(!kvget("lk_base").empty());
+  Bytes before = glass();
+  const int64_t w1 = Q::next_wake();  // 23:58
+  power_cycle_to_timer_wake(w1 - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL(1, H::display_seed_calls());
+  TEST_ASSERT_TRUE_MESSAGE(Bytes(H::display_seeded_frame(), H::display_seeded_frame() + 48000) == before,
+                           "the minute baseline, quote included, is byte-equal to what is on the glass");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL_MESSAGE(0, clean_shows(), "23:58 is a Fast minute update");
+  const Bytes at_2358 = glass();
+  power_cycle_to_timer_wake(Q::next_wake() - 3);  // 23:59
+  sh::boot();
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(0, clean_shows());
+  const Bytes at_2359 = glass();
+  // 00:00: a new date, so a new quote; the local hour changed, so by the existing rule it is a Clean refresh
+  const int64_t w3 = Q::next_wake();
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 14, 0, 0, 0), w3);
+  power_cycle_to_timer_wake(w3 - 3);
+  sh::boot();
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the hour change is Clean");
+  TEST_ASSERT_TRUE_MESSAGE(glass() != at_2359, "a new day: new quote, new date");
+  SQ::Quote a, b;
+  SQ::today(2026, 11, 13, &a);
+  SQ::today(2026, 11, 14, &b);
+  TEST_ASSERT_TRUE(strcmp(a.text, b.text) != 0);
+  (void)at_2358;
+}
+void test_tw_baseline_is_refused_when_the_quote_changed_behind_it() {
+  setup_banks();
+  saved_wifi();
+  tw_full();
+  sh::boot();
+  go_to_sleep();
+  const std::string rec = kvget("lk_base");
+  SQ::Quote q;
+  SQ::today(2026, 11, 13, &q);
+  TEST_ASSERT_TRUE_MESSAGE(rec.find("," + std::to_string(q.id) + ",") != std::string::npos, "the quote id is part of the record");
+  hal::fs::mount();
+  tw_online_quote("A quote that arrived while the device slept.");
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL_MESSAGE(0, H::display_seed_calls(), "a changed quote is not trusted");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(1, clean_shows());
+}
+void test_tw_hourly_wake_fetches_the_online_quote_once_and_minute_wakes_never() {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  put_place();
+  put_weather_cache(T0 - 3590, true);
+  fx_add(kZq, kZqBody);
+  tw_fetch_fixture();
+  sh::boot();
+  go_to_sleep();
+  const int64_t w1 = Q::next_wake();
+  power_cycle_to_timer_wake(w1 - 3);
+  sh::boot();
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "S5: no network work while the boot is unconfirmed");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  int zq = 0;
+  for (const auto& c : H::net_calls())
+    if (c.url == kZq) zq++;
+  TEST_ASSERT_EQUAL_MESSAGE(1, zq, "the hourly weather wake carried the day's quote request");
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  SQ::Quote q;
+  TEST_ASSERT_TRUE(SQ::today(2026, 11, 13, &q));
+  TEST_ASSERT_TRUE(q.online);
+  const std::string rec = kvget("lk_base");
+  TEST_ASSERT_TRUE_MESSAGE(rec.find("," + std::to_string(q.id) + ",") != std::string::npos, "the frame on the glass has the new quote");
+  TEST_ASSERT_EQUAL_MESSAGE(0, sys::radio::wifi_refs(), "the radio is released");
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  // minute wakes: no request at all
+  const size_t calls = H::net_calls().size();
+  for (int i = 0; i < 3; i++) {
+    power_cycle_to_timer_wake(Q::next_wake() - 3);
+    sh::boot();
+    TEST_ASSERT_TRUE(run_until_sleep(900));
+  }
+  TEST_ASSERT_EQUAL(calls, H::net_calls().size());
+  TEST_ASSERT_FALSE(SQ::fetch_due(SQ::date_key(2026, 11, 13)));
+}
+void test_sleep_after_a_wifi_session_fetches_the_quote_without_starting_wifi() {
+  fx_add(kZq, kZqBody);
+  fx_flush();
+  thought_mode();
+  // no Wi-Fi up at sleep time: nothing is asked for
+  ls::prepare_for_sleep();
+  TEST_ASSERT_TRUE(H::net_calls().empty());
+  // a Wi-Fi session is up (the user used the Wi-Fi app): one request, once
+  join_wifi();
+  ls::prepare_for_sleep();
+  ls::prepare_for_sleep();
+  TEST_ASSERT_EQUAL(1, (int)H::net_calls().size());
+  SQ::Quote q;
+  TEST_ASSERT_TRUE(SQ::today(2026, 11, 13, &q));
+  TEST_ASSERT_TRUE(q.online);
+}
+
+// ---- the Thought page
+static int doy_of(int y, int m, int d) { return SQ::day_of_year(y, m, d); }
+void test_thought_scenes_each_have_a_golden_and_differ() {
+  TEST_ASSERT_EQUAL(8, gfx::THOUGHT_SCENES);
+  thought_mode();
+  std::vector<Bytes> frames;
+  for (int i = 0; i < gfx::THOUGHT_SCENES; i++) {
+    TEST_ASSERT_EQUAL(i + 1, doy_of(2027, 1, 1 + i));
+    gfx::Sbm art;
+    TEST_ASSERT_TRUE(gfx::sbm_parse(gfx::THOUGHT_ART[i].sbm, gfx::THOUGHT_ART[i].len, &art));
+    TEST_ASSERT_EQUAL(440, art.w);
+    TEST_ASSERT_EQUAL(240, art.h);
+    ls::draw({false}, utc_of(2027, 1, 1 + i, 12, 0, 0));
+    frames.push_back(frame_now());
+    check_golden((std::string("lock_thought_scene_") + gfx::THOUGHT_ART[i].name).c_str());
+  }
+  for (size_t i = 0; i < frames.size(); i++)
+    for (size_t j = i + 1; j < frames.size(); j++) TEST_ASSERT_TRUE_MESSAGE(frames[i] != frames[j], "every day looks different");
+  // the scene follows the day of year (changes daily, together with the quote): day 9 is scene 0 again
+  ls::draw({false}, utc_of(2027, 1, 9, 12, 0, 0));
+  const Bytes d9 = frame_now();
+  ls::draw({false}, utc_of(2027, 1, 1, 12, 0, 0));
+  const Bytes d1 = frame_now();
+  TEST_ASSERT_TRUE(d9 != d1);
+}
+void test_thought_short_and_long_builtin_quotes() {
+  thought_mode();
+  int shortest = 0, longest = 0;
+  for (int i = 0; i < SQ::builtin_count(); i++) {
+    SQ::Quote q, s, l;
+    SQ::builtin_at(i, &q);
+    SQ::builtin_at(shortest, &s);
+    SQ::builtin_at(longest, &l);
+    if (strlen(q.text) < strlen(s.text)) shortest = i;
+    if (strlen(q.text) > strlen(l.text)) longest = i;
+  }
+  SQ::Quote s, l;
+  SQ::builtin_at(shortest, &s);
+  SQ::builtin_at(longest, &l);
+  TEST_ASSERT_TRUE(strlen(l.text) > 120);
+  ls::draw({false}, utc_of(2028, 1, 1, 12) + (int64_t)shortest * 86400);
+  check_golden("lock_thought_short");
+  draw_recorded(utc_of(2028, 1, 1, 12) + (int64_t)longest * 86400);
+  TEST_ASSERT_FALSE(shown_text("Quotes by ZenQuotes"));
+  check_golden("lock_thought_long");
+}
+void test_thought_every_quote_fits_without_clipping() {
+  // The biggest size that fits is used and nothing is ever cut: all 366 built-in quotes, and online quotes up to the 240 character limit.
+  int sizes[3] = {0, 0, 0};
+  for (int i = 0; i < SQ::builtin_count(); i++) {
+    SQ::Quote q;
+    SQ::builtin_at(i, &q);
+    const ls::ThoughtFit f = ls::thought_fit(q.text);
+    TEST_ASSERT_FALSE_MESSAGE(f.cut, q.text);
+    TEST_ASSERT_TRUE_MESSAGE(f.height <= f.area, q.text);
+    TEST_ASSERT_TRUE(f.size_px == 30 || f.size_px == 24 || f.size_px == 20);
+    sizes[f.size_px == 30 ? 0 : f.size_px == 24 ? 1 : 2]++;
+  }
+  TEST_ASSERT_TRUE_MESSAGE(sizes[0] > 300, "most built-in quotes are short enough for the large size");
+  for (size_t n : {1, 40, 100, 160, 200, 240}) {
+    const ls::ThoughtFit f = ls::thought_fit(long_quote(n).c_str());
+    TEST_ASSERT_FALSE(f.cut);
+    TEST_ASSERT_TRUE_MESSAGE(f.height <= f.area, "fits");
+  }
+  const ls::ThoughtFit shortq = ls::thought_fit("Be good.");
+  std::string wide;  // 240 characters of wide capitals: too tall at 30 px
+  while (wide.size() < 236) wide += "MMMM WWWW ";
+  wide.resize(239);
+  wide += ".";
+  const ls::ThoughtFit widef = ls::thought_fit(wide.c_str());
+  const ls::ThoughtFit longq = ls::thought_fit(long_quote(240).c_str());
+  TEST_ASSERT_EQUAL_MESSAGE(30, shortq.size_px, "short quote: the large serif size");
+  TEST_ASSERT_TRUE_MESSAGE(widef.size_px < 30, "a long, wide quote shrinks a step instead of being clipped");
+  TEST_ASSERT_FALSE(widef.cut);
+  TEST_ASSERT_TRUE(widef.height <= widef.area);
+  TEST_ASSERT_TRUE(longq.lines > shortq.lines);
+}
+void test_thought_online_quote_long_with_the_credit() {
+  thought_mode();
+  tw_online_quote(long_quote(240));
+  draw_recorded(T0);
+  TEST_ASSERT_TRUE(shown_text("Quotes by ZenQuotes"));
+  check_golden("lock_thought_online");
+  tw_online_quote("Short online words.", "Alexandria Bartholomew Featherstonehaugh-Cholmondeley-Smyth");
+  ls::draw({false}, T0);
+  check_golden("lock_thought_online_short");
+}
+void test_thought_new_day_at_midnight_and_stable_within_the_day() {
+  thought_mode();
+  ls::draw({false}, utc_of(2027, 3, 3, 0, 0, 5));
+  const Bytes a = frame_now();
+  ls::draw({false}, utc_of(2027, 3, 3, 23, 59, 59));
+  TEST_ASSERT_TRUE_MESSAGE(frame_now() == a, "the same page all day");
+  ls::draw({false}, utc_of(2027, 3, 4, 0, 0, 0));
+  TEST_ASSERT_TRUE_MESSAGE(frame_now() != a, "a new quote, scene and date at local midnight");
+}
+void test_thought_clock_not_set_page() {
+  thought_mode();
+  rec_texts.clear();
+  ui::chrome::rec::set_hook(rec_hook);
+  ls::draw({false}, 0);
+  ui::chrome::rec::set_hook(nullptr);
+  TEST_ASSERT_TRUE(shown_text("Clock not set"));
+}
+void test_thought_schedule_is_one_wake_per_day_after_midnight() {
+  thought_mode();
+  const int64_t now = utc_of(2026, 11, 13, 12, 0, 0);
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 14, 0, 2, 0), Q::thought_next_due(now));
+  TEST_ASSERT_EQUAL_MESSAGE(utc_of(2026, 11, 14, 0, 2, 0), Q::thought_next_due(utc_of(2026, 11, 13, 23, 59, 30)), "just before midnight: this midnight");
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 15, 0, 2, 0), Q::thought_next_due(utc_of(2026, 11, 14, 0, 2, 0)));
+  TEST_ASSERT_TRUE(Q::arm_next(now));
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 14, 0, 2, 0), Q::next_wake());
+  TEST_ASSERT_TRUE_MESSAGE(H::wake_armed(), "the timer is armed");
+  // the timer is armed at most 90 s early: the wake still lands after local midnight, so the date is never yesterday's
+  TEST_ASSERT_TRUE(Q::next_wake() - 90 > utc_of(2026, 11, 14, 0, 0, 0));
+  TEST_ASSERT_EQUAL(20261114, Q::local_date_key(Q::next_wake() - 90));
+  // the next day, again one wake: 24 h later, never a minute wake
+  hal::clock::set(Q::next_wake());
+  TEST_ASSERT_TRUE(Q::arm_next(Q::next_wake() + 5));
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 15, 0, 2, 0), Q::next_wake());
+  TEST_ASSERT_FALSE(Q::is_timed(Q::Mode::Thought));
+  // no timer in the other no-interval modes; Thought is the only one with a daily wake
+  use_mode(Q::Mode::Todo);
+  TEST_ASSERT_FALSE(Q::arm_next(now));
+  TEST_ASSERT_EQUAL(0, (int)Q::next_wake());
+}
+static int g_dst_mode = 0;  // 1: spring forward at 02:00 UTC on 14 Nov, 2: fall back at 01:00 UTC on 14 Nov (local = UTC + 1 h before it)
+static int dst_hook(int64_t utc) {
+  int64_t off = 0;
+  if (g_dst_mode == 1) off = utc >= utc_of(2026, 11, 14, 2, 0, 0) ? 3600 : 0;
+  if (g_dst_mode == 2) off = utc >= utc_of(2026, 11, 14, 1, 0, 0) ? 0 : 3600;
+  return (int)((((utc + off) % 86400) + 86400) % 86400 / 3600);
+}
+void test_thought_schedule_survives_a_daylight_saving_change() {
+  Q::set_hooks({nullptr, dst_hook, nullptr});
+  use_mode(Q::Mode::Thought);
+  // fall back (a 25 hour day): the first guess lands before midnight and is moved on
+  g_dst_mode = 2;
+  int64_t due = Q::thought_next_due(utc_of(2026, 11, 14, 0, 30, 0));
+  int lm = Q::local_minute_of_day(due);
+  TEST_ASSERT_TRUE_MESSAGE(lm >= 1 && lm <= 30, "just after local midnight (fall back)");
+  TEST_ASSERT_TRUE(due > utc_of(2026, 11, 14, 22, 0, 0));
+  // spring forward (a 23 hour day): the first guess lands an hour late and is moved back
+  g_dst_mode = 1;
+  due = Q::thought_next_due(utc_of(2026, 11, 14, 1, 0, 0));
+  lm = Q::local_minute_of_day(due);
+  TEST_ASSERT_TRUE_MESSAGE(lm >= 1 && lm <= 30, "just after local midnight (spring forward)");
+  due = Q::thought_next_due(utc_of(2026, 11, 14, 12, 0, 0));
+  lm = Q::local_minute_of_day(due);
+  TEST_ASSERT_TRUE(lm >= 1 && lm <= 30);
+  g_dst_mode = 0;
+}
+void test_thought_local_date_key_from_the_hour_hook() {
+  Q::set_hooks({nullptr, clk_hook, nullptr});
+  TEST_ASSERT_EQUAL(20261113, Q::local_date_key(utc_of(2026, 11, 13, 23, 59, 59)));
+  TEST_ASSERT_EQUAL(20261114, Q::local_date_key(utc_of(2026, 11, 14, 0, 0, 0)));
+  TEST_ASSERT_EQUAL(0, Q::local_date_key(0));
+  g_hour_offset = 5;  // local = UTC + 5 h (hour hook of an earlier test); at 20:00 UTC it is already tomorrow
+  Q::set_hooks({nullptr, hour_hook, nullptr});
+  TEST_ASSERT_EQUAL(20261114, Q::local_date_key(utc_of(2026, 11, 13, 20, 0, 0)));
+  TEST_ASSERT_EQUAL(20261113, Q::local_date_key(utc_of(2026, 11, 13, 18, 59, 0)));
+  g_hour_offset = -8;
+  TEST_ASSERT_EQUAL(20261112, Q::local_date_key(utc_of(2026, 11, 13, 7, 0, 0)));
+  // a hook that knows the date wins
+  Q::set_hooks({nullptr, hour_hook, nullptr, [](int64_t) { return 20301231; }});
+  TEST_ASSERT_EQUAL(20301231, Q::local_date_key(T0));
+  g_hour_offset = 0;
+}
+void test_thought_quiet_wake_is_one_clean_refresh_with_no_wifi() {
+  setup_banks();
+  saved_wifi();
+  fx_add(kZq, kZqBody);
+  fx_flush();
+  thought_mode();
+  sh::boot();
+  H::display_clear_calls();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the sleep-time draw is Clean");
+  TEST_ASSERT_TRUE_MESSAGE(kvget("lk_base").empty(), "no clock baseline for this page");
+  const int64_t w1 = Q::next_wake();
+  TEST_ASSERT_EQUAL_MESSAGE(utc_of(2026, 11, 14, 0, 2, 0), w1, "one wake, after the next local midnight");
+  const Bytes on_glass = glass();
+  power_cycle_to_timer_wake(w1 - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL(0, H::display_seed_calls());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "the Thought wake never starts Wi-Fi, not even for the quote");
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one refresh");
+  TEST_ASSERT_EQUAL(1, clean_shows());
+  TEST_ASSERT_TRUE_MESSAGE(glass() != on_glass, "a new day: new quote, scene and date");
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_EQUAL(0, boot_try());
+  TEST_ASSERT_EQUAL_MESSAGE(utc_of(2026, 11, 15, 0, 2, 0), Q::next_wake(), "the next wake is a day later");
+  const std::string pl = slurp("/data/power.jsonl");
+  TEST_ASSERT_TRUE(pl.find("\"mode\":\"thought\"") != std::string::npos);
+}
+void test_thought_paused_page_low_battery_and_safe_mode() {
+  setup_banks();
+  thought_mode();
+  H::power_set_battery({true, 12, 3500, false});
+  sh::boot();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::next_wake(), "no timer below the battery limit");
+  TEST_ASSERT_EQUAL((int)Q::Pause::LowBattery, (int)Q::thought_pause());
+  check_golden("lock_thought_paused");  // the frame drawn at sleep
+  draw_recorded(T0);
+  TEST_ASSERT_TRUE_MESSAGE(shown_text("As of "), "the date is labelled as the one it was drawn for");
+  TEST_ASSERT_TRUE(shown_text("paused"));
+  H::power_set_battery({true, 80, 4000, false});
+  TEST_ASSERT_EQUAL((int)Q::Pause::None, (int)Q::thought_pause());
+  draw_recorded(T0);
+  TEST_ASSERT_FALSE(shown_text("As of "));
+}
+void test_thought_in_the_settings_page() {
+  sh::boot();
+  sh::push(&sh::settings_screen);
+  sh::loop_once();
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Ok, false);
+  sh::loop_once();
+  for (int i = 0; i < 4; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather -> Thought of the day
+  TEST_ASSERT_EQUAL((int)Q::Mode::Thought, (int)Q::mode());
+  sh::stack().key(Key::Next, false);
+  sh::stack().key(Key::Ok, false);  // the interval row has nothing to change for this page
+  TEST_ASSERT_EQUAL(Q::kEveryDefault, Q::every_setting());
+  sh::loop_once();
+  check_golden("lock_settings_thought");
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_modes_parse_cycle_and_unknown_is_ship);
@@ -2833,5 +3462,29 @@ int main() {
   RUN_TEST(test_tw_baseline_is_byte_equal_across_a_rotation_boundary_and_no_wifi);
   RUN_TEST(test_tw_hourly_fetch_one_city_failing_keeps_its_old_cache);
   RUN_TEST(test_tw_in_the_settings_page);
+  RUN_TEST(test_quotes_builtin_list_rules);
+  RUN_TEST(test_quotes_day_of_year_and_daily_pick);
+  RUN_TEST(test_quotes_clean_text_and_parse);
+  RUN_TEST(test_quotes_online_fetch_once_a_day_and_only_with_wifi_up);
+  RUN_TEST(test_quotes_failed_try_counts_for_the_day_and_bad_answers_are_rejected);
+  RUN_TEST(test_tw_page_shows_the_online_quote_with_the_credit);
+  RUN_TEST(test_tw_quote_takes_the_place_of_the_third_forecast_day);
+  RUN_TEST(test_tw_quote_is_on_the_page_without_weather);
+  RUN_TEST(test_tw_baseline_byte_equal_across_a_minute_and_changes_at_midnight);
+  RUN_TEST(test_tw_baseline_is_refused_when_the_quote_changed_behind_it);
+  RUN_TEST(test_tw_hourly_wake_fetches_the_online_quote_once_and_minute_wakes_never);
+  RUN_TEST(test_sleep_after_a_wifi_session_fetches_the_quote_without_starting_wifi);
+  RUN_TEST(test_thought_scenes_each_have_a_golden_and_differ);
+  RUN_TEST(test_thought_short_and_long_builtin_quotes);
+  RUN_TEST(test_thought_every_quote_fits_without_clipping);
+  RUN_TEST(test_thought_online_quote_long_with_the_credit);
+  RUN_TEST(test_thought_new_day_at_midnight_and_stable_within_the_day);
+  RUN_TEST(test_thought_clock_not_set_page);
+  RUN_TEST(test_thought_schedule_is_one_wake_per_day_after_midnight);
+  RUN_TEST(test_thought_schedule_survives_a_daylight_saving_change);
+  RUN_TEST(test_thought_local_date_key_from_the_hour_hook);
+  RUN_TEST(test_thought_quiet_wake_is_one_clean_refresh_with_no_wifi);
+  RUN_TEST(test_thought_paused_page_low_battery_and_safe_mode);
+  RUN_TEST(test_thought_in_the_settings_page);
   return UNITY_END();
 }

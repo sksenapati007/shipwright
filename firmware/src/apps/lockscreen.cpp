@@ -11,14 +11,21 @@
 #include "apps/settings.h"
 #include "apps/suninfo.h"
 #include "budget.h"
+#include "board.h"
 #include "gfx/digits.h"
 #include "gfx/icons.h"
+#include "gfx/fonts/NotoSans14Font.h"
+#include "gfx/fonts/NotoSerif20Font.h"
+#include "gfx/fonts/NotoSerif24Font.h"
+#include "gfx/fonts/NotoSerif30Font.h"
 #include "gfx/sbm.h"
+#include "gfx/thought_art.h"
 #include "gfx/target.h"
 #include "hal/clock.h"
 #include "hal/display.h"
 #include "hal/fs.h"
 #include "hal/kv.h"
+#include "hal/net.h"
 #include "hal/power.h"
 #include "net/feeds.h"
 #include "net/airquality.h"
@@ -31,6 +38,7 @@
 #include "sys/fsutil.h"
 #include "sys/moon.h"
 #include "sys/quietwake.h"
+#include "sys/quotes.h"
 #include "sys/reminders.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
@@ -156,6 +164,98 @@ void when_text(int64_t due, int64_t now, char* out, size_t cap) {
   else if (c.year == tm.year && c.month == tm.month && c.day == tm.day) snprintf(out, cap, "Tomorrow %s", hm);
   else snprintf(out, cap, "%s %d %s %s", kDays[c.weekday % 7], c.day, kMonths[(c.month + 11) % 12], hm);
 }
+
+// ---------------------------------------------------------------- quotes (Phase 9.8 Q1)
+// The Painter has the JetBrains Mono slots only. The quote uses its own DisplayTarget over the same framebuffer with Noto Sans 14 (the
+// small quote line of Time & weather) and Noto Serif 20 / 24 / 30 (the Thought page), the same orientation as the Painter.
+namespace fu = freeink::ui;
+enum AltFont : int { kSans14 = 0, kSerif20 = 1, kSerif24 = 2, kSerif30 = 3 };
+class Alt {
+ public:
+  explicit Alt(uint8_t* fb)
+      : dt_(fb, gfx::NATIVE_W, gfx::NATIVE_H, gfx::NATIVE_STRIDE,
+            board::UI_ORIENTATION == board::UiOrientation::Portrait ? fu::Orientation::Portrait : fu::Orientation::PortraitInverted) {
+    dt_.setFont(kSans14, fu::kNotoSans14Font);
+    dt_.setFont(kSerif20, fu::kNotoSerif20Font);
+    dt_.setFont(kSerif24, fu::kNotoSerif24Font);
+    dt_.setFont(kSerif30, fu::kNotoSerif30Font);
+  }
+  int width(const char* s, int f) const { return dt_.measureText((fu::FontId)f, s, fu::TextStyle{}).width; }
+  int line_h(int f) const { return dt_.lineHeight((fu::FontId)f); }
+  void draw(int x, int y, const char* s, int f) {
+    fu::TextStyle st;
+    st.font = (fu::FontId)f;
+    st.color = fu::Color::Black;
+    const int w = width(s, f);
+    dt_.text(fu::Rect{(int16_t)x, (int16_t)y, (int16_t)(w + 2), (int16_t)line_h(f)}, s, st);
+    ui::chrome::rec::emit_text(ui::chrome::rec::Align::Left, x, ui::chrome::rec::Box{x, y, w, line_h(f), true}, s);  // tests only
+  }
+  void draw_centered(int cx, int y, const char* s, int f) { draw(cx - width(s, f) / 2, y, s, f); }
+  void draw_right(int rx, int y, const char* s, int f) { draw(rx - width(s, f), y, s, f); }
+
+ private:
+  fu::DisplayTarget dt_;
+};
+
+constexpr int kQuoteLineCap = 260;
+constexpr int kQuoteMaxLines = 14;
+// Longest prefix of s that fits in w, cut at a UTF-8 boundary, with "..." (out holds cap bytes).
+void alt_fit(const Alt& a, int f, const char* s, int w, char* out, size_t cap) {
+  if (out != s) snprintf(out, cap, "%s", s);
+  if (a.width(out, f) <= w) return;
+  size_t len = strlen(out);
+  while (len > 0) {
+    len--;
+    while (len > 0 && ((unsigned char)out[len] & 0xC0) == 0x80) len--;
+    char tmp[kQuoteLineCap];
+    snprintf(tmp, sizeof tmp, "%.*s...", (int)len, out);
+    if (a.width(tmp, f) <= w) {
+      snprintf(out, cap, "%s", tmp);
+      return;
+    }
+  }
+  out[0] = 0;
+}
+// Word wrap into at most max_lines lines of width w; the last line is cut with "..." when text is left over. *cut tells whether it was.
+int alt_wrap(const Alt& a, int f, const char* text, int w, int max_lines, char (*out)[kQuoteLineCap], bool* cut) {
+  const char* r = text;
+  int count = 0;
+  *cut = false;
+  while (*r && count < max_lines && count < kQuoteMaxLines) {
+    while (*r == ' ') r++;
+    if (!*r) break;
+    const char* start = r;
+    size_t ll = 0;
+    const char* q = r;
+    for (;;) {
+      const char* e = strchr(q, ' ');
+      const size_t wl = e ? (size_t)(e - q) : strlen(q);
+      char cand[kQuoteLineCap];
+      const int n = snprintf(cand, sizeof cand, "%.*s", (int)((size_t)(q - r) + wl), r);
+      if (n <= 0 || (size_t)n >= sizeof cand) break;
+      if (ll && a.width(cand, f) > w) break;
+      ll = (size_t)n;
+      q += wl;
+      if (!e) break;
+      while (*q == ' ') q++;
+    }
+    const char* next = start + ll;
+    while (*next == ' ') next++;
+    if (*next && count == max_lines - 1) {  // text left over on the last allowed line
+      alt_fit(a, f, start, w, out[count], kQuoteLineCap);
+      *cut = true;
+      count++;
+      break;
+    }
+    snprintf(out[count], kQuoteLineCap, "%.*s", (int)ll, start);
+    if (a.width(out[count], f) > w) alt_fit(a, f, out[count], w, out[count], kQuoteLineCap);  // one word wider than the column
+    count++;
+    r = next;
+  }
+  return count;
+}
+
+bool quote_for(const timeutil::Civil& c, sys::quotes::Quote* q) { return sys::quotes::today(c.year, c.month, c.day, q); }
 
 // ---------------------------------------------------------------- pages. Each returns the data's own timestamp
 // (0 = none yet; `now` for pages with no network).
@@ -394,6 +494,9 @@ struct SmartExtra {
   // Time & weather (Phase 9.7): the city shown. ci = index in the city list (-1: no city has a forecast), rn / rm = "rn/rm" marker
   // (rm = cities with a saved forecast). Part of the saved record, so the baseline redraws the same city after a rotation.
   int ci = -1, rn = 0, rm = 0;
+  // Time & weather (Phase 9.8): id of the thought of the day for the local date of the frame (sys/quotes Quote::id, -1 = none). Part of
+  // the saved record: a quote that changed behind the frame on the glass (a new day, an online quote arriving) refuses the baseline.
+  int qid = -1;
 };
 ClockFrame g_last_clock;
 SmartExtra g_last_extra;
@@ -773,8 +876,50 @@ void render_smart(Painter& p, const ClockFrame& f, SmartExtra* ex) {
 constexpr int kTwTempScale = 9;  // temperature digits about 63 px tall
 constexpr int kTwRowH = 66;      // one forecast row
 
+// The thought of the day at the bottom of Time & weather: a hairline, "quote - author" in at most two lines of Noto Sans 14 (cut with "..."),
+// and the ZenQuotes credit when the quote came from there. quote_block_h() is its height, draw_quote_block() puts it with its bottom
+// edge at `bottom`.
+struct QuoteBlock {
+  char lines[2][kQuoteLineCap];
+  int n = 0;
+  bool credit = false;
+  int h = 0;
+};
+constexpr int kQuoteRuleGap = 8;
+void quote_block(Painter& p, const timeutil::Civil& cv, QuoteBlock* qb) {
+  Alt a(hal::display::fb());
+  sys::quotes::Quote q;
+  qb->n = 0;
+  qb->h = 0;
+  if (!quote_for(cv, &q)) return;
+  char full[kQuoteLineCap * 2];
+  snprintf(full, sizeof full, "%s - %s", q.text, q.author);
+  bool cut = false;
+  qb->n = alt_wrap(a, kSans14, full, L::CONTENT_W, 2, qb->lines, &cut);
+  qb->credit = q.online;
+  qb->h = kQuoteRuleGap + qb->n * a.line_h(kSans14) + (qb->credit ? a.line_h(kSans14) : 0) + 4;
+  (void)p;
+}
+void draw_quote_block(Painter& p, const QuoteBlock& qb, int bottom) {
+  Alt a(hal::display::fb());
+  const int lh = a.line_h(kSans14);
+  int y = bottom - qb.h;
+  p.target().hline(L::MARGIN, y, L::CONTENT_W, 1);
+  y += kQuoteRuleGap;
+  for (int i = 0; i < qb.n; i++, y += lh) a.draw(L::MARGIN, y, qb.lines[i], kSans14);
+  if (qb.credit) a.draw_right(L::RIGHT_X, y, sys::quotes::kCredit, kSans14);
+}
+
 void render_timeweather(Painter& p, const ClockFrame& f, SmartExtra* ex) {
   int y = draw_clock_head(p, f, 0);
+  QuoteBlock qb;
+  {
+    const timeutil::Civil cv = timeutil::civil_from_unix(f.local_min * 60);
+    sys::quotes::Quote q;
+    ex->qid = quote_for(cv, &q) ? q.id : -1;
+    quote_block(p, cv, &qb);
+  }
+  int quote_at = 0;  // bottom edge of the quote block when it is drawn (0 = not drawn)
   net::openmeteo::Weather w;
   bool have_w = false;
   if (ex->ci >= 0) {
@@ -859,7 +1004,17 @@ void render_timeweather(Painter& p, const ClockFrame& f, SmartExtra* ex) {
     p.target().hline(L::MARGIN, y, L::CONTENT_W, 2);
     y += 10;
     const int bottom = content_bottom(p);
-    for (int i = k; i < w.n && i < k + 3; i++) {
+    // The thought of the day has priority over the third forecast day: rows are dropped (never clipped) until quote and rows fit.
+    int rows = w.n - k < 3 ? w.n - k : 3;
+    if (qb.n > 0) {
+      int r = rows;
+      while (r > 0 && y + r * kTwRowH + qb.h > bottom) r--;
+      if (r > 0) {
+        rows = r;
+        quote_at = bottom;
+      }
+    }
+    for (int i = k; i < k + rows; i++) {
       if (y + kTwRowH > bottom) break;
       const net::openmeteo::Day& d = w.days[i];
       int yy = 0, mm = 0, dd = 0;
@@ -885,8 +1040,10 @@ void render_timeweather(Painter& p, const ClockFrame& f, SmartExtra* ex) {
     y += p.line_h(Font::LargeBold) + 12;
     p.text(L::MARGIN, y, "AQI: no data", Font::BodyBold);
     y += p.line_h(Font::BodyBold) + 14;
-    wrap(p, L::MARGIN, y, L::CONTENT_W, "Pick a place in the Weather app. The first update comes with the next hourly wake.", Font::Body, 3);
+    y = wrap(p, L::MARGIN, y, L::CONTENT_W, "Pick a place in the Weather app. The first update comes with the next hourly wake.", Font::Body, 3);
+    if (qb.n > 0 && y + 12 + qb.h <= content_bottom(p)) quote_at = content_bottom(p);
   }
+  if (quote_at) draw_quote_block(p, qb, quote_at);
 
   // footer
   char foot[96];
@@ -932,6 +1089,106 @@ SmartExtra gather_smart(int64_t now) {
   return e;
 }
 
+// ---------------------------------------------------------------- thought of the day (Phase 9.8 Q1)
+// Pixel-art scene on top (gfx/thought_art, scene = day of year % 8), then the quote in large Noto Serif (30 px; one step smaller, 24 then
+// 20 px, when it does not fit; the largest size whose wrapped lines fit the area, so it is never clipped), a short rule, the author, and at
+// the bottom the date (left) and, for an online quote, "Quotes by ZenQuotes" (right). Pure function of the local date, the quote cache and
+// the battery: one wake per day (sys/quietwake.h), always a Clean refresh, no baseline record.
+constexpr int kThoughtArtX = (480 - 440) / 2, kThoughtArtY = 24;
+constexpr int kThoughtQuoteTop = kThoughtArtY + 240 + 22;
+constexpr int kThoughtDateGap = 18;    // between the author and the date line
+constexpr int kThoughtAuthorGap = 38;  // quote lines to the author line (rule between)
+
+// Picks the serif size for `text`: 30 px, then 24, then 20, the first whose wrapped lines fit `area_h` without a cut. If even 20 px does not
+// fit (cannot happen with a 240 character quote) the lines that fit are kept and the last one ends in "...".
+void fit_thought_quote(const Alt& a, const char* text, int area_h, char (*lines)[kQuoteLineCap], int* n, int* font, int* step, bool* cut) {
+  static const int kFonts[3] = {kSerif30, kSerif24, kSerif20};
+  *cut = false;
+  for (int i = 0; i < 3; i++) {
+    const int f = kFonts[i];
+    const int st = a.line_h(f) - 2;
+    bool c = false;
+    const int cnt = alt_wrap(a, f, text, L::CONTENT_W - 8, kQuoteMaxLines, lines, &c);
+    *n = cnt;
+    *font = f;
+    *step = st;
+    if (!c && cnt * st <= area_h) return;
+  }
+  const int fit_lines = area_h / *step;
+  if (*n > fit_lines) *n = alt_wrap(a, *font, text, L::CONTENT_W - 8, fit_lines > 1 ? fit_lines : 1, lines, cut);
+}
+
+void render_thought(Painter& p, const timeutil::Civil& cv, int pct, Q::Pause pause) {
+  Alt a(hal::display::fb());
+  sys::quotes::Quote q;
+  if (!quote_for(cv, &q)) snprintf(q.text, sizeof q.text, "%s", "No quote today.");
+  const int doy = sys::quotes::day_of_year(cv.year, cv.month, cv.day);
+  const int scene = doy > 0 ? (doy - 1) % gfx::THOUGHT_SCENES : 0;
+  gfx::Sbm art;
+  if (gfx::sbm_parse(gfx::THOUGHT_ART[scene].sbm, gfx::THOUGHT_ART[scene].len, &art)) gfx::sbm_draw(p.target(), kThoughtArtX, kThoughtArtY, art);
+
+  // bottom block: date line (and the credit), author above it
+  const int bottom = content_bottom(p);
+  const int mi = (cv.month - 1 + 12) % 12;
+  char date[64], credit[40] = "";
+  const char* lead = pause != Q::Pause::None ? "As of " : "";
+  snprintf(date, sizeof date, "%s%s, %d %s %d", lead, kDayNames[cv.weekday % 7], cv.day, kMonthNames[mi], cv.year);
+  if (q.online) snprintf(credit, sizeof credit, "%s", sys::quotes::kCredit);
+  const int sw = p.text_width(credit, Font::Small);
+  if (p.text_width(date, Font::Small) + (credit[0] ? sw + 14 : 0) > L::CONTENT_W)
+    snprintf(date, sizeof date, "%s%s, %d %s %d", lead, kDays[cv.weekday % 7], cv.day, kMonths[mi], cv.year);
+  int date_y = bottom - p.line_h(Font::Small);
+  bool credit_own_line = credit[0] && p.text_width(date, Font::Small) + sw + 14 > L::CONTENT_W;
+  if (credit_own_line) {
+    p.text_right(L::RIGHT_X, date_y, credit, Font::Small);
+    date_y -= p.line_h(Font::Small) + 4;
+  }
+  p.text(L::MARGIN, date_y, date, Font::Small);
+  if (credit[0] && !credit_own_line) p.text_right(L::RIGHT_X, date_y, credit, Font::Small);
+
+  // the author: one line, bold when it fits, "..." otherwise
+  char au[kQuoteLineCap], afit[kQuoteLineCap];
+  snprintf(au, sizeof au, "- %s", q.author);
+  Font af = Font::BodyBold;
+  if (p.text_width(au, af) > L::CONTENT_W) af = Font::Body;
+  if (p.text_width(au, af) > L::CONTENT_W) af = Font::Small;
+  p.fit(au, af, L::CONTENT_W, afit, sizeof afit);
+  const int author_h = p.line_h(af);
+
+  // the quote: the largest serif size whose lines fit between the art and the author
+  // Quote, rule and author are one group, centred between the art and the date line.
+  const int region_top = kThoughtQuoteTop, region_bottom = date_y - kThoughtDateGap;
+  const int area_top = region_top, area_bottom = region_bottom - kThoughtAuthorGap - author_h;
+  char lines[kQuoteMaxLines][kQuoteLineCap];
+  int n = 0, font = 0, step = 0;
+  bool cut = false;
+  fit_thought_quote(a, q.text, area_bottom - area_top, lines, &n, &font, &step, &cut);
+  const int group = n * step + kThoughtAuthorGap + author_h;
+  int y = region_top + (region_bottom - region_top - group) / 2;
+  if (y < region_top) y = region_top;
+  for (int i = 0; i < n; i++, y += step) a.draw_centered(L::SCREEN_W / 2, y, lines[i], font);
+  y += 14;
+  p.target().hline(L::SCREEN_W / 2 - 24, y, 48, 2);
+  p.text_centered(L::SCREEN_W / 2, y + 14, afit, af);
+
+  // footer
+  char foot[96];
+  if (pause != Q::Pause::None) {
+    const char* why = pause == Q::Pause::LowBattery ? "low battery" : "safe mode";
+    if (pct >= 0) snprintf(foot, sizeof foot, "paused%s%s%s%d%%", kDot, why, kDot, pct);
+    else snprintf(foot, sizeof foot, "paused%s%s", kDot, why);
+  } else if (pct >= 0) {
+    snprintf(foot, sizeof foot, "new thought at midnight%s%d%%", kDot, pct);
+  } else {
+    snprintf(foot, sizeof foot, "new thought at midnight");
+  }
+  const int fy = footer_y(p);
+  p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
+  char fit[96];
+  p.fit(foot, Font::Small, L::CONTENT_W, fit, sizeof fit);
+  p.text_centered(L::SCREEN_W / 2, fy, fit, Font::Small);
+}
+
 int64_t page_clock_unset(Painter& p) {
   const int y = header(p, "Clock");
   empty_page(p, y, "Clock not set", "Set it in Settings > Time, or sync over Wi-Fi.");
@@ -941,8 +1198,9 @@ int64_t page_clock_unset(Painter& p) {
 // ---- the saved record in NVS sw.lk_base, with a 16 bit checksum of the body:
 //   Clock: "1,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<check>"
 //   Smart: "2,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<utc_at>,<notif>,<weather_stamp>,<news_stamp>,<check>"
-//   Time & weather: "4,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<utc_at>,<weather_stamp>,<city>,<n>,<of>,<check>"
-//     (city = index in the city list or -1, n / of = the "n/of" marker: Phase 9.7 city rotation)
+//   Time & weather: "4,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<utc_at>,<weather_stamp>,<city>,<n>,<of>,<quote_id>,<check>"
+//     (city = index in the city list or -1, n / of = the "n/of" marker: Phase 9.7 city rotation; quote_id = the thought of the day
+//     shown, Phase 9.8: a baseline is only trusted when the quote for that date still has the same id)
 constexpr const char* kBaseKey = "lk_base";
 uint32_t base_check(const char* body) {
   uint32_t h = 2166136261u;  // FNV-1a
@@ -954,8 +1212,8 @@ void base_body(const ClockFrame& f, char* out, size_t cap) {
            f.offline ? 1 : 0);
 }
 void tw_body(const ClockFrame& f, const SmartExtra& e, char* out, size_t cap) {
-  snprintf(out, cap, "4,%lld,%d,%d,%u,%d,%d,%lld,%lld,%d,%d,%d", (long long)f.local_min, f.pct, f.h24 ? 1 : 0, (unsigned)f.pause,
-           f.quiet15 ? 1 : 0, f.offline ? 1 : 0, (long long)e.at, (long long)e.wf, e.ci, e.rn, e.rm);
+  snprintf(out, cap, "4,%lld,%d,%d,%u,%d,%d,%lld,%lld,%d,%d,%d,%d", (long long)f.local_min, f.pct, f.h24 ? 1 : 0, (unsigned)f.pause,
+           f.quiet15 ? 1 : 0, f.offline ? 1 : 0, (long long)e.at, (long long)e.wf, e.ci, e.rn, e.rm, e.qid);
 }
 // The clock-like mode that a frame kind belongs to (0 = none).
 bool kind_matches(uint8_t kind, Q::Mode m) {
@@ -976,8 +1234,32 @@ int smart_headline_lines(const char* title, int width_px, char (*lines)[200]) {
 }
 int notification_count(int64_t now) { return count_notifications(now); }
 
+ThoughtFit thought_fit(const char* text) {
+  Painter p(hal::display::fb());
+  Alt a(hal::display::fb());
+  const int area_top = kThoughtQuoteTop;
+  const int date_y = content_bottom(p) - p.line_h(Font::Small);
+  const int area_bottom = date_y - kThoughtDateGap - kThoughtAuthorGap - p.line_h(Font::BodyBold);
+  static char lines[kQuoteMaxLines][kQuoteLineCap];  // ponytail: 3.6 KB of static RAM for a test hook only; upgrade path: heap in the test
+  int n = 0, font = 0, step = 0;
+  bool cut = false;
+  fit_thought_quote(a, text, area_bottom - area_top, lines, &n, &font, &step, &cut);
+  ThoughtFit r;
+  r.size_px = font == kSerif30 ? 30 : font == kSerif24 ? 24 : 20;
+  r.lines = n;
+  r.cut = cut;
+  r.height = n * step;
+  r.area = area_bottom - area_top;
+  return r;
+}
+
 void prepare_for_sleep() {
-  if (Q::mode() != Q::Mode::Book || !hal::fs::mounted()) return;
+  // Thought of the day: a Wi-Fi session that is still up at sleep time gives the page its one online quote of the day (never a session
+  // of its own: fetch_if_due() does nothing without a joined network and at most one try is made per local day).
+  const Q::Mode m = Q::mode();
+  if ((m == Q::Mode::Thought || m == Q::Mode::TimeWeather) && hal::fs::mounted() && hal::clock::rtc_ok() && hal::net::joined())
+    sys::quotes::fetch_if_due(Q::local_date_key((int64_t)hal::clock::now()));
+  if (m != Q::Mode::Book || !hal::fs::mounted()) return;
   nowreading::Book b;
   if (!nowreading::latest(&b)) return;
   nowreading::prepare(b, false);  // cached after the first time; a book that cannot be opened just has no cover
@@ -1018,7 +1300,7 @@ bool render_baseline() {
   if (!hal::kv::get("sw", kBaseKey, rec, sizeof rec)) return false;
   int ver = 0;
   if (sscanf(rec, "%d,", &ver) != 1) return false;
-  int pct = 0, h24 = 0, pause = 0, q15 = 0, off = 0, notif = 0, ci = -1, rn = 0, rm = 0;
+  int pct = 0, h24 = 0, pause = 0, q15 = 0, off = 0, notif = 0, ci = -1, rn = 0, rm = 0, qid = -1;
   long long lm = 0, at = 0, wf = 0, nf = 0;
   unsigned chk = 0;
   if (ver == 1) {
@@ -1032,10 +1314,11 @@ bool render_baseline() {
     if (at <= 0 || notif < 0 || notif > 100000 || wf < 0 || nf < 0) return false;
   } else if (ver == 4) {
     if (Q::mode() != Q::Mode::TimeWeather) return false;
-    if (sscanf(rec, "%d,%lld,%d,%d,%d,%d,%d,%lld,%lld,%d,%d,%d,%u", &ver, &lm, &pct, &h24, &pause, &q15, &off, &at, &wf, &ci, &rn, &rm,
-               &chk) != 13)
+    if (sscanf(rec, "%d,%lld,%d,%d,%d,%d,%d,%lld,%lld,%d,%d,%d,%d,%u", &ver, &lm, &pct, &h24, &pause, &q15, &off, &at, &wf, &ci, &rn, &rm,
+               &qid, &chk) != 14)
       return false;
     if (at <= 0 || wf < 0 || rm < 0 || rm > net::openmeteo::kMaxCities || ci < -1 || ci >= net::openmeteo::kMaxCities) return false;
+    if (qid < -1 || qid >= 10000) return false;
     if (rm == 0 ? (ci != -1 || rn != 0) : (ci < 0 || rn < 1 || rn > rm)) return false;
   } else {
     return false;
@@ -1058,6 +1341,7 @@ bool render_baseline() {
   e.ci = ci;
   e.rn = rn;
   e.rm = rm;
+  e.qid = qid;
   char body[160];
   if (ver == 1) base_body(f, body, sizeof body);
   else if (ver == 4) tw_body(f, e, body, sizeof body);
@@ -1074,7 +1358,7 @@ bool render_baseline() {
   }
   if (ver == 4) {
     render_timeweather(p, f, &e);
-    return e.wf == wf;  // the forecast must still be the one the frame on the glass was drawn from
+    return e.wf == wf && e.qid == qid;  // the forecast and the quote must still be the ones the frame on the glass was drawn from
   }
   render_smart(p, f, &e);
   // The caches must still be the ones the frame on the glass was drawn from (a fetch or the user may have changed them).
@@ -1113,10 +1397,17 @@ void draw(const View& v, int64_t now) {
     render_timeweather(p, g_last_clock, &g_last_extra);
     return;
   }
+  if (Q::mode() == Q::Mode::Thought && now > 0) {
+    const timeutil::Civil cv = timeutil::civil_from_unix(timeutil::local_time(shell::load_tz(), now));
+    const hal::power::Batt b = hal::power::battery();
+    render_thought(p, cv, b.ok ? (int)b.pct : -1, Q::thought_pause());
+    return;
+  }
   int64_t updated = now;
   switch (Q::mode()) {
     case Q::Mode::Clock:
     case Q::Mode::Smart:
+    case Q::Mode::Thought:
     case Q::Mode::TimeWeather: updated = page_clock_unset(p); break;
     case Q::Mode::Todo: updated = page_todo(p, now); break;
     case Q::Mode::Reminders: updated = page_reminders(p, now); break;

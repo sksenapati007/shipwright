@@ -58,5 +58,16 @@ This project includes or builds on third-party work:
   (scripts/subset_fonts.py: U+0900-097F, U+1CD0-1CFF, U+200C, U+200D, U+25CC; layout features kept, hinting dropped)
   in firmware/assets/fonts/subset/NotoSerifDevanagari-{Regular,Bold}.ttf; OFL text in
   firmware/assets/fonts/subset/OFL-NotoSerifDevanagari.txt.
+- ZenQuotes API (https://zenquotes.io), the ONLINE source of the Thought of the day. The firmware requests
+  https://zenquotes.io/api/random at most once per local day, only over a Wi-Fi session that is already up, and shows the line
+  "Quotes by ZenQuotes" wherever a quote that came from there is displayed (their attribution requirement). The service is not
+  bundled and no quote text is stored beyond the one answer of the day in /data/quote.json on the user's card.
+- Built-in quotes (firmware/assets/quotes/quotes.txt, compiled into firmware/src/sys/quotes_data.cpp by scripts/gen_quotes.py): short
+  sayings by authors who died before 1956, so their words are in the public domain. They are quoted from memory and from public
+  domain editions; where translations are involved, short renderings in the style of 19th and early 20th century public domain
+  translations are used. No living or recent author is quoted.
+- Thought of the day pixel art (scripts/gen_thought_art.py, firmware/assets/art/thought_*, firmware/src/gfx/thought_art.cpp):
+  eight original scenes drawn procedurally (shapes, ordered dither, seeded strokes) for Shipwright. Nothing is copied or traced.
+  The serif sizes of that page are rasterized from Noto Serif (OFL above) by scripts/gen_quote_fonts.py.
 
 All licence texts are listed in licenses/README.md.

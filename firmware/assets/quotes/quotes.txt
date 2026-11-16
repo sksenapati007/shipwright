@@ -1,0 +1,522 @@
+# Built-in thought-of-the-day quotes for Shipwright OS. One per line: Author|Text.
+# Rule: only authors who died before 1956; plain printable ASCII; at most 160 characters of text.
+# scripts/gen_quotes.py checks the rules and writes firmware/src/sys/quotes_data.cpp (order: seeded shuffle, no two neighbours by one author).
+William Shakespeare|All the world's a stage, and all the men and women merely players.
+William Shakespeare|To thine own self be true.
+William Shakespeare|Better three hours too soon than a minute too late.
+William Shakespeare|Our doubts are traitors, and make us lose the good we oft might win by fearing to attempt.
+William Shakespeare|There is nothing either good or bad, but thinking makes it so.
+William Shakespeare|Brevity is the soul of wit.
+William Shakespeare|The course of true love never did run smooth.
+William Shakespeare|We know what we are, but know not what we may be.
+William Shakespeare|Love looks not with the eyes, but with the mind.
+William Shakespeare|How far that little candle throws his beams! So shines a good deed in a naughty world.
+William Shakespeare|What's past is prologue.
+William Shakespeare|Though she be but little, she is fierce.
+William Shakespeare|Lord, what fools these mortals be!
+William Shakespeare|The better part of valour is discretion.
+William Shakespeare|Make use of time, let not advantage slip.
+William Shakespeare|Men at some time are masters of their fates.
+William Shakespeare|Sweet are the uses of adversity.
+William Shakespeare|The fault, dear Brutus, is not in our stars, but in ourselves.
+William Shakespeare|Cowards die many times before their deaths; the valiant never taste of death but once.
+William Shakespeare|Some are born great, some achieve greatness, and some have greatness thrust upon them.
+William Shakespeare|Nothing will come of nothing.
+William Shakespeare|If music be the food of love, play on.
+William Shakespeare|Words without thoughts never to heaven go.
+William Shakespeare|The web of our life is of a mingled yarn, good and ill together.
+William Shakespeare|Mercy is twice blest: it blesseth him that gives and him that takes.
+William Shakespeare|Journeys end in lovers meeting.
+William Shakespeare|We are such stuff as dreams are made on.
+Marcus Aurelius|Waste no more time arguing about what a good man should be. Be one.
+Marcus Aurelius|The best revenge is not to be like your enemy.
+Marcus Aurelius|Very little is needed to make a happy life; it is all within yourself, in your way of thinking.
+Marcus Aurelius|If it is not right, do not do it; if it is not true, do not say it.
+Marcus Aurelius|The impediment to action advances action. What stands in the way becomes the way.
+Marcus Aurelius|The soul becomes dyed with the colour of its thoughts.
+Marcus Aurelius|Look well into thyself; there is a source of strength which will always spring up if thou wilt always look.
+Seneca|We suffer more often in imagination than in reality.
+Seneca|It is not that we have a short time to live, but that we waste a lot of it.
+Seneca|Difficulties strengthen the mind, as labor does the body.
+Seneca|He who is brave is free.
+Seneca|If one does not know to which port one is sailing, no wind is favorable.
+Seneca|Life, if well lived, is long enough.
+Seneca|While we are postponing, life speeds by.
+Seneca|Begin at once to live, and count each separate day as a separate life.
+Seneca|It is a rough road that leads to the heights of greatness.
+Epictetus|Men are disturbed not by things, but by the views which they take of them.
+Epictetus|First say to yourself what you would be; and then do what you have to do.
+Epictetus|No man is free who is not master of himself.
+Epictetus|Wealth consists not in having great possessions, but in having few wants.
+Epictetus|He is a wise man who does not grieve for the things which he has not, but rejoices for those which he has.
+Epictetus|Circumstances do not make the man, they only reveal him to himself.
+Lao Tzu|A journey of a thousand miles begins with a single step.
+Lao Tzu|He who knows others is wise; he who knows himself is enlightened.
+Lao Tzu|Nature does not hurry, yet everything is accomplished.
+Lao Tzu|The softest thing in the universe overcomes the hardest.
+Lao Tzu|He who conquers others is strong; he who conquers himself is mighty.
+Lao Tzu|He who knows he has enough is rich.
+Confucius|It does not matter how slowly you go as long as you do not stop.
+Confucius|He who learns but does not think is lost; he who thinks but does not learn is in great danger.
+Confucius|To know what you know and what you do not know, that is true knowledge.
+Confucius|Real knowledge is to know the extent of one's ignorance.
+Confucius|Study the past if you would define the future.
+Confucius|Wherever you go, go with all your heart.
+Aristotle|Well begun is half done.
+Aristotle|The roots of education are bitter, but the fruit is sweet.
+Aristotle|Hope is a waking dream.
+Aristotle|Happiness depends upon ourselves.
+Aristotle|A friend is a single soul dwelling in two bodies.
+Aristotle|Man is by nature a social animal.
+Plato|The beginning is the most important part of the work.
+Plato|Courage is knowing what not to fear.
+Plato|Ignorance, the root and stem of every evil.
+Plato|No one is more hated than he who speaks the truth.
+Plato|Opinion is the medium between knowledge and ignorance.
+Cicero|A room without books is like a body without a soul.
+Cicero|If you have a garden and a library, you have everything you need.
+Cicero|Gratitude is not only the greatest of virtues, but the parent of all the others.
+Cicero|While there's life, there's hope.
+Cicero|The life of the dead is placed in the memory of the living.
+Cicero|Not for ourselves alone are we born.
+Heraclitus|No man ever steps in the same river twice, for it's not the same river and he's not the same man.
+Heraclitus|Nothing endures but change.
+Heraclitus|Character is destiny.
+Heraclitus|Much learning does not teach understanding.
+Socrates|The unexamined life is not worth living.
+Socrates|There is only one good, knowledge, and one evil, ignorance.
+Socrates|He is richest who is content with the least.
+The Buddha|Hatred does not cease by hatred, but only by love; this is the eternal rule.
+The Buddha|Better than a thousand hollow words is one word that brings peace.
+The Buddha|Health is the greatest gift, contentment the greatest wealth.
+The Buddha|All that we are is the result of what we have thought.
+The Buddha|Even as a solid rock is not shaken by the wind, so the wise are not moved by praise or blame.
+Sun Tzu|Appear weak when you are strong, and strong when you are weak.
+Sun Tzu|The supreme art of war is to subdue the enemy without fighting.
+Sun Tzu|Victorious warriors win first and then go to war.
+Sun Tzu|If you know the enemy and know yourself, you need not fear the result of a hundred battles.
+Aesop|No act of kindness, no matter how small, is ever wasted.
+Aesop|Slow and steady wins the race.
+Aesop|It is easy to be brave from a safe distance.
+Aesop|United we stand, divided we fall.
+Aesop|Look before you leap.
+Aesop|Beware that you do not lose the substance by grasping at the shadow.
+Aesop|Familiarity breeds contempt.
+Aesop|We often give our enemies the means for our own destruction.
+Virgil|Fortune favours the bold.
+Virgil|They can conquer who believe they can.
+Virgil|Love conquers all; let us too yield to love.
+Horace|Seize the day, trusting as little as possible in tomorrow.
+Horace|He has half the deed done who has made a beginning.
+Horace|Adversity reveals genius, prosperity conceals it.
+Horace|Dare to be wise.
+Horace|Whatever advice you give, be brief.
+Ovid|Dripping water hollows out stone, not through force but through persistence.
+Ovid|Let others praise ancient times; I am glad I was born in these.
+Terence|I am human, and nothing human is alien to me.
+Publilius Syrus|It is a bad plan that admits of no modification.
+Publilius Syrus|He gives twice who gives quickly.
+Publilius Syrus|Practice is the best of all instructors.
+Plutarch|The mind is not a vessel to be filled but a fire to be kindled.
+Plutarch|Do not speak of your happiness to one less fortunate than yourself.
+Hippocrates|Life is short, the art long.
+Archimedes|Give me a place to stand, and I will move the earth.
+Hillel|If I am not for myself, who will be for me? If I am only for myself, what am I?
+Saint Augustine|Patience is the companion of wisdom.
+Saint Augustine|Do you wish to rise? Begin by descending.
+Michel de Montaigne|My life has been full of terrible misfortunes, most of which never happened.
+Michel de Montaigne|The greatest thing in the world is to know how to belong to oneself.
+Michel de Montaigne|Nothing is so firmly believed as what is least known.
+Michel de Montaigne|To philosophize is to learn to die.
+Francis Bacon|Knowledge itself is power.
+Francis Bacon|Reading maketh a full man; conference a ready man; and writing an exact man.
+Francis Bacon|Hope is a good breakfast, but it is a bad supper.
+Francis Bacon|A wise man will make more opportunities than he finds.
+Francis Bacon|Money is a great servant but a bad master.
+Francis Bacon|Nature, to be commanded, must be obeyed.
+Francis Bacon|If a man will begin with certainties, he shall end in doubts; but if he will be content to begin with doubts, he shall end in certainties.
+Blaise Pascal|The heart has its reasons which reason knows nothing of.
+Blaise Pascal|All of humanity's problems stem from man's inability to sit quietly in a room alone.
+Blaise Pascal|I have made this letter longer than usual because I lack the time to make it shorter.
+Francois de La Rochefoucauld|We all have strength enough to endure the misfortunes of others.
+Francois de La Rochefoucauld|Hypocrisy is the homage vice pays to virtue.
+Francois de La Rochefoucauld|Nothing is so contagious as example.
+Francois de La Rochefoucauld|Neither the sun nor death can be looked at steadily.
+Leonardo da Vinci|Learning never exhausts the mind.
+Leonardo da Vinci|Where the spirit does not work with the hand, there is no art.
+Leonardo da Vinci|Iron rusts from disuse; stagnant water loses its purity; so does inaction sap the vigor of the mind.
+Leonardo da Vinci|The noblest pleasure is the joy of understanding.
+Leonardo da Vinci|Life well spent is long.
+Galileo Galilei|All truths are easy to understand once they are discovered; the point is to discover them.
+Galileo Galilei|I have never met a man so ignorant that I couldn't learn something from him.
+Galileo Galilei|Measure what is measurable, and make measurable what is not so.
+Isaac Newton|If I have seen further it is by standing on the shoulders of giants.
+Isaac Newton|Truth is ever to be found in simplicity, and not in the multiplicity and confusion of things.
+Michelangelo|I am still learning.
+Michelangelo|Genius is eternal patience.
+Miguel de Cervantes|The man who reads much and walks much goes far and knows much.
+Miguel de Cervantes|Delay always breeds danger.
+Miguel de Cervantes|Hunger is the best sauce in the world.
+Miguel de Cervantes|The pen is the tongue of the mind.
+Miguel de Cervantes|Never stand begging for that which you have the power to earn.
+Miguel de Cervantes|Where one door shuts, another opens.
+Dante Alighieri|Consider your origin; you were not born to live like brutes, but to follow virtue and knowledge.
+John Milton|The mind is its own place, and in itself can make a heaven of hell, a hell of heaven.
+John Milton|They also serve who only stand and wait.
+John Milton|The childhood shows the man, as morning shows the day.
+John Donne|No man is an island, entire of itself.
+John Donne|Any man's death diminishes me, because I am involved in mankind.
+Alexander Pope|To err is human, to forgive divine.
+Alexander Pope|Hope springs eternal in the human breast.
+Alexander Pope|A little learning is a dangerous thing.
+Alexander Pope|Fools rush in where angels fear to tread.
+Jonathan Swift|May you live all the days of your life.
+Jonathan Swift|Vision is the art of seeing what is invisible to others.
+Jonathan Swift|No wise man ever wished to be younger.
+Jonathan Swift|It is useless to attempt to reason a man out of a thing he was never reasoned into.
+Samuel Johnson|Nothing will ever be attempted if all possible objections must first be overcome.
+Samuel Johnson|Hope is itself a species of happiness, and, perhaps, the chief happiness which this world affords.
+Samuel Johnson|What is written without effort is in general read without pleasure.
+Samuel Johnson|The only end of writing is to enable the readers better to enjoy life, or better to endure it.
+Samuel Johnson|Great works are performed not by strength but by perseverance.
+Samuel Johnson|To be happy at home is the ultimate result of all ambition.
+Benjamin Franklin|Well done is better than well said.
+Benjamin Franklin|An investment in knowledge pays the best interest.
+Benjamin Franklin|Early to bed and early to rise, makes a man healthy, wealthy and wise.
+Benjamin Franklin|Lost time is never found again.
+Benjamin Franklin|He that falls in love with himself will have no rivals.
+Benjamin Franklin|Never leave that till tomorrow which you can do today.
+Benjamin Franklin|Dost thou love life? Then do not squander time, for that is the stuff life is made of.
+Benjamin Franklin|A penny saved is a penny earned.
+Benjamin Franklin|Happiness depends more on the inner disposition of mind than on outward circumstances.
+Benjamin Franklin|Fish and visitors smell in three days.
+Benjamin Franklin|Be at war with your vices, at peace with your neighbors, and let every new year find you a better man.
+Benjamin Franklin|Genius without education is like silver in the mine.
+Thomas Jefferson|When angry, count to ten before you speak; if very angry, a hundred.
+Thomas Jefferson|Honesty is the first chapter in the book of wisdom.
+Thomas Jefferson|I like the dreams of the future better than the history of the past.
+Thomas Jefferson|In matters of style, swim with the current; in matters of principle, stand like a rock.
+Thomas Jefferson|Determine never to be idle.
+George Washington|Associate with men of good quality if you esteem your own reputation.
+George Washington|It is better to be alone than in bad company.
+George Washington|Be courteous to all, but intimate with few.
+Abraham Lincoln|Whatever you are, be a good one.
+Abraham Lincoln|I am a slow walker, but I never walk back.
+Abraham Lincoln|I will prepare and some day my chance will come.
+Abraham Lincoln|The best thing about the future is that it comes one day at a time.
+Abraham Lincoln|Leave nothing for tomorrow which can be done today.
+Abraham Lincoln|Don't worry when you are not recognized, but strive to be worthy of recognition.
+Abraham Lincoln|A house divided against itself cannot stand.
+Abraham Lincoln|Towering genius disdains a beaten path.
+Abraham Lincoln|The ballot is stronger than the bullet.
+Ralph Waldo Emerson|Nothing great was ever achieved without enthusiasm.
+Ralph Waldo Emerson|To be great is to be misunderstood.
+Ralph Waldo Emerson|The only way to have a friend is to be one.
+Ralph Waldo Emerson|A foolish consistency is the hobgoblin of little minds.
+Ralph Waldo Emerson|Hitch your wagon to a star.
+Ralph Waldo Emerson|Write it on your heart that every day is the best day in the year.
+Ralph Waldo Emerson|Trust thyself: every heart vibrates to that iron string.
+Ralph Waldo Emerson|Adopt the pace of nature: her secret is patience.
+Ralph Waldo Emerson|Every wall is a door.
+Ralph Waldo Emerson|The creation of a thousand forests is in one acorn.
+Ralph Waldo Emerson|What you do speaks so loudly that I cannot hear what you say.
+Ralph Waldo Emerson|Finish every day and be done with it.
+Henry David Thoreau|It's not what you look at that matters, it's what you see.
+Henry David Thoreau|The price of anything is the amount of life you exchange for it.
+Henry David Thoreau|Things do not change; we change.
+Henry David Thoreau|Not till we are lost do we begin to understand ourselves.
+Henry David Thoreau|I went to the woods because I wished to live deliberately.
+Henry David Thoreau|Our life is frittered away by detail. Simplify, simplify.
+Henry David Thoreau|How vain it is to sit down to write when you have not stood up to live.
+Henry David Thoreau|Be not simply good; be good for something.
+Henry David Thoreau|Heaven is under our feet as well as over our heads.
+Henry David Thoreau|A man is rich in proportion to the number of things which he can afford to let alone.
+Henry David Thoreau|I have never found a companion that was so companionable as solitude.
+Henry David Thoreau|The universe is wider than our views of it.
+Walt Whitman|I am large, I contain multitudes.
+Walt Whitman|Re-examine all you have been told; dismiss what insults your soul.
+Walt Whitman|The powerful play goes on, and you may contribute a verse.
+Walt Whitman|To me every hour of the light and dark is a miracle.
+Walt Whitman|Now voyager sail thou forth, to seek and find.
+Walt Whitman|I loafe and invite my soul.
+Walt Whitman|Resist much, obey little.
+Emily Dickinson|Hope is the thing with feathers that perches in the soul.
+Emily Dickinson|I dwell in Possibility.
+Emily Dickinson|That it will never come again is what makes life so sweet.
+Emily Dickinson|Forever is composed of nows.
+Emily Dickinson|Tell all the truth but tell it slant.
+Emily Dickinson|The Brain is wider than the Sky.
+Emily Dickinson|If I can stop one heart from breaking, I shall not live in vain.
+Emily Dickinson|To live is so startling it leaves little time for anything else.
+Mark Twain|Courage is resistance to fear, mastery of fear, not absence of fear.
+Mark Twain|Kindness is the language which the deaf can hear and the blind can see.
+Mark Twain|Whenever you find yourself on the side of the majority, it is time to pause and reflect.
+Mark Twain|Good friends, good books, and a sleepy conscience: this is the ideal life.
+Mark Twain|Always do right. This will gratify some people and astonish the rest.
+Mark Twain|Truth is stranger than fiction, but it is because fiction is obliged to stick to possibilities.
+Mark Twain|Get your facts first, and then you can distort them as you please.
+Mark Twain|Wrinkles should merely indicate where smiles have been.
+Mark Twain|Never put off until tomorrow what you can do the day after tomorrow.
+Mark Twain|The best way to cheer yourself up is to try to cheer somebody else up.
+Oscar Wilde|We are all in the gutter, but some of us are looking at the stars.
+Oscar Wilde|To love oneself is the beginning of a lifelong romance.
+Oscar Wilde|Experience is simply the name we give our mistakes.
+Oscar Wilde|Always forgive your enemies; nothing annoys them so much.
+Oscar Wilde|Life imitates art far more than art imitates life.
+Oscar Wilde|To live is the rarest thing in the world. Most people exist, that is all.
+Oscar Wilde|A cynic is a man who knows the price of everything and the value of nothing.
+Oscar Wilde|Memory is the diary that we all carry about with us.
+Oscar Wilde|Education is an admirable thing, but it is well to remember that nothing worth knowing can be taught.
+Oscar Wilde|Morality, like art, means drawing a line somewhere.
+Charles Dickens|No one is useless in this world who lightens the burden of another.
+Charles Dickens|Have a heart that never hardens, and a temper that never tires, and a touch that never hurts.
+Charles Dickens|There are dark shadows on the earth, but its lights are stronger in the contrast.
+Charles Dickens|I have been bent and broken, but, I hope, into a better shape.
+Charles Dickens|A loving heart is the truest wisdom.
+Charles Dickens|Cheerfulness and content are great beautifiers.
+Charles Dickens|Take nothing on its looks; take everything on evidence.
+Charles Dickens|It was the best of times, it was the worst of times.
+Jane Austen|There is no charm equal to tenderness of heart.
+Jane Austen|I declare after all there is no enjoyment like reading!
+Jane Austen|Think only of the past as its remembrance gives you pleasure.
+Jane Austen|A person who can write a long letter with ease cannot write ill.
+Jane Austen|Angry people are not always wise.
+Jane Austen|There is nothing like staying at home for real comfort.
+Jane Austen|Nothing is more deceitful than the appearance of humility.
+Charlotte Bronte|I am no bird; and no net ensnares me: I am a free human being with an independent will.
+Charlotte Bronte|I would always rather be happy than dignified.
+Charlotte Bronte|Life, believe, is not a dream so dark as sages say.
+Lewis Carroll|Why, sometimes I've believed as many as six impossible things before breakfast.
+Lewis Carroll|It's no use going back to yesterday, because I was a different person then.
+Lewis Carroll|Begin at the beginning and go on till you come to the end: then stop.
+Lewis Carroll|Take care of the sense, and the sounds will take care of themselves.
+Lewis Carroll|It's a poor sort of memory that only works backwards.
+Lewis Carroll|Everything's got a moral, if only you can find it.
+Robert Louis Stevenson|To travel hopefully is a better thing than to arrive.
+Robert Louis Stevenson|Keep your fears to yourself, but share your courage.
+Robert Louis Stevenson|There is no duty we so much underrate as the duty of being happy.
+Robert Louis Stevenson|Everyone, soon or late, comes round by Rome.
+Robert Louis Stevenson|Don't judge each day by the harvest you reap but by the seeds that you plant.
+John Keats|A thing of beauty is a joy for ever.
+John Keats|Beauty is truth, truth beauty.
+John Keats|Nothing ever becomes real till it is experienced.
+John Keats|The poetry of the earth is never dead.
+Percy Bysshe Shelley|If Winter comes, can Spring be far behind?
+Percy Bysshe Shelley|Poets are the unacknowledged legislators of the world.
+Percy Bysshe Shelley|Fear not for the future, weep not for the past.
+Alfred Lord Tennyson|'Tis better to have loved and lost than never to have loved at all.
+Alfred Lord Tennyson|To strive, to seek, to find, and not to yield.
+Alfred Lord Tennyson|Tis not too late to seek a newer world.
+Alfred Lord Tennyson|Ring out the old, ring in the new.
+Alfred Lord Tennyson|Knowledge comes, but wisdom lingers.
+Alfred Lord Tennyson|I am a part of all that I have met.
+Alfred Lord Tennyson|Sunset and evening star, and one clear call for me!
+William Wordsworth|The child is father of the man.
+William Wordsworth|Come forth into the light of things, let Nature be your teacher.
+William Wordsworth|Getting and spending, we lay waste our powers.
+William Wordsworth|Nature never did betray the heart that loved her.
+William Wordsworth|Fill your paper with the breathings of your heart.
+Samuel Taylor Coleridge|Water, water, every where, nor any drop to drink.
+Samuel Taylor Coleridge|Common sense in an uncommon degree is what the world calls wisdom.
+Samuel Taylor Coleridge|He prayeth best, who loveth best all things both great and small.
+Samuel Taylor Coleridge|Advice is like snow; the softer it falls, the longer it dwells upon and the deeper it sinks into the mind.
+William Blake|To see a world in a grain of sand, and a heaven in a wild flower.
+William Blake|The road of excess leads to the palace of wisdom.
+William Blake|Energy is eternal delight.
+William Blake|Great things are done when men and mountains meet.
+William Blake|What is now proved was once only imagin'd.
+William Blake|Eternity is in love with the productions of time.
+Robert Burns|The best laid schemes o' mice an' men gang aft agley.
+Robert Burns|A man's a man for a' that.
+Robert Burns|O wad some Power the giftie gie us to see oursels as ithers see us!
+Lord Byron|There is pleasure in the pathless woods, there is rapture on the lonely shore.
+Lord Byron|Friendship is Love without his wings.
+Lord Byron|Always laugh when you can. It is cheap medicine.
+Henry Wadsworth Longfellow|Lives of great men all remind us we can make our lives sublime.
+Henry Wadsworth Longfellow|Into each life some rain must fall.
+Henry Wadsworth Longfellow|Great is the art of beginning, but greater the art is of ending.
+Henry Wadsworth Longfellow|It takes less time to do a thing right than to explain why you did it wrong.
+Henry Wadsworth Longfellow|The best thing one can do when it's raining is to let it rain.
+Henry Wadsworth Longfellow|Music is the universal language of mankind.
+Henry Wadsworth Longfellow|Believe me, every heart has its secret sorrows.
+Edgar Allan Poe|Believe nothing you hear, and only one half that you see.
+Edgar Allan Poe|All that we see or seem is but a dream within a dream.
+Herman Melville|It is better to fail in originality than to succeed in imitation.
+Herman Melville|We cannot live only for ourselves. A thousand fibers connect us with our fellow men.
+Herman Melville|To produce a mighty book, you must choose a mighty theme.
+Nathaniel Hawthorne|Happiness is like a butterfly which, when pursued, is always beyond our grasp.
+Nathaniel Hawthorne|Life is made up of marble and mud.
+Washington Irving|A kind heart is a fountain of gladness.
+Washington Irving|Little minds are tamed and subdued by misfortune; but great minds rise above it.
+Christina Rossetti|Better by far you should forget and smile than that you should remember and be sad.
+Christina Rossetti|Does the road wind up-hill all the way? Yes, to the very end.
+Elizabeth Barrett Browning|Earth's crammed with heaven, and every common bush afire with God.
+Elizabeth Barrett Browning|Light tomorrow with today!
+Robert Browning|A man's reach should exceed his grasp, or what's a heaven for?
+Robert Browning|Grow old along with me! The best is yet to be.
+Thomas Carlyle|Work is the grand cure of all the maladies and miseries that ever beset mankind.
+Thomas Carlyle|Silence is deep as Eternity; speech is shallow as Time.
+Thomas Carlyle|The greatest of faults is to be conscious of none.
+Thomas Carlyle|Do the duty which lies nearest thee.
+John Ruskin|There is no wealth but life.
+John Ruskin|There is no such thing as bad weather, only different kinds of good weather.
+Johann Wolfgang von Goethe|Knowing is not enough; we must apply. Willing is not enough; we must do.
+Johann Wolfgang von Goethe|Things which matter most must never be at the mercy of things which matter least.
+Johann Wolfgang von Goethe|Nothing is more terrible than ignorance in action.
+Johann Wolfgang von Goethe|A man sees in the world what he carries in his heart.
+Johann Wolfgang von Goethe|We must always change, renew, rejuvenate ourselves; otherwise we harden.
+Johann Wolfgang von Goethe|One ought, every day at least, to hear a little song, read a good poem, see a fine picture, and speak a few reasonable words.
+Friedrich Schiller|Against stupidity the very gods themselves contend in vain.
+Friedrich Nietzsche|He who has a why to live for can bear almost any how.
+Friedrich Nietzsche|Without music, life would be a mistake.
+Friedrich Nietzsche|There are no facts, only interpretations.
+Friedrich Nietzsche|Become who you are.
+Friedrich Nietzsche|One must still have chaos in oneself to be able to give birth to a dancing star.
+Friedrich Nietzsche|The higher we soar the smaller we appear to those who cannot fly.
+Friedrich Nietzsche|All truly great thoughts are conceived while walking.
+Immanuel Kant|Dare to know! Have the courage to use your own understanding.
+Immanuel Kant|Happiness is not an ideal of reason but of imagination.
+Voltaire|Judge a man by his questions rather than by his answers.
+Voltaire|The best is the enemy of the good.
+Voltaire|Doubt is not a pleasant condition, but certainty is absurd.
+Voltaire|Work saves us from three great evils: boredom, vice and need.
+Voltaire|Common sense is not so common.
+Voltaire|We must cultivate our garden.
+Voltaire|Every man is guilty of all the good he did not do.
+Jean-Jacques Rousseau|Man is born free, and everywhere he is in chains.
+Jean-Jacques Rousseau|Patience is bitter, but its fruit is sweet.
+Jean-Jacques Rousseau|The world of reality has its limits; the world of imagination is boundless.
+Victor Hugo|Have courage for the great sorrows of life and patience for the small ones.
+Victor Hugo|He who opens a school door, closes a prison.
+Victor Hugo|There is nothing like a dream to create the future.
+Victor Hugo|Life is the flower for which love is the honey.
+Victor Hugo|Laughter is sunshine, it chases winter from the human face.
+Victor Hugo|The supreme happiness of life is the conviction that we are loved.
+Leo Tolstoy|Everyone thinks of changing the world, but no one thinks of changing himself.
+Leo Tolstoy|The two most powerful warriors are patience and time.
+Leo Tolstoy|All happy families are alike; each unhappy family is unhappy in its own way.
+Leo Tolstoy|If you want to be happy, be.
+Leo Tolstoy|Music is the shorthand of emotion.
+Leo Tolstoy|Seize the moments of happiness, love and be loved! That is the only reality in the world.
+Fyodor Dostoevsky|The mystery of human existence lies not in just staying alive, but in finding something to live for.
+Fyodor Dostoevsky|To go wrong in one's own way is better than to go right in someone else's.
+Fyodor Dostoevsky|Beauty will save the world.
+Fyodor Dostoevsky|Man is fond of counting his troubles, but he does not count his joys.
+Fyodor Dostoevsky|The soul is healed by being with children.
+Anton Chekhov|Knowledge is of no value unless you put it into practice.
+Anton Chekhov|Any idiot can face a crisis; it's day-to-day living that wears you out.
+Anton Chekhov|People don't notice whether it's winter or summer when they're happy.
+Anton Chekhov|Man is what he believes.
+Charles Darwin|A man who dares to waste one hour of time has not discovered the value of life.
+Charles Darwin|Ignorance more frequently begets confidence than does knowledge.
+Charles Darwin|There is grandeur in this view of life.
+Louis Pasteur|Chance favors only the prepared mind.
+Louis Pasteur|Science knows no country, because knowledge belongs to humanity.
+Thomas Edison|Genius is one percent inspiration, ninety-nine percent perspiration.
+Thomas Edison|There is no substitute for hard work.
+Thomas Edison|Opportunity is missed by most people because it is dressed in overalls and looks like work.
+John Muir|The mountains are calling and I must go.
+John Muir|In every walk with nature one receives far more than he seeks.
+John Muir|Climb the mountains and get their good tidings.
+John Muir|The clearest way into the Universe is through a forest wilderness.
+John Burroughs|I go to nature to be soothed and healed, and to have my senses put in order.
+John Burroughs|The lesson which life repeats and constantly enforces is 'look under foot.'
+Theodore Roosevelt|Do what you can, with what you have, where you are.
+Theodore Roosevelt|It is hard to fail, but it is worse never to have tried to succeed.
+Theodore Roosevelt|Keep your eyes on the stars, and your feet on the ground.
+William James|Act as if what you do makes a difference. It does.
+William James|The art of being wise is the art of knowing what to overlook.
+William James|The deepest principle in human nature is the craving to be appreciated.
+William James|Believe that life is worth living, and your belief will help create the fact.
+Booker T. Washington|Excellence is to do a common thing in an uncommon way.
+Booker T. Washington|Success is to be measured not so much by the position one has reached as by the obstacles overcome.
+Frederick Douglass|If there is no struggle, there is no progress.
+Frederick Douglass|It is easier to build strong children than to repair broken men.
+Frederick Douglass|Once you learn to read, you will be forever free.
+Louisa May Alcott|I am not afraid of storms, for I am learning how to sail my ship.
+Louisa May Alcott|Love is a great beautifier.
+Jules Verne|Anything one man can imagine, other men can make real.
+Jules Verne|Science is made up of mistakes, but they are mistakes which it is useful to make.
+Joseph Conrad|The sea has never been friendly to man. At most it has been the accomplice of human restlessness.
+Joseph Conrad|Facing it, always facing it, that's the way to get through.
+Rudyard Kipling|If you can keep your head when all about you are losing theirs and blaming it on you.
+Thomas Hardy|Time changes everything except something within us which is always surprised by change.
+George Eliot|The strongest principle of growth lies in human choice.
+George Eliot|What do we live for, if it is not to make life less difficult to each other?
+George Eliot|Our deeds still travel with us from afar, and what we have been makes us what we are.
+Thomas Paine|The world is my country, all mankind are my brethren, and to do good is my religion.
+Benjamin Disraeli|Action may not always bring happiness, but there is no happiness without action.
+Benjamin Disraeli|The secret of success is constancy to purpose.
+Benjamin Disraeli|Life is too short to be small.
+Edmund Burke|Example is the school of mankind, and they will learn at no other.
+Oliver Goldsmith|Our greatest glory is not in never falling, but in rising every time we fall.
+Thomas Gray|Where ignorance is bliss, 'tis folly to be wise.
+Edward Young|Be wise with speed; a fool at forty is a fool indeed.
+Kahlil Gibran|Work is love made visible.
+Kahlil Gibran|Yesterday is but today's memory, and tomorrow is today's dream.
+Kahlil Gibran|The deeper that sorrow carves into your being, the more joy you can contain.
+Walter Scott|Oh, what a tangled web we weave, when first we practise to deceive!
+Jean de La Fontaine|Patience and time do more than strength or passion.
+George Herbert|Living well is the best revenge.
+Baruch Spinoza|I have striven not to laugh at human actions, not to weep at them, nor to hate them, but to understand them.
+Rene Descartes|It is not enough to have a good mind; the main thing is to use it well.
+Desiderius Erasmus|In the country of the blind the one-eyed man is king.
+John Greenleaf Whittier|Of all sad words of tongue or pen, the saddest are these: 'It might have been!'
+James Russell Lowell|Not failure, but low aim, is crime.
+Oliver Wendell Holmes Sr.|The great thing in this world is not so much where we stand, as in what direction we are moving.
+Oliver Wendell Holmes Sr.|Many people die with their music still in them.
+Oliver Wendell Holmes Sr.|A moment's insight is sometimes worth a life's experience.
+Andrew Carnegie|As I grow older, I pay less attention to what men say. I just watch what they do.
+Elbert Hubbard|There is no failure except in no longer trying.
+Elbert Hubbard|Do not take life too seriously. You will never get out of it alive.
+Samuel Smiles|We learn wisdom from failure much more than from success.
+Mary Shelley|Nothing is so painful to the human mind as a great and sudden change.
+George Sand|There is only one happiness in life, to love and be loved.
+Florence Nightingale|How very little can be done under the spirit of fear.
+Elizabeth Cady Stanton|The best protection any woman can have is courage.
+Edith Wharton|There are two ways of spreading light: to be the candle or the mirror that reflects it.
+G. K. Chesterton|Angels can fly because they take themselves lightly.
+J. M. Barrie|The life of every man is a diary in which he means to write one story, and writes another.
+Kenneth Grahame|There is nothing absolutely nothing half so much worth doing as simply messing about in boats.
+Frances Hodgson Burnett|If you look the right way, you can see that the whole world is a garden.
+L. M. Montgomery|Isn't it nice to think that tomorrow is a new day with no mistakes in it yet?
+L. M. Montgomery|Kindred spirits are not so scarce as I used to think.
+Jerome K. Jerome|I like work; it fascinates me. I can sit and look at it for hours.
+Arthur Conan Doyle|It is a capital mistake to theorize before one has data.
+Arthur Conan Doyle|When you have eliminated the impossible, whatever remains, however improbable, must be the truth.
+Arthur Conan Doyle|There is nothing more deceptive than an obvious fact.
+Arthur Conan Doyle|Mediocrity knows nothing higher than itself, but talent instantly recognizes genius.
+Richard Steele|Reading is to the mind what exercise is to the body.
+Joseph Addison|What sunshine is to flowers, smiles are to humanity.
+John Locke|New opinions are always suspected, and usually opposed, without any other reason but because they are not already common.
+John Adams|Facts are stubborn things.
+Lord Chesterfield|Whatever is worth doing at all is worth doing well.
+John Stuart Mill|It is better to be a human being dissatisfied than a pig satisfied.
+John Stuart Mill|Ask yourself whether you are happy, and you cease to be so.
+Thomas Huxley|Try to learn something about everything and everything about something.
+Thomas Huxley|The great end of life is not knowledge, but action.
+Phillips Brooks|Do not pray for easy lives. Pray to be stronger men.
+Phillips Brooks|Character may be manifested in the great moments, but it is made in the small ones.
+Horatio Nelson|England expects that every man will do his duty.
+John Paul Jones|I have not yet begun to fight!
+Edward Bulwer-Lytton|The pen is mightier than the sword.
+Hans Christian Andersen|Where words fail, music speaks.
+Hans Christian Andersen|Every man's life is a fairy tale written by God's fingers.
+Arthur Schopenhauer|Talent hits a target no one else can hit; genius hits a target no one else can see.
+Arthur Schopenhauer|Compassion is the basis of morality.
+Soren Kierkegaard|Life can only be understood backwards; but it must be lived forwards.
+Soren Kierkegaard|The most common form of despair is not being who you are.
+Henrik Ibsen|A community is like a ship; everyone ought to be prepared to take the helm.
+Alexander Pushkin|Habit is given to us from above: it is a substitute for happiness.
+Ivan Turgenev|Whatever a man prays for, he prays for a miracle.
+Gustave Flaubert|Be regular and orderly in your life, so that you may be violent and original in your work.
+Alexandre Dumas|All human wisdom is contained in these two words: wait and hope.
+Marcel Proust|Let us be grateful to people who make us happy; they are the charming gardeners who make our souls blossom.
+Anatole France|Never lose a chance: it doesn't come every day.
+Zhuangzi|Happiness is the absence of the striving for happiness.
+Matsuo Basho|Do not seek to follow in the footsteps of the wise; seek what they sought.
+Kobayashi Issa|The world of dew is a world of dew, and yet, and yet.
+Omar Khayyam|The Moving Finger writes; and, having writ, moves on.
+Omar Khayyam|A book of verses underneath the bough, a jug of wine, a loaf of bread, and thou.
+Laurence Sterne|Respect for ourselves guides our morals; respect for others guides our manners.
+Harriet Beecher Stowe|Never give up, for that is just the place and time that the tide will turn.

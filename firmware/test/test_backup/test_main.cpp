@@ -20,6 +20,7 @@
 #include "hal/host/hooks.h"
 #include "hal/kv.h"
 #include "input/keys.h"
+#include "net/cities.h"
 #include "sys/backup.h"
 #include "sys/fsutil.h"
 #include "sys/reset.h"
@@ -181,6 +182,10 @@ void test_lock_screen_keys_validate() {
   TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(smart, strlen(smart), &p)));
   const char* tw = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"timeweather\",\"lock.every\":1}}";
   TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(tw, strlen(tw), &p)));
+  const char* thought = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"thought\",\"lock.every\":-1}}";
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(thought, strlen(thought), &p)));
+  const char* thought_bad = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"thought-of-the-day\"}}";
+  TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(thought_bad, strlen(thought_bad), &p))) != 0);
   const char* tw_bad = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"time-weather\"}}";
   TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(tw_bad, strlen(tw_bad), &p))) != 0);
 }
@@ -258,6 +263,92 @@ void test_restore_round_trip_merges_and_leaves_secrets_alone() {
 }
 
 // ---------------------------------------------------------------------------------------------- card files
+static const char* kHead = "{\"schema\":1,\"kind\":\"shipwright-settings\",";
+
+void test_build_contains_the_city_list() {
+  net::openmeteo::CityList l;
+  l.n = 2;
+  snprintf(l.c[0].name, sizeof l.c[0].name, "Oslo");
+  l.c[0].lat = 59.91, l.c[0].lon = 10.75;
+  snprintf(l.c[1].name, sizeof l.c[1].name, "Z\xC3\xBCrich \"x\"");  // non-ASCII dropped, quote escaped
+  l.c[1].lat = 47.37, l.c[1].lon = 8.54;
+  TEST_ASSERT_TRUE(net::openmeteo::save_cities(l));
+  const std::string j = bk::build("20261113-1200");
+  TEST_ASSERT_NOT_NULL(strstr(j.c_str(), "\"cities\":[{\"name\":\"Oslo\",\"lat\":59.9100,\"lon\":10.7500}"));
+  TEST_ASSERT_NOT_NULL(strstr(j.c_str(), "\"name\":\"Zrich \\\"x\\\"\""));
+  TEST_ASSERT_NULL(strstr(j.c_str(), "\"q\""));
+  bk::Parsed p;
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(j.data(), j.size(), &p)));
+  TEST_ASSERT_TRUE(p.has_cities);
+  TEST_ASSERT_EQUAL(2, (int)p.cities.size());
+  TEST_ASSERT_NOT_NULL(strstr(bk::keys_line(p).c_str(), "cities"));
+}
+
+void test_build_without_a_list_on_card_carries_the_five_defaults() {
+  const std::string j = bk::build("20261113-1200");
+  bk::Parsed p;
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(j.data(), j.size(), &p)));
+  TEST_ASSERT_EQUAL(5, (int)p.cities.size());
+}
+
+void test_restore_applies_the_list_and_clamps_weather_cur() {
+  sys::settings::set_int("weather.cur", 4);
+  sys::settings::save();
+  const std::string j = std::string(kHead) +
+      "\"cities\":[{\"name\":\"Oslo\",\"lat\":59.91,\"lon\":10.75},{\"name\":\"Lima\",\"lat\":-12.04,\"lon\":-77.03}]}";
+  bk::Parsed p;
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(j.data(), j.size(), &p)));
+  TEST_ASSERT_TRUE(bk::apply(p));
+  TEST_ASSERT_TRUE(has_file("/data/cities.json"));
+  net::openmeteo::CityList l;
+  net::openmeteo::load_cities(l);
+  TEST_ASSERT_EQUAL(2, l.n);
+  TEST_ASSERT_EQUAL_STRING("Lima", l.c[1].name);
+  TEST_ASSERT_TRUE(l.c[1].lon < -77.02 && l.c[1].lon > -77.04);
+  TEST_ASSERT_EQUAL(1, sys::settings::get_int("weather.cur"));  // 4 clamped to the last city
+  // no leftover temp file
+  for (const std::string& n : dir_names("/data")) TEST_ASSERT_NULL(strstr(n.c_str(), ".tmp"));
+}
+
+void test_restore_keeps_weather_cur_when_inside_the_list() {
+  sys::settings::set_int("weather.cur", 1);
+  const std::string j = std::string(kHead) + "\"cities\":[{\"name\":\"A\",\"lat\":1,\"lon\":1},{\"name\":\"B\",\"lat\":2,\"lon\":2}]}";
+  bk::Parsed p;
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(j.data(), j.size(), &p)));
+  TEST_ASSERT_TRUE(bk::apply(p));
+  TEST_ASSERT_EQUAL(1, sys::settings::get_int("weather.cur"));
+}
+
+void test_old_backup_keeps_the_current_list() {
+  net::openmeteo::CityList l;
+  l.n = 1;
+  snprintf(l.c[0].name, sizeof l.c[0].name, "Keepville");
+  l.c[0].lat = 10, l.c[0].lon = 20;
+  TEST_ASSERT_TRUE(net::openmeteo::save_cities(l));
+  sys::settings::set_int("weather.cur", 0);
+  const std::string j = std::string(kHead) + "\"settings\":{\"sleep.idle_s\":600}}";
+  bk::Parsed p;
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(j.data(), j.size(), &p)));
+  TEST_ASSERT_FALSE(p.has_cities);
+  TEST_ASSERT_TRUE(bk::apply(p));
+  net::openmeteo::CityList m;
+  net::openmeteo::load_cities(m);
+  TEST_ASSERT_EQUAL(1, m.n);
+  TEST_ASSERT_EQUAL_STRING("Keepville", m.c[0].name);
+}
+
+void test_invalid_lists_are_refused_and_change_nothing() {
+  const char* bad[] = {"\"cities\":[]", "\"cities\":{}", "\"cities\":[{\"name\":\"x\",\"lat\":91,\"lon\":0}]",
+                       "\"cities\":[{\"name\":\"x\",\"lat\":0,\"lon\":0,\"q\":\"y\"}]"};
+  const char* want[] = {"bad_value", "bad_schema", "bad_value", "unknown_key"};
+  for (int i = 0; i < 4; i++) {
+    const std::string j = std::string(kHead) + bad[i] + "}";
+    bk::Parsed p;
+    TEST_ASSERT_EQUAL_STRING(want[i], bk::err_name(bk::validate(j.data(), j.size(), &p)));
+  }
+  TEST_ASSERT_FALSE(has_file("/data/cities.json"));
+}
+
 void test_stamp_and_create_name() {
   char s[16];
   bk::stamp(1794571200, s);
@@ -558,6 +649,12 @@ int main(int, char**) {
   RUN_TEST(test_vectors_file_agrees_with_the_validator);
   RUN_TEST(test_harbor_keep_is_not_restorable_nor_exported);
   RUN_TEST(test_weather_city_index_validates);
+  RUN_TEST(test_build_contains_the_city_list);
+  RUN_TEST(test_build_without_a_list_on_card_carries_the_five_defaults);
+  RUN_TEST(test_restore_applies_the_list_and_clamps_weather_cur);
+  RUN_TEST(test_restore_keeps_weather_cur_when_inside_the_list);
+  RUN_TEST(test_old_backup_keeps_the_current_list);
+  RUN_TEST(test_invalid_lists_are_refused_and_change_nothing);
   RUN_TEST(test_lock_screen_keys_validate);
   RUN_TEST(test_build_saves_whitelisted_settings_and_no_secrets);
   RUN_TEST(test_restore_round_trip_merges_and_leaves_secrets_alone);

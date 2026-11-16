@@ -8,6 +8,7 @@
 #include "hal/clock.h"
 #include "hal/fs.h"
 #include "hal/kv.h"
+#include "net/cities.h"
 #include "sys/fsutil.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
@@ -31,7 +32,7 @@ struct K {
 const char* const kFonts[] = {"mono", "serif", nullptr};
 const char* const kSpacing[] = {"normal", "roomy", nullptr};
 const char* const kOrients[] = {"portrait", "landscape", "landscape-flip", nullptr};
-const char* const kLockModes[] = {"ship", "clock", "smart", "timeweather", "todo", "reminders", "github", "weather", "news", "book", nullptr};
+const char* const kLockModes[] = {"ship", "clock", "smart", "timeweather", "thought", "todo", "reminders", "github", "weather", "news", "book", nullptr};
 const char* const kUnits[] = {"metric", "us", nullptr};
 const char* const kAqiScales[] = {"us", "in", "eu", nullptr};
 const char* const kLayouts[] = {"default", "swap_sides", "left_handed", nullptr};
@@ -340,6 +341,63 @@ bool name_ok(const char* name) {  // settings-YYYYMMDD-HHMM.json
   return true;
 }
 
+static_assert(kCityMax == net::openmeteo::kMaxCities, "backup city cap follows the Weather app");
+
+// "cities":[{"name":..,"lat":..,"lon":..}, ...]. The value is at the cursor (read_val saw an array start).
+// Errors: not an array -> bad_schema; 0 or more than 5 entries, a non-object entry, a missing or bad field -> bad_value;
+// a field other than name/lat/lon -> unknown_key (first problem in document order).
+Err read_cities(const char* text, Cur& c, std::vector<City>* out) {
+  if (c.peek() != '[') {
+    Val skip = read_val(c);
+    (void)skip;
+    return Err::BadSchema;
+  }
+  const size_t b = c.i;
+  syn_value(c, 0);
+  Cur o(text, c.i);
+  o.i = b + 1;
+  int count = 0;
+  if (!o.eat(']')) {
+    do {
+      if (count >= kCityMax) return Err::BadValue;
+      count++;
+      if (o.peek() != '{') return Err::BadValue;
+      const size_t eb = o.i;
+      syn_value(o, 0);
+      Cur q(text, o.i);
+      q.i = eb + 1;
+      City city;
+      bool hn = false, ha = false, ho = false;
+      if (!q.eat('}')) {
+        do {
+          q.ws();
+          std::string key;
+          syn_string(q, &key);
+          q.eat(':');
+          const bool is_name = key == "name", is_lat = key == "lat", is_lon = key == "lon";
+          if (!is_name && !is_lat && !is_lon) return Err::UnknownKey;
+          const Val v = read_val(q);
+          if (is_name) {
+            if (v.kind != Val::Str || v.str.empty() || v.str.size() > kCityNameMax || !printable(v.str)) return Err::BadValue;
+            city.name = v.str;
+            hn = true;
+          } else {
+            if (v.kind != Val::Num) return Err::BadValue;
+            const double d = strtod(std::string(text + v.begin, v.end - v.begin).c_str(), nullptr);
+            const double lim = is_lat ? 90.0 : 180.0;
+            if (!(d >= -lim && d <= lim)) return Err::BadValue;
+            (is_lat ? city.lat : city.lon) = d;
+            (is_lat ? ha : ho) = true;
+          }
+        } while (q.eat(','));
+      }
+      if (!hn || !ha || !ho) return Err::BadValue;
+      if (out) out->push_back(city);
+    } while (o.eat(','));
+  }
+  return count == 0 ? Err::BadValue : Err::Ok;
+}
+
 struct Notice {
   bool pending = false;
   char line[64] = {0};
@@ -409,6 +467,11 @@ Err validate(const char* text, size_t n, Parsed* out) {
             res.settings.push_back({sk, norm});
           } while (o.eat(','));
         }
+      } else if (key == "cities") {
+        res.cities.clear();
+        const Err e = read_cities(text, c, &res.cities);
+        if (e != Err::Ok) return e;
+        res.has_cities = true;
       } else if (key == "nvs") {
         const Val v = read_val(c);
         if (v.kind != Val::Obj) return Err::BadSchema;
@@ -453,6 +516,7 @@ std::string keys_line(const Parsed& p) {
   std::string o;
   for (const Item& it : p.settings) o += (o.empty() ? "" : ",") + it.key;
   for (const NvsItem& it : p.nvs) o += (o.empty() ? "" : ",") + ("nvs:" + it.ns + "." + it.key);
+  if (p.has_cities) o += (o.empty() ? "" : ",") + std::string("cities");
   return o;
 }
 
@@ -484,14 +548,43 @@ std::string build(const char* created) {
       o += std::string(first ? "" : ",") + "\"" + key + "\":\"" + val + "\"";
       first = false;
     }
-  o += "}}}\n";
+  o += "}}";
+  net::openmeteo::CityList cl;
+  net::openmeteo::load_cities(cl);  // the list on the card, or the built-in five
+  o += ",\"cities\":[";
+  for (int i = 0; i < cl.n; i++) {
+    std::string nm;  // printable ASCII only (UTF-8 bytes dropped), 1..48 chars
+    for (const char* ch = cl.c[i].name; *ch && nm.size() < kCityNameMax; ch++)
+      if ((unsigned char)*ch >= 0x20 && (unsigned char)*ch <= 0x7E) nm += *ch;
+    if (nm.empty()) nm = "City";
+    char ll[64];
+    snprintf(ll, sizeof ll, "\"lat\":%.4f,\"lon\":%.4f", cl.c[i].lat, cl.c[i].lon);
+    o += std::string(i ? "," : "") + "{\"name\":" + quote(nm) + "," + ll + "}";
+  }
+  o += "]}\n";
   return o;
 }
 
 bool apply(const Parsed& p) {
   for (const Item& it : p.settings) sys::settings::set_raw(it.key.c_str(), it.raw.c_str());
   for (const NvsItem& it : p.nvs) hal::kv::set(it.ns.c_str(), it.key.c_str(), it.val.c_str());
-  return sys::settings::save();
+  bool cities_ok = true;
+  if (p.has_cities && !p.cities.empty()) {
+    net::openmeteo::CityList cl;
+    for (const City& c : p.cities) {
+      if (cl.n >= net::openmeteo::kMaxCities) break;
+      net::openmeteo::Place& pl = cl.c[cl.n++];
+      snprintf(pl.name, sizeof pl.name, "%s", c.name.c_str());  // ponytail: 47 chars on the device (48 with the NUL), a 48th is cut
+      pl.lat = c.lat;
+      pl.lon = c.lon;
+    }
+    cities_ok = net::openmeteo::save_cities(cl);
+    if (cities_ok) {
+      const int cur = sys::settings::get_int("weather.cur", 0);
+      if (cur >= cl.n) sys::settings::set_int("weather.cur", cl.n - 1);
+    }
+  }
+  return sys::settings::save() && cities_ok;
 }
 
 void stamp(int64_t local_unix, char* out) {

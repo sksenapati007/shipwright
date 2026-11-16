@@ -577,3 +577,14 @@ W1 Time & weather lock page (Settings > Lock screen > Show on lock screen > Time
 - [ ] Migration: on a card that has only the old place.json / weather.json (and no cities.json), the old place is city 0 and still shows its forecast. After the first refresh /data/cities.json and /data/wx/*.json exist.
 - [ ] Harbor "Sync weather" for a place that is in the device list shows on the device. For a place that is not in the list the device ignores it.
 - [ ] Static DRAM margin is 4084 bytes (gate needs 4000). Any later DRAM growth needs a matching cut.
+
+## Phase 9.8 (thought of the day + pixel-art lock screen; city list in backups; user-approved extra phase; no plan table: the task notes below are the spec)
+
+- [ ] Set Settings > Lock screen > Thought of the day, press Power: confirm the pixel-art scene, the serif quote, the author and today's date. Check that nothing is clipped and the e-paper contrast of the dithered skies is acceptable.
+- [ ] Leave the device asleep over local midnight (no Wi-Fi involved): confirm the page changes to a new quote, scene and date a few minutes after 00:00, never shows yesterday's date, and that this wake never starts Wi-Fi.
+- [ ] With the battery under 20 % and not charging, sleep on the Thought page: confirm the footer says 'paused . low battery' and the date line starts with 'As of'.
+- [ ] Time & weather: confirm the 2-line quote block under the forecast rows; confirm the minute updates stay partial with no flash; at midnight the hourly Clean refresh shows the new quote.
+- [ ] Use the Wi-Fi app, then sleep on Time & weather or Thought: confirm one request to zenquotes.io per local day at most (check /log.txt or the router), /data/quote.json holds the quote with today's date, and 'Quotes by ZenQuotes' shows for that quote only.
+- [ ] Measure battery drain on Thought mode (one wake per day) against Ship art.
+- [ ] Back up on a device with 3 custom cities and weather.cur=2. Wipe /data/cities.json, restore the backup, and confirm the Weather app shows the same 3 cities and the same city on screen.
+- [ ] Restore an older settings-*.json made before this change (no cities) and confirm the current city list is unchanged.

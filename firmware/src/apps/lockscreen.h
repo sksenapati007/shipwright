@@ -47,5 +47,15 @@ int smart_headline_lines(const char* title, int width_px, char (*lines)[200]);
 // plus reminders due and not dismissed.
 int notification_count(int64_t now);
 
+// ---- Thought of the day page (Phase 9.8 Q1) ----
+// Mode Thought draws a pixel-art scene, the day's quote in large serif type, its author and the date (see sys/quietwake.h and sys/quotes.h).
+// Exposed for tests: how `text` is laid out on that page (serif size 30, 24 or 20 px; line count; the height the lines need against the
+// height the page has for them; `cut` is true only when even 20 px does not fit and the last line ends in "...").
+struct ThoughtFit {
+  int size_px = 0, lines = 0, height = 0, area = 0;
+  bool cut = false;
+};
+ThoughtFit thought_fit(const char* text);
+
 }  // namespace lockscreen
 }  // namespace apps

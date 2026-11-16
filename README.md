@@ -165,6 +165,9 @@ Shipwright is MIT licensed (see `LICENSE`). Third-party parts and their licences
 - Lua 5.4 (MIT), HarfBuzz (MIT), qrcodegen (MIT), a public-domain SHA-256, IANA tz data (public domain)
 - Noto Serif, Noto Serif Devanagari, Noto Sans and JetBrains Mono fonts (SIL OFL 1.1, subset)
 - pixelarticons icons (MIT)
+- ZenQuotes (https://zenquotes.io): the online "Thought of the day" quote. It is fetched at most once a day over a Wi-Fi session that is
+  already up, and the screen says "Quotes by ZenQuotes" whenever such a quote is shown (their attribution rule)
+- The built-in quotes are by authors who died before 1956 (public domain)
 
-The coin art, the lock-screen ship art and the Dock ships are original works made for Shipwright.
+The coin art, the lock-screen ship art, the Thought of the day pixel-art scenes and the Dock ships are original works made for Shipwright.
 All licence texts are listed in [licenses/README.md](licenses/README.md).

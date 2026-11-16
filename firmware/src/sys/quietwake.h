@@ -24,10 +24,10 @@
 
 namespace sys::quietwake {
 
-enum class Mode : uint8_t { Ship, Clock, Smart, TimeWeather, Todo, Reminders, GitHub, Weather, News, Book };
-constexpr int kModes = 10;
-const char* mode_key(Mode m);    // settings value: "ship", "clock", "smart", "timeweather", "todo", "reminders", "github", "weather", "news", "book"
-const char* mode_label(Mode m);  // "Ship art", "Clock", "Smart", "Time & weather", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
+enum class Mode : uint8_t { Ship, Clock, Smart, TimeWeather, Thought, Todo, Reminders, GitHub, Weather, News, Book };
+constexpr int kModes = 11;
+const char* mode_key(Mode m);    // settings value: "ship", "clock", "smart", "timeweather", "thought", "todo", "reminders", "github", "weather", "news", "book"
+const char* mode_label(Mode m);  // "Ship art", "Clock", "Smart", "Time & weather", "Thought of the day", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
 Mode mode();                     // lock.mode; absent or unknown = Ship
 void set_mode(Mode m);           // memory only; the caller saves
 Mode next_mode(Mode m);          // the Settings row cycles through the list
@@ -144,6 +144,25 @@ uint8_t smart_due(int64_t now);
 // partial refresh that the minute update would have made anyway. Measure on device.
 uint8_t timeweather_due(int64_t now);  // kSmartWeather or 0
 
+// ---- the Thought of the day page (Phase 9.8 Q1, user-approved extra) ----
+// Settings > Lock screen > Thought of the day: a quote in large serif type, its author, the date and a pixel-art scene (apps/lockscreen,
+// sys/quotes, gfx/thought_art). The page depends on the LOCAL DATE only, so it needs ONE timer wake per day: arm_next() arms a quiet
+// wake kThoughtAfterMidnightS after the next local midnight (found with the local_hour hook, so a zone with daylight saving
+// still lands after midnight; the early-wake slack of arm_next is at most 90 s, so the date on the glass is never yesterday's).
+// No minute wakes, no "Update every" row (is_timed() is false), and NO radio: the wake never starts Wi-Fi (refresh() returns before
+// the radio step for a mode that is not live). An online quote (sys/quotes) reaches this page only through a Wi-Fi session that is
+// already up (an hourly weather wake of Smart / Time & weather, or the Wi-Fi session before the sleep-time draw).
+//  - Paused: with no timer armed (battery under kMinBatteryPct and not charging, safe mode) the date on the glass would go stale,
+//    so the page drawn at sleep says "paused" and shows the date it was drawn for in the footer (thought_pause()).
+constexpr int kThoughtAfterMidnightS = 120;
+// UTC time of the next Thought wake after `now`: local midnight + kThoughtAfterMidnightS (UTC midnight when the hour hook is not set).
+int64_t thought_next_due(int64_t now);
+// Why the Thought page has no timed wake after this sleep; None when one is armed or the clock is not set. Mode Thought only.
+Pause thought_pause();
+// Local date of a UTC time as yyyymmdd (the quote's date key); 0 when `utc` <= 0. Uses Hooks::local_date when set, else the offset
+// worked out from the local_hour hook (exact for every zone from -10:00 to +13:45; UTC when no hook is set).
+int local_date_key(int64_t utc);
+
 // ---- skip rules ----
 enum class Skip : uint8_t { None, LowBattery, SafeMode, QuietHours, NoWifi, NoClock };
 constexpr uint8_t kMinBatteryPct = 20;
@@ -174,6 +193,7 @@ struct Hooks {
   bool (*autojoin)(uint32_t timeout_ms);  // join a saved network (the Wi-Fi app's autojoin); radio already held
   int (*local_hour)(int64_t utc);         // local hour of day 0..23, -1 when unknown
   bool (*cancel)();                       // Power pressed: abort the fetch
+  int (*local_date)(int64_t utc) = nullptr;  // optional: local date as yyyymmdd (exact in every zone); null = derive it from local_hour
 };
 void set_hooks(const Hooks& h);
 
