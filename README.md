@@ -168,6 +168,8 @@ Shipwright is MIT licensed (see `LICENSE`). Third-party parts and their licences
 - ZenQuotes (https://zenquotes.io): the online "Thought of the day" quote. It is fetched at most once a day over a Wi-Fi session that is
   already up, and the screen says "Quotes by ZenQuotes" whenever such a quote is shown (their attribution rule)
 - The built-in quotes are by authors who died before 1956 (public domain)
+- The Sanskrit verses of the "Shloka of the day" lock screen are public-domain texts (Gita, Upanishads, Vedas, Hitopadesha, subhashitas); their English
+  meanings are original paraphrases
 
-The coin art, the lock-screen ship art, the Thought of the day pixel-art scenes and the Dock ships are original works made for Shipwright.
+The coin art, the lock-screen ship art, the Thought of the day pixel-art scenes, the Shloka of the day symbol scenes and meanings, and the Dock ships are original works made for Shipwright.
 All licence texts are listed in [licenses/README.md](licenses/README.md).

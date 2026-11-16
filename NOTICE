@@ -69,5 +69,15 @@ This project includes or builds on third-party work:
 - Thought of the day pixel art (scripts/gen_thought_art.py, firmware/assets/art/thought_*, firmware/src/gfx/thought_art.cpp):
   eight original scenes drawn procedurally (shapes, ordered dither, seeded strokes) for Shipwright. Nothing is copied or traced.
   The serif sizes of that page are rasterized from Noto Serif (OFL above) by scripts/gen_quote_fonts.py.
+- Shloka of the day (firmware/assets/shlokas/shlokas.txt, compiled into firmware/src/sys/shloka_data.cpp by scripts/gen_shlokas.py): the
+  Sanskrit verses come from texts in the public domain (Bhagavad Gita, the Upanishads, the Vedas, the Hitopadesha, the Manusmriti,
+  Bhartrihari, Kalidasa, and traditional prayers and subhashitas, all far older than any copyright). The verse text is not taken from a
+  modern critical edition. The English meanings are original short paraphrases written for Shipwright; no published translation was
+  copied. The file header says which records were checked against a public online edition (Sanskrit Wikisource) and which are flagged
+  "?" for the maintainer to check. The Devanagari is drawn with the Noto Serif Devanagari subset and HarfBuzz listed above.
+- Shloka of the day art (scripts/gen_shloka_art.py, firmware/assets/art/shloka_*, firmware/src/gfx/shloka_art.cpp): eight original scenes
+  of sacred symbols (Om, lotus, diya, kalash, shankha, trishul with damru, peacock feather with bansuri, veena), drawn procedurally for
+  Shipwright; there are no human or divine figures. Nothing is copied or traced. The Om letter is U+0950 set in Noto Serif Devanagari
+  Bold (OFL above).
 
 All licence texts are listed in licenses/README.md.

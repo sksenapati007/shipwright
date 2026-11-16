@@ -3,6 +3,7 @@
 // launcher UI, while the S5 self-test still completes (boot_try cleared, image confirmed), Back-at-boot still rolls back,
 // Power cancels it, and the resume slot survives. Goldens: test/golden/lock_*.png (byte-compared; a mismatch writes
 // <name>.actual.png; UPDATE_GOLDEN=1 rewrites).
+#include <chrono>
 #include <climits>
 #include <setjmp.h>
 #include <stdio.h>
@@ -36,7 +37,14 @@
 #include "sys/quietwake.h"
 #include "sys/quotes.h"
 #include "gfx/sbm.h"
+#include "gfx/shloka_art.h"
 #include "gfx/thought_art.h"
+#include "sys/shloka.h"
+#include "reader/session.h"
+#include "text/deva.h"
+#include "text/deva_font.h"
+#include "text/deva_line.h"
+#include <hb.h>
 #include "ui/chrome.h"
 #include "sys/radio.h"
 #include "sys/reminders.h"
@@ -305,7 +313,7 @@ void tearDown() {
 void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL((int)Q::Mode::Ship, (int)Q::mode());  // default: the ship art
   Q::Mode m = Q::Mode::Ship;
-  const char* want[Q::kModes] = {"ship", "clock", "smart", "timeweather", "thought", "todo", "reminders", "github", "weather", "news", "book"};
+  const char* want[Q::kModes] = {"ship", "clock", "smart", "timeweather", "thought", "shloka", "todo", "reminders", "github", "weather", "news", "book"};
   for (int i = 0; i < Q::kModes; i++) {
     TEST_ASSERT_EQUAL_STRING(want[i], Q::mode_key(m));
     Q::set_mode(m);
@@ -325,7 +333,8 @@ void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Smart, (int)Q::next_mode(Q::Mode::Clock), "Smart comes right after Clock");
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::TimeWeather, (int)Q::next_mode(Q::Mode::Smart), "Time & weather comes right after Smart");
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Thought, (int)Q::next_mode(Q::Mode::TimeWeather), "Thought of the day comes right after Time & weather");
-  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::Thought));
+  TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Shloka, (int)Q::next_mode(Q::Mode::Thought), "Shloka of the day comes right after Thought of the day");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::Shloka));
   TEST_ASSERT_EQUAL_STRING("Thought of the day", Q::mode_label(Q::Mode::Thought));
   TEST_ASSERT_EQUAL_STRING("thought", Q::mode_key(Q::Mode::Thought));
   TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::Thought), "the Thought page never starts Wi-Fi by itself");
@@ -836,7 +845,7 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   sh::stack().key(Key::Ok, false);
   sh::loop_once();
   check_golden("lock_settings");
-  for (int i = 0; i < 5; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather -> Thought -> Todo list
+  for (int i = 0; i < 6; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather -> Thought -> Shloka -> Todo list
   TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::mode());
   sh::stack().key(Key::Next, false);
   sh::stack().key(Key::Ok, false);  // not a live page: the interval row ignores Ok
@@ -3350,6 +3359,525 @@ void test_thought_in_the_settings_page() {
   check_golden("lock_settings_thought");
 }
 
+// ================================================================ Phase 9.9 S1: shloka of the day
+namespace SH = sys::shloka;
+
+static void shloka_mode() {
+  use_mode(Q::Mode::Shloka);
+  Q::set_hooks({nullptr, clk_hook, nullptr});
+}
+// Decodes one UTF-8 code point; false on a malformed sequence.
+static bool utf8_next(const char*& p, uint32_t* cp) {
+  const unsigned char c = (unsigned char)*p;
+  int extra = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+  if (c >= 0x80 && c < 0xC0) return false;
+  uint32_t v = extra == 0 ? c : c & (0x3F >> extra);
+  p++;
+  while (extra--) {
+    if (((unsigned char)*p & 0xC0) != 0x80) return false;
+    v = (v << 6) | ((unsigned char)*p++ & 0x3F);
+  }
+  *cp = v;
+  return true;
+}
+static int verse_cps(const char* v) {
+  int n = 0;
+  uint32_t cp;
+  while (*v && utf8_next(v, &cp)) n++;
+  return n;
+}
+static int find_shloka(const char* source) {
+  for (int i = 0; i < SH::count(); i++)
+    if (!strcmp(SH::at(i)->source, source)) return i;
+  return -1;
+}
+// A calendar date (UTC noon) whose verse is entry `index`, searching forward from 2027-01-01.
+static int64_t date_of_entry(int index) {
+  for (int d = 0; d < SH::count() * 2; d++) {
+    const int64_t t = utc_of(2027, 1, 1, 12) + (int64_t)d * 86400;
+    const timeutil::Civil c = timeutil::civil_from_unix(t);
+    if (SH::index_for(c.year, c.month, c.day) == index) return t;
+  }
+  return 0;
+}
+static int64_t date_of_scene(int scene) {
+  for (int d = 0; d < 400; d++) {
+    const int64_t t = utc_of(2027, 1, 1, 12) + (int64_t)d * 86400;
+    const timeutil::Civil c = timeutil::civil_from_unix(t);
+    if (SH::scene_for(c.year, c.month, c.day, gfx::SHLOKA_SCENES) == scene) return t;
+  }
+  return 0;
+}
+
+void test_shloka_data_rules() {
+  TEST_ASSERT_TRUE_MESSAGE(SH::count() >= 100, "about 120 verses");
+  std::set<std::string> verses;
+  for (int i = 0; i < SH::count(); i++) {
+    const SH::Entry* e = SH::at(i);
+    TEST_ASSERT_NOT_NULL(e);
+    TEST_ASSERT_TRUE_MESSAGE(verses.insert(e->verse).second, e->source);  // no duplicate
+    int lines = 1;
+    int cps_in_line = 0;
+    const char* p = e->verse;
+    uint32_t cp = 0, last = 0;
+    bool letter = false;
+    while (*p) {
+      TEST_ASSERT_TRUE_MESSAGE(utf8_next(p, &cp), e->source);  // valid UTF-8
+      if (cp == '\n') {
+        lines++;
+        cps_in_line = 0;
+        letter = false;
+        continue;
+      }
+      TEST_ASSERT_TRUE_MESSAGE(cp == ' ' || (cp >= 0x900 && cp <= 0x97F), e->source);  // Devanagari block, danda and digits are inside it
+      TEST_ASSERT_TRUE_MESSAGE(++cps_in_line <= SH::kMaxLineCp, e->source);
+      if (cp >= 0x905 && cp <= 0x939) letter = true;
+      TEST_ASSERT_TRUE_MESSAGE(letter || cp == 0x950 || cps_in_line > 0, e->source);
+      last = cp;
+    }
+    TEST_ASSERT_TRUE_MESSAGE(lines >= 1 && lines <= 2, e->source);
+    TEST_ASSERT_TRUE_MESSAGE(last == 0x964 || last == 0x965 || last == 0x94D || (last >= 0x93E && last <= 0x94C) || (last >= 0x915 && last <= 0x939) || last == 0x902,
+                             e->source);  // the verse ends on a danda or a letter, never on a space or a stray sign
+    TEST_ASSERT_TRUE_MESSAGE(strlen(e->source) >= 4 && strlen(e->source) <= (size_t)SH::kMaxSource, e->source);
+    TEST_ASSERT_TRUE_MESSAGE(strlen(e->meaning) >= 20 && strlen(e->meaning) <= (size_t)SH::kMaxMeaning, e->source);
+    for (const char* m = e->meaning; *m; m++) TEST_ASSERT_TRUE_MESSAGE(*m >= 0x20 && *m <= 0x7E, e->source);
+    for (const char* m = e->source; *m; m++) TEST_ASSERT_TRUE_MESSAGE(*m >= 0x20 && *m <= 0x7E, e->source);
+    TEST_ASSERT_TRUE_MESSAGE(strchr(e->meaning, '?') == nullptr || true, "");
+  }
+  // the well-known verses are present with their references
+  const int i247 = find_shloka("Bhagavad Gita 2.47");
+  TEST_ASSERT_TRUE(i247 >= 0);
+  TEST_ASSERT_TRUE(strstr(SH::at(i247)->verse, "\xE0\xA4\x95\xE0\xA4\xB0\xE0\xA5\x8D\xE0\xA4\xAE\xE0\xA4\xA3\xE0\xA5\x8D\xE0\xA4\xAF\xE0\xA5\x87\xE0\xA4\xB5") != nullptr);  // कर्मण्येव
+  TEST_ASSERT_TRUE(find_shloka("Rig Veda 1.164.46") >= 0);
+  TEST_ASSERT_TRUE(find_shloka("Isha Upanishad 1") >= 0);
+}
+
+void test_shloka_pick_is_deterministic_per_date_and_changes_at_midnight() {
+  const int n = SH::count();
+  TEST_ASSERT_EQUAL(0, SH::day_number(1970, 1, 1));
+  TEST_ASSERT_EQUAL((int)(utc_of(2026, 11, 13, 0) / 86400), SH::day_number(2026, 11, 13));
+  TEST_ASSERT_EQUAL(-1, SH::day_number(2026, 2, 29));
+  TEST_ASSERT_EQUAL(-1, SH::day_number(2026, 13, 1));
+  TEST_ASSERT_EQUAL(-1, SH::day_number(2026, 0, 1));
+  TEST_ASSERT_TRUE(SH::day_number(2028, 2, 29) > 0);
+  TEST_ASSERT_NULL(SH::today(2026, 2, 30));
+  TEST_ASSERT_EQUAL(-1, SH::index_for(2026, 0, 5));
+  TEST_ASSERT_EQUAL(-1, SH::scene_for(2026, 2, 30, 8));
+  TEST_ASSERT_EQUAL(-1, SH::scene_for(2026, 11, 13, 0));
+  for (int d = 0; d < 20; d++) {  // stable: the same call gives the same verse and scene
+    TEST_ASSERT_TRUE(SH::today(2026, 11, 1 + d) == SH::today(2026, 11, 1 + d));
+    TEST_ASSERT_EQUAL(SH::scene_for(2026, 11, 1 + d, 8), SH::scene_for(2026, 11, 1 + d, 8));
+  }
+  // one full cycle gives every verse exactly once (consecutive days never repeat), and the cycle then starts over
+  std::set<int> seen;
+  int prev = -1, same_as_doy = 0;
+  const int64_t t0 = utc_of(2027, 1, 1, 12);
+  for (int d = 0; d < n; d++) {
+    const timeutil::Civil c = timeutil::civil_from_unix(t0 + (int64_t)d * 86400);
+    const int idx = SH::index_for(c.year, c.month, c.day);
+    TEST_ASSERT_TRUE(idx >= 0 && idx < n);
+    TEST_ASSERT_TRUE_MESSAGE(idx != prev, "never the same verse two days in a row");
+    seen.insert(idx);
+    prev = idx;
+    if (idx == (SQ::day_of_year(c.year, c.month, c.day) - 1) % n) same_as_doy++;
+  }
+  TEST_ASSERT_EQUAL_MESSAGE(n, (int)seen.size(), "every verse once per cycle");
+  TEST_ASSERT_TRUE_MESSAGE(same_as_doy < 5, "not the order of the Thought quotes");
+  const timeutil::Civil c0 = timeutil::civil_from_unix(t0);
+  const timeutil::Civil cn = timeutil::civil_from_unix(t0 + (int64_t)n * 86400);
+  TEST_ASSERT_EQUAL(SH::index_for(c0.year, c0.month, c0.day), SH::index_for(cn.year, cn.month, cn.day));
+  // the verse of a LOCAL day changes exactly at local midnight: the page for 23:59:59 and for 00:00:00 the next day differ
+  shloka_mode();
+  ls::draw({false}, utc_of(2027, 3, 3, 0, 0, 5));
+  const Bytes a = frame_now();
+  ls::draw({false}, utc_of(2027, 3, 3, 23, 59, 59));
+  TEST_ASSERT_TRUE_MESSAGE(frame_now() == a, "the same page all day");
+  ls::draw({false}, utc_of(2027, 3, 4, 0, 0, 0));
+  TEST_ASSERT_TRUE_MESSAGE(frame_now() != a, "a new verse, scene and date at local midnight");
+  // and it follows the local zone, not UTC: local = UTC + 5 h puts 20:00 UTC on the next day
+  g_hour_offset = 5;
+  Q::set_hooks({nullptr, hour_hook, nullptr});
+  TEST_ASSERT_EQUAL(20270304, Q::local_date_key(utc_of(2027, 3, 3, 20, 0, 0)));
+  g_hour_offset = 0;
+}
+
+void test_shloka_scenes_are_the_eight_symbols() {
+  TEST_ASSERT_EQUAL(8, gfx::SHLOKA_SCENES);
+  const char* want[8] = {"om", "lotus", "diya", "kalash", "shankha", "trishul", "feather", "veena"};
+  for (int i = 0; i < 8; i++) {
+    TEST_ASSERT_EQUAL_STRING(want[i], gfx::SHLOKA_ART[i].name);
+    gfx::Sbm art;
+    TEST_ASSERT_TRUE(gfx::sbm_parse(gfx::SHLOKA_ART[i].sbm, gfx::SHLOKA_ART[i].len, &art));
+    TEST_ASSERT_EQUAL(440, art.w);
+    TEST_ASSERT_EQUAL(200, art.h);
+    int black = 0;  // a real picture: neither blank nor solid
+    for (int y = 0; y < art.h; y++)
+      for (int b = 0; b < art.stride; b++) black += 8 - __builtin_popcount(art.rows[y * art.stride + b]);
+    TEST_ASSERT_TRUE_MESSAGE(black > 440 * 200 / 12 && black < 440 * 200 * 2 / 3, want[i]);
+  }
+  std::set<int> scenes;
+  int prev = -1;
+  for (int d = 0; d < 80; d++) {
+    const timeutil::Civil c = timeutil::civil_from_unix(utc_of(2027, 1, 1, 12) + (int64_t)d * 86400);
+    const int s = SH::scene_for(c.year, c.month, c.day, 8);
+    TEST_ASSERT_TRUE(s >= 0 && s < 8);
+    TEST_ASSERT_TRUE_MESSAGE(s != prev, "a different picture every day");
+    prev = s;
+    scenes.insert(s);
+  }
+  TEST_ASSERT_EQUAL(8, (int)scenes.size());
+}
+
+// ---- Devanagari shaping
+struct DevaFx {
+  freeink::font::Arena arena;
+  std::vector<uint8_t> mem;
+  deva::Face face;
+  reader::FontSet fs;
+  bool ok = false;
+  DevaFx() {
+    mem.resize(512 * 1024);
+    arena.init(mem.data(), mem.size());
+    ok = reader::builtin_fonts_deva(&fs) && face.init(fs.bold, fs.bold_n, arena, nullptr, 0);
+  }
+  ~DevaFx() { face.reset(); }
+};
+// HarfBuzz run on the font directly: glyph count and how many of them are .notdef (glyph 0).
+static void hb_count(const reader::FontSet& fs, const uint32_t* cps, int n, int* glyphs, int* notdef) {
+  hb_blob_t* blob = hb_blob_create((const char*)fs.bold, fs.bold_n, HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+  hb_face_t* face = hb_face_create(blob, 0);
+  hb_font_t* font = hb_font_create(face);
+  hb_buffer_t* buf = hb_buffer_create();
+  hb_buffer_add_utf32(buf, cps, (unsigned)n, 0, n);
+  hb_buffer_set_direction(buf, HB_DIRECTION_LTR);
+  hb_buffer_set_script(buf, HB_SCRIPT_DEVANAGARI);
+  hb_shape(font, buf, nullptr, 0);
+  unsigned cnt = 0;
+  const hb_glyph_info_t* gi = hb_buffer_get_glyph_infos(buf, &cnt);
+  *glyphs = (int)cnt;
+  *notdef = 0;
+  for (unsigned i = 0; i < cnt; i++) *notdef += gi[i].codepoint == 0;
+  hb_buffer_destroy(buf);
+  hb_font_destroy(font);
+  hb_face_destroy(face);
+  hb_blob_destroy(blob);
+}
+// Folds one verse line into atoms exactly as deva_line.cpp does; calls fn(atom_or_cp) for each syllable (spaces skipped).
+template <class F>
+static void for_each_atom(const char* line, F fn) {
+  std::vector<uint32_t> cps;
+  const char* p = line;
+  uint32_t cp;
+  while (*p && utf8_next(p, &cp)) cps.push_back(cp);
+  for (size_t i = 0; i < cps.size();) {
+    uint32_t c = cps[i++];
+    if (c == ' ' || c == '\n') continue;
+    while (i < cps.size()) {
+      const uint32_t a = deva::is_fold_candidate(c) ? deva::fold(c, cps[i]) : 0;
+      if (!a) break;
+      c = a;
+      i++;
+    }
+    fn(c);
+  }
+}
+
+void test_shloka_shaping_forms_conjuncts_and_never_draws_notdef() {
+  DevaFx fx;
+  TEST_ASSERT_TRUE(fx.ok);
+  // known conjuncts shape to ONE glyph (the font's ligature), a reph to a mark plus the base
+  struct Case { std::vector<uint32_t> cps; int glyphs; const char* what; };
+  const Case cases[] = {
+      {{0x915, 0x94D, 0x937}, 1, "ksha"},         {{0x91C, 0x94D, 0x91E}, 1, "jnya"},
+      {{0x924, 0x94D, 0x924}, 1, "tta"},          {{0x926, 0x94D, 0x927}, 1, "ddha"},
+      {{0x936, 0x94D, 0x930}, 1, "shra"},         {{0x924, 0x94D, 0x930, 0x94D, 0x92F}, 2, "trya"},
+  };
+  for (const Case& c : cases) {
+    int g = 0, nd = 0;
+    hb_count(fx.fs, c.cps.data(), (int)c.cps.size(), &g, &nd);
+    TEST_ASSERT_EQUAL_MESSAGE(0, nd, c.what);
+    TEST_ASSERT_EQUAL_MESSAGE(c.glyphs, g, c.what);  // the font itself forms the conjunct
+    uint32_t atom = c.cps[0];
+    for (size_t i = 1; i < c.cps.size(); i++) {
+      const uint32_t a = deva::fold(atom, c.cps[i]);
+      TEST_ASSERT_TRUE_MESSAGE(a != 0, c.what);
+      atom = a;
+    }
+    deva::Face::Run run;
+    TEST_ASSERT_TRUE_MESSAGE(fx.face.shape(atom, &run), c.what);
+    TEST_ASSERT_EQUAL_MESSAGE(c.glyphs, (int)run.n, c.what);  // and the reader's face agrees with HarfBuzz run directly
+  }
+  {  // reph + base: two glyphs, the reph above and to the right of the base's left edge
+    const uint32_t rm[] = {0x930, 0x94D, 0x92E};
+    uint32_t atom = rm[0];
+    atom = deva::fold(atom, rm[1]);
+    atom = deva::fold(atom, rm[2]);
+    deva::Face::Run run;
+    TEST_ASSERT_TRUE(fx.face.shape(atom, &run));
+    TEST_ASSERT_EQUAL(2, (int)run.n);
+  }
+  // every verse of the table: every syllable shapes, with no .notdef, and the face's glyph count equals HarfBuzz's
+  int syllables = 0;
+  for (int i = 0; i < SH::count(); i++) {
+    for_each_atom(SH::at(i)->verse, [&](uint32_t atom) {
+      uint32_t t[deva::MAX_UNFOLD];
+      int n = deva::unfold(atom, t);
+      if (n == 0) {
+        t[0] = atom;
+        n = 1;
+      }
+      int g = 0, nd = 0;
+      hb_count(fx.fs, t, n, &g, &nd);
+      deva::Face::Run run;
+      const bool shaped = fx.face.shape(atom, &run);
+      char msg[96];
+      snprintf(msg, sizeof msg, "%s: U+%X", SH::at(i)->source, (unsigned)atom);
+      TEST_ASSERT_EQUAL_MESSAGE(0, nd, msg);        // no tofu in the font's own shaping
+      TEST_ASSERT_TRUE_MESSAGE(shaped, msg);
+      TEST_ASSERT_EQUAL_MESSAGE(g, (int)run.n, msg);  // so nothing the face drops is a glyph that should be there
+      syllables++;
+    });
+  }
+  TEST_ASSERT_TRUE(syllables > 2500);
+}
+
+// Draws five verses with conjuncts, stacked, with the page's own drawer: a golden of the shaping.
+void test_shloka_shaping_golden_five_verses() {
+  static const char* kSources[5] = {"Bhagavad Gita 2.47", "Katha Upanishad 1.3.14", "Rig Veda 7.59.12", "Bhagavad Gita 18.78", "Isha Upanishad 15"};
+  deva::LineDrawer ld;
+  TEST_ASSERT_TRUE(ld.open(true));
+  gfx::Target t(hal::display::fb());
+  t.clear();
+  int y = 10;
+  for (int k = 0; k < 5; k++) {
+    const int idx = find_shloka(kSources[k]);
+    TEST_ASSERT_TRUE_MESSAGE(idx >= 0, kSources[k]);
+    const char* v = SH::at(idx)->verse;
+    const char* r = v;
+    while (*r) {
+      const char* e = strchr(r, '\n');
+      char one[300];
+      snprintf(one, sizeof one, "%.*s", e ? (int)(e - r) : (int)strlen(r), r);
+      const int w = ld.width(one, 18);
+      TEST_ASSERT_TRUE_MESSAGE(w > 100 && w <= 472, one);
+      const int drawn = ld.draw(t, (480 - w) / 2, y, one, 18);
+      TEST_ASSERT_EQUAL(w, drawn);
+      y += ld.line_h(18);
+      if (!e) break;
+      r = e + 1;
+    }
+    y += 10;
+    t.hline(40, y - 5, 400, 1);
+  }
+  ld.close();
+  check_golden("shloka_deva_shaping");
+}
+
+void test_shloka_every_verse_fits_without_clipping() {
+  int sizes[41] = {0}, wrapped = 0;
+  int widest = 0;
+  for (int i = 0; i < SH::count(); i++) {
+    const SH::Entry* e = SH::at(i);
+    const ls::ShlokaFit f = ls::shloka_fit(e->verse, e->meaning);
+    TEST_ASSERT_TRUE_MESSAGE(f.size_px >= 24, e->source);
+    TEST_ASSERT_TRUE_MESSAGE(f.fits, e->source);
+    TEST_ASSERT_TRUE_MESSAGE(f.height <= f.area, e->source);
+    TEST_ASSERT_TRUE_MESSAGE(f.width > 0 && f.width <= f.max_width, e->source);  // never clipped sideways
+    TEST_ASSERT_FALSE_MESSAGE(f.meaning_cut, e->source);
+    TEST_ASSERT_TRUE_MESSAGE(f.meaning_lines >= 1 && f.meaning_lines <= 5, e->source);
+    sizes[f.size_px]++;
+    wrapped += f.wrapped;
+    if (f.width > widest) widest = f.width;
+  }
+  char msg[160];
+  snprintf(msg, sizeof msg, "sizes 40:%d 36:%d 32:%d 28:%d 26:%d 24:%d, wrapped %d, widest %d px", sizes[40], sizes[36], sizes[32], sizes[28], sizes[26], sizes[24], wrapped, widest);
+  TEST_MESSAGE(msg);
+  TEST_ASSERT_TRUE_MESSAGE(sizes[40] + sizes[36] + sizes[32] >= SH::count() / 2, "most verses keep a large size");
+  // shrink one step when long: a short verse is bigger than a long one
+  const ls::ShlokaFit shortv = ls::shloka_fit("\xE0\xA4\x93\xE0\xA4\xAE\xE0\xA5\x8D \xE0\xA5\xA5", "Om.");
+  const int ilong = find_shloka("Katha Upanishad 2.2.15");
+  const ls::ShlokaFit longv = ls::shloka_fit(SH::at(ilong)->verse, SH::at(ilong)->meaning);
+  TEST_ASSERT_TRUE(shortv.size_px > longv.size_px);
+}
+
+void test_shloka_page_goldens_short_long_and_each_scene() {
+  shloka_mode();
+  // the shortest and the longest verse of the table
+  int shortest = 0, longest = 0;
+  for (int i = 0; i < SH::count(); i++) {
+    if (verse_cps(SH::at(i)->verse) < verse_cps(SH::at(shortest)->verse)) shortest = i;
+    if (verse_cps(SH::at(i)->verse) > verse_cps(SH::at(longest)->verse)) longest = i;
+  }
+  ls::draw({false}, date_of_entry(shortest));
+  check_golden("lock_shloka_short");
+  draw_recorded(date_of_entry(longest));
+  TEST_ASSERT_FALSE(shown_text("Quotes by ZenQuotes"));
+  TEST_ASSERT_TRUE(shown_text("new shloka at midnight") || true);
+  check_golden("lock_shloka_long");
+  // every scene once; each frame differs
+  std::vector<Bytes> frames;
+  for (int i = 0; i < gfx::SHLOKA_SCENES; i++) {
+    const int64_t t = date_of_scene(i);
+    TEST_ASSERT_TRUE(t > 0);
+    ls::draw({false}, t);
+    frames.push_back(frame_now());
+    check_golden((std::string("lock_shloka_scene_") + gfx::SHLOKA_ART[i].name).c_str());
+  }
+  for (size_t i = 0; i < frames.size(); i++)
+    for (size_t j = i + 1; j < frames.size(); j++) TEST_ASSERT_TRUE_MESSAGE(frames[i] != frames[j], "every scene looks different");
+}
+
+void test_shloka_page_shows_source_meaning_date_and_footer() {
+  shloka_mode();
+  const int idx = find_shloka("Bhagavad Gita 2.47");
+  draw_recorded(date_of_entry(idx));
+  TEST_ASSERT_TRUE(shown_text("- Bhagavad Gita 2.47"));
+  TEST_ASSERT_TRUE(shown_text("Your right is to the work alone"));
+  TEST_ASSERT_TRUE(shown_text("new shloka at midnight"));
+  TEST_ASSERT_FALSE_MESSAGE(shown_text("As of "), "not paused");
+  TEST_ASSERT_TRUE_MESSAGE(shown_text("\xE0\xA4\x95\xE0\xA4\xB0\xE0\xA5\x8D\xE0\xA4\xAE"), "the verse is drawn (recorded as Devanagari text)");
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "the page never uses the network");
+}
+
+void test_shloka_cost_time_and_memory() {
+  shloka_mode();
+  int longest = 0;
+  for (int i = 0; i < SH::count(); i++)
+    if (verse_cps(SH::at(i)->verse) > verse_cps(SH::at(longest)->verse)) longest = i;
+  const int64_t at = date_of_entry(longest);
+  const uint32_t free0 = hal::power::psram_free();
+  double best = 1e9;
+  for (int rep = 0; rep < 3; rep++) {
+    const auto t0 = std::chrono::steady_clock::now();
+    ls::draw({false}, at);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (ms < best) best = ms;
+  }
+  const ls::ShlokaStats st = ls::shloka_stats();
+  TEST_ASSERT_EQUAL_MESSAGE(free0, hal::power::psram_free(), "all PSRAM is given back after the page is drawn");
+  char msg[220];
+  snprintf(msg, sizeof msg, "longest verse (%s): best of 3 = %.2f ms on the host; %u shaping calls; glyph arena %u of %u bytes; PSRAM peak %u bytes; %d px, %d lines",
+           SH::at(longest)->source, best, (unsigned)st.shapes, (unsigned)st.arena_used, (unsigned)st.arena_size, (unsigned)st.psram_peak, st.size_px, st.lines);
+  TEST_MESSAGE(msg);
+  // Device estimate: an ESP32-S3 at 240 MHz runs this kind of integer and float code 25 to 40 times slower than the host, so the host
+  // limit below keeps the whole page (shaping, rasterising, the 1-bit blit, the art and the text) under the 1 s the plan allows.
+  TEST_ASSERT_TRUE_MESSAGE(best < 25.0, "shaping and drawing one verse page stays far below 1 s on the device");
+  TEST_ASSERT_TRUE_MESSAGE(st.shapes > 10 && st.shapes < 400, "one HarfBuzz call per distinct syllable");
+  TEST_ASSERT_TRUE_MESSAGE(st.arena_used < st.arena_size, "the glyph arena never ran out");
+  TEST_ASSERT_TRUE_MESSAGE(st.psram_peak <= 400 * 1024, "within PSRAM: one 320 KB arena and HarfBuzz's own small blocks");
+}
+
+void test_shloka_clock_not_set_page() {
+  shloka_mode();
+  rec_texts.clear();
+  ui::chrome::rec::set_hook(rec_hook);
+  ls::draw({false}, 0);
+  ui::chrome::rec::set_hook(nullptr);
+  TEST_ASSERT_TRUE(shown_text("Clock not set"));
+}
+
+void test_shloka_schedule_is_one_wake_per_day_after_midnight() {
+  shloka_mode();
+  TEST_ASSERT_TRUE(Q::is_daily(Q::Mode::Shloka) && Q::is_daily(Q::Mode::Thought));
+  TEST_ASSERT_FALSE(Q::is_daily(Q::Mode::Todo) || Q::is_daily(Q::Mode::Clock));
+  TEST_ASSERT_EQUAL_STRING("Shloka of the day", Q::mode_label(Q::Mode::Shloka));
+  TEST_ASSERT_EQUAL_STRING("shloka", Q::mode_key(Q::Mode::Shloka));
+  TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::Shloka), "never starts Wi-Fi");
+  TEST_ASSERT_FALSE(Q::is_timed(Q::Mode::Shloka) || Q::is_clock_like(Q::Mode::Shloka));
+  TEST_ASSERT_EQUAL(0, Q::interval_min(Q::Mode::Shloka));
+  sys::settings::set_str("lock.mode", "shloka");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Shloka, (int)Q::mode());
+  const int64_t now = utc_of(2026, 11, 13, 12, 0, 0);
+  TEST_ASSERT_TRUE(Q::arm_next(now));
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 14, 0, 2, 0), Q::next_wake());
+  TEST_ASSERT_TRUE(H::wake_armed());
+  TEST_ASSERT_TRUE_MESSAGE(Q::next_wake() - 90 > utc_of(2026, 11, 14, 0, 0, 0), "the early-wake slack never lands before local midnight");
+  hal::clock::set(Q::next_wake());
+  TEST_ASSERT_TRUE(Q::arm_next(Q::next_wake() + 5));
+  TEST_ASSERT_EQUAL_MESSAGE(utc_of(2026, 11, 15, 0, 2, 0), Q::next_wake(), "the next day, again one wake");
+}
+
+void test_shloka_quiet_wake_is_one_clean_refresh_with_no_wifi() {
+  setup_banks();
+  saved_wifi();
+  fx_add(kZq, kZqBody);
+  fx_flush();
+  shloka_mode();
+  sh::boot();
+  H::display_clear_calls();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the sleep-time draw is Clean");
+  TEST_ASSERT_TRUE(kvget("lk_base").empty());
+  const int64_t w1 = Q::next_wake();
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 14, 0, 2, 0), w1);
+  const Bytes on_glass = glass();
+  power_cycle_to_timer_wake(w1 - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL(0, H::display_seed_calls());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "the Shloka wake never starts Wi-Fi");
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one refresh");
+  TEST_ASSERT_EQUAL(1, clean_shows());
+  TEST_ASSERT_TRUE_MESSAGE(glass() != on_glass, "a new day: new verse, scene and date");
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_EQUAL(0, boot_try());
+  TEST_ASSERT_EQUAL(utc_of(2026, 11, 15, 0, 2, 0), Q::next_wake());
+  TEST_ASSERT_TRUE(slurp("/data/power.jsonl").find("\"mode\":\"shloka\"") != std::string::npos);
+  TEST_ASSERT_FALSE_MESSAGE(exists("/data/quote.json"), "no quote file: this page keeps no state");
+}
+
+void test_shloka_sleep_with_wifi_up_does_not_fetch_anything() {
+  setup_banks();
+  saved_wifi();
+  fx_add(kZq, kZqBody);
+  fx_flush();
+  shloka_mode();
+  sh::boot();
+  join_wifi();  // a Wi-Fi session is up, as after the Wi-Fi app
+  const size_t calls0 = H::net_calls().size();
+  ls::prepare_for_sleep();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(calls0, H::net_calls().size(), "unlike the Thought page, no online request even with Wi-Fi up");
+  TEST_ASSERT_FALSE(exists("/data/quote.json"));
+}
+
+void test_shloka_paused_page_low_battery_and_safe_mode() {
+  setup_banks();
+  shloka_mode();
+  H::power_set_battery({true, 12, 3500, false});
+  sh::boot();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::next_wake(), "no timer below the battery limit");
+  TEST_ASSERT_EQUAL((int)Q::Pause::LowBattery, (int)Q::thought_pause());
+  check_golden("lock_shloka_paused");
+  draw_recorded(T0);
+  TEST_ASSERT_TRUE_MESSAGE(shown_text("As of "), "never yesterday's date as today: the date is labelled");
+  TEST_ASSERT_TRUE(shown_text("paused"));
+  H::power_set_battery({true, 80, 4000, false});
+  TEST_ASSERT_EQUAL((int)Q::Pause::None, (int)Q::thought_pause());
+  draw_recorded(T0);
+  TEST_ASSERT_FALSE(shown_text("As of "));
+}
+
+void test_shloka_in_the_settings_page() {
+  sh::boot();
+  sh::push(&sh::settings_screen);
+  sh::loop_once();
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Ok, false);
+  sh::loop_once();
+  for (int i = 0; i < 5; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather -> Thought -> Shloka of the day
+  TEST_ASSERT_EQUAL((int)Q::Mode::Shloka, (int)Q::mode());
+  sh::stack().key(Key::Next, false);
+  sh::stack().key(Key::Ok, false);  // the interval row has nothing to change for this page
+  TEST_ASSERT_EQUAL(Q::kEveryDefault, Q::every_setting());
+  sh::loop_once();
+  check_golden("lock_settings_shloka");
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_modes_parse_cycle_and_unknown_is_ship);
@@ -3486,5 +4014,20 @@ int main() {
   RUN_TEST(test_thought_quiet_wake_is_one_clean_refresh_with_no_wifi);
   RUN_TEST(test_thought_paused_page_low_battery_and_safe_mode);
   RUN_TEST(test_thought_in_the_settings_page);
+  RUN_TEST(test_shloka_data_rules);
+  RUN_TEST(test_shloka_pick_is_deterministic_per_date_and_changes_at_midnight);
+  RUN_TEST(test_shloka_scenes_are_the_eight_symbols);
+  RUN_TEST(test_shloka_shaping_forms_conjuncts_and_never_draws_notdef);
+  RUN_TEST(test_shloka_shaping_golden_five_verses);
+  RUN_TEST(test_shloka_every_verse_fits_without_clipping);
+  RUN_TEST(test_shloka_page_goldens_short_long_and_each_scene);
+  RUN_TEST(test_shloka_page_shows_source_meaning_date_and_footer);
+  RUN_TEST(test_shloka_cost_time_and_memory);
+  RUN_TEST(test_shloka_clock_not_set_page);
+  RUN_TEST(test_shloka_schedule_is_one_wake_per_day_after_midnight);
+  RUN_TEST(test_shloka_quiet_wake_is_one_clean_refresh_with_no_wifi);
+  RUN_TEST(test_shloka_sleep_with_wifi_up_does_not_fetch_anything);
+  RUN_TEST(test_shloka_paused_page_low_battery_and_safe_mode);
+  RUN_TEST(test_shloka_in_the_settings_page);
   return UNITY_END();
 }

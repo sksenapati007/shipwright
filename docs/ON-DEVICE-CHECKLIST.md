@@ -588,3 +588,13 @@ W1 Time & weather lock page (Settings > Lock screen > Show on lock screen > Time
 - [ ] Measure battery drain on Thought mode (one wake per day) against Ship art.
 - [ ] Back up on a device with 3 custom cities and weather.cur=2. Wipe /data/cities.json, restore the backup, and confirm the Weather app shows the same 3 cities and the same city on screen.
 - [ ] Restore an older settings-*.json made before this change (no cities) and confirm the current city list is unchanged.
+
+## Phase 9.9 (Shloka of the day lock screen; user-approved extra phase; no plan table: the task notes below are the spec)
+
+- [ ] Set Settings > Lock screen > Shloka of the day (it follows Thought of the day), press Power: confirm the symbol scene on top, the Devanagari verse in large type with its conjuncts, matras and rephs intact (no boxes, no dotted circles), the source line, the English meaning, the date and the footer 'new shloka at midnight'. Nothing is clipped.
+- [ ] Time the page: the sleep-time draw of the longest verse (4 lines, 36 px) was 14 ms on the host with 66 shaping calls; the estimate for the ESP32-S3 is 0.4 to 0.6 s. Check the real time in /log.txt or by eye, and that it stays under 1 s before the panel refresh starts.
+- [ ] Judge the e-paper legibility of the Bold Devanagari at the 26 to 40 px sizes (thin shirorekha, small marks such as the anusvara and the nukta) and of the eight symbol scenes (dithered sky, thin lines of the feather barbs and the veena strings). Tell the maintainer if a size or a scene should change.
+- [ ] Leave the device asleep over local midnight: the verse, scene and date change a few minutes after 00:00 (one wake a day, no Wi-Fi at any time), and the date is never yesterday's.
+- [ ] With the battery under 20 % and not charging, sleep on the Shloka page: the footer says 'paused . low battery' and the date line starts with 'As of'.
+- [ ] Verses marked '?' in firmware/assets/shlokas/shlokas.txt were not verified against a public edition: read them against a printed or online text and fix the file (then run scripts/gen_shlokas.py).
+- [ ] Harbor > Lock screen lists 'Shloka of the day' after 'Thought of the day'; sending it changes the device at its next start. Restoring a backup that has lock.mode 'shloka' keeps the setting.

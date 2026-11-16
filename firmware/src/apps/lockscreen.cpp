@@ -19,6 +19,7 @@
 #include "gfx/fonts/NotoSerif24Font.h"
 #include "gfx/fonts/NotoSerif30Font.h"
 #include "gfx/sbm.h"
+#include "gfx/shloka_art.h"
 #include "gfx/thought_art.h"
 #include "gfx/target.h"
 #include "hal/clock.h"
@@ -39,9 +40,11 @@
 #include "sys/moon.h"
 #include "sys/quietwake.h"
 #include "sys/quotes.h"
+#include "sys/shloka.h"
 #include "sys/reminders.h"
 #include "sys/settings.h"
 #include "sys/timeutil.h"
+#include "text/deva_line.h"
 #include "ui/chrome.h"
 #include "ui/layout.h"
 
@@ -1118,6 +1121,46 @@ void fit_thought_quote(const Alt& a, const char* text, int area_h, char (*lines)
   if (*n > fit_lines) *n = alt_wrap(a, *font, text, L::CONTENT_W - 8, fit_lines > 1 ? fit_lines : 1, lines, cut);
 }
 
+// The date line at the bottom of the Thought and Shloka pages ("Fri, 13 Nov 2026"; "As of ..." on a paused page; an optional credit on the
+// right, on its own line when both do not fit) and the footer (rule, "<what> at midnight" and the battery, or "paused . why"). Returns the
+// top of the date line (the lowest content line ends above it).
+int day_line(Painter& p, const timeutil::Civil& cv, Q::Pause pause, const char* credit) {
+  const int bottom = content_bottom(p);
+  const int mi = (cv.month - 1 + 12) % 12;
+  char date[64];
+  const char* lead = pause != Q::Pause::None ? "As of " : "";
+  snprintf(date, sizeof date, "%s%s, %d %s %d", lead, kDayNames[cv.weekday % 7], cv.day, kMonthNames[mi], cv.year);
+  const int sw = p.text_width(credit, Font::Small);
+  if (p.text_width(date, Font::Small) + (credit[0] ? sw + 14 : 0) > L::CONTENT_W)
+    snprintf(date, sizeof date, "%s%s, %d %s %d", lead, kDays[cv.weekday % 7], cv.day, kMonths[mi], cv.year);
+  int date_y = bottom - p.line_h(Font::Small);
+  const bool credit_own_line = credit[0] && p.text_width(date, Font::Small) + sw + 14 > L::CONTENT_W;
+  if (credit_own_line) {
+    p.text_right(L::RIGHT_X, date_y, credit, Font::Small);
+    date_y -= p.line_h(Font::Small) + 4;
+  }
+  p.text(L::MARGIN, date_y, date, Font::Small);
+  if (credit[0] && !credit_own_line) p.text_right(L::RIGHT_X, date_y, credit, Font::Small);
+  return date_y;
+}
+void day_footer(Painter& p, int pct, Q::Pause pause, const char* what) {
+  char foot[96];
+  if (pause != Q::Pause::None) {
+    const char* why = pause == Q::Pause::LowBattery ? "low battery" : "safe mode";
+    if (pct >= 0) snprintf(foot, sizeof foot, "paused%s%s%s%d%%", kDot, why, kDot, pct);
+    else snprintf(foot, sizeof foot, "paused%s%s", kDot, why);
+  } else if (pct >= 0) {
+    snprintf(foot, sizeof foot, "new %s at midnight%s%d%%", what, kDot, pct);
+  } else {
+    snprintf(foot, sizeof foot, "new %s at midnight", what);
+  }
+  const int fy = footer_y(p);
+  p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
+  char fit[96];
+  p.fit(foot, Font::Small, L::CONTENT_W, fit, sizeof fit);
+  p.text_centered(L::SCREEN_W / 2, fy, fit, Font::Small);
+}
+
 void render_thought(Painter& p, const timeutil::Civil& cv, int pct, Q::Pause pause) {
   Alt a(hal::display::fb());
   sys::quotes::Quote q;
@@ -1128,23 +1171,7 @@ void render_thought(Painter& p, const timeutil::Civil& cv, int pct, Q::Pause pau
   if (gfx::sbm_parse(gfx::THOUGHT_ART[scene].sbm, gfx::THOUGHT_ART[scene].len, &art)) gfx::sbm_draw(p.target(), kThoughtArtX, kThoughtArtY, art);
 
   // bottom block: date line (and the credit), author above it
-  const int bottom = content_bottom(p);
-  const int mi = (cv.month - 1 + 12) % 12;
-  char date[64], credit[40] = "";
-  const char* lead = pause != Q::Pause::None ? "As of " : "";
-  snprintf(date, sizeof date, "%s%s, %d %s %d", lead, kDayNames[cv.weekday % 7], cv.day, kMonthNames[mi], cv.year);
-  if (q.online) snprintf(credit, sizeof credit, "%s", sys::quotes::kCredit);
-  const int sw = p.text_width(credit, Font::Small);
-  if (p.text_width(date, Font::Small) + (credit[0] ? sw + 14 : 0) > L::CONTENT_W)
-    snprintf(date, sizeof date, "%s%s, %d %s %d", lead, kDays[cv.weekday % 7], cv.day, kMonths[mi], cv.year);
-  int date_y = bottom - p.line_h(Font::Small);
-  bool credit_own_line = credit[0] && p.text_width(date, Font::Small) + sw + 14 > L::CONTENT_W;
-  if (credit_own_line) {
-    p.text_right(L::RIGHT_X, date_y, credit, Font::Small);
-    date_y -= p.line_h(Font::Small) + 4;
-  }
-  p.text(L::MARGIN, date_y, date, Font::Small);
-  if (credit[0] && !credit_own_line) p.text_right(L::RIGHT_X, date_y, credit, Font::Small);
+  const int date_y = day_line(p, cv, pause, q.online ? sys::quotes::kCredit : "");
 
   // the author: one line, bold when it fits, "..." otherwise
   char au[kQuoteLineCap], afit[kQuoteLineCap];
@@ -1171,22 +1198,249 @@ void render_thought(Painter& p, const timeutil::Civil& cv, int pct, Q::Pause pau
   p.target().hline(L::SCREEN_W / 2 - 24, y, 48, 2);
   p.text_centered(L::SCREEN_W / 2, y + 14, afit, af);
 
-  // footer
-  char foot[96];
-  if (pause != Q::Pause::None) {
-    const char* why = pause == Q::Pause::LowBattery ? "low battery" : "safe mode";
-    if (pct >= 0) snprintf(foot, sizeof foot, "paused%s%s%s%d%%", kDot, why, kDot, pct);
-    else snprintf(foot, sizeof foot, "paused%s%s", kDot, why);
-  } else if (pct >= 0) {
-    snprintf(foot, sizeof foot, "new thought at midnight%s%d%%", kDot, pct);
-  } else {
-    snprintf(foot, sizeof foot, "new thought at midnight");
+  day_footer(p, pct, pause, "thought");
+}
+
+// ---------------------------------------------------------------- shloka of the day (Phase 9.9 S1)
+// A sacred-symbol scene on top (gfx/shloka_art, 440x200, picked by the date), the Devanagari verse in large Noto Serif Devanagari Bold
+// (text/deva_line: the reader's HarfBuzz path; 40 px, one step smaller each time a line does not fit; a line is only cut at a word when
+// even the smaller sizes cannot hold it whole, and then balanced so the halves look alike), a short rule, the source in bold, the English
+// meaning in Noto Serif 20 and, at the bottom, the date and the footer like the Thought page. A pure function of the local date and the
+// battery: one wake per day (sys/quietwake.h), always a Clean refresh, no baseline record, no network, no files.
+constexpr int kShlokaArtX = (480 - 440) / 2, kShlokaArtY = 24, kShlokaArtH = 200;
+constexpr int kShlokaTop = kShlokaArtY + kShlokaArtH + 12;
+constexpr int kShlokaDateGap = 14;     // between the meaning and the date line
+constexpr int kShlokaRuleGap = 12;     // verse to rule, rule to source
+constexpr int kShlokaSrcGap = 8;       // source to meaning
+constexpr int kShlokaMaxLines = 6;     // verse lines after wrapping
+constexpr int kShlokaMeaningLines = 5;
+constexpr int kShlokaMaxChunks = 40;   // words (with their danda) of one verse line
+
+struct VerseLayout {
+  char lines[kShlokaMaxLines][kQuoteLineCap];
+  int n = 0, size = 0, step = 0, width = 0;
+  bool wrapped = false, fits = false;
+};
+
+// Words of a verse line: a danda or double danda belongs to the word before it. Returns the count.
+int verse_chunks(const char* s, const char** start, int* len, int cap) {
+  int n = 0;
+  const char* p = s;
+  while (*p && n < cap) {
+    while (*p == ' ') p++;
+    if (!*p) break;
+    const char* e = p;
+    while (*e && *e != ' ') e++;
+    const unsigned char* u = (const unsigned char*)p;
+    const bool danda = u[0] == 0xE0 && u[1] == 0xA5 && (u[2] == 0xA4 || u[2] == 0xA5);  // U+0964 / U+0965
+    if (danda && n > 0) {
+      len[n - 1] = (int)(e - start[n - 1]);
+    } else {
+      start[n] = p;
+      len[n] = (int)(e - p);
+      n++;
+    }
+    p = e;
   }
-  const int fy = footer_y(p);
-  p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
-  char fit[96];
-  p.fit(foot, Font::Small, L::CONTENT_W, fit, sizeof fit);
-  p.text_centered(L::SCREEN_W / 2, fy, fit, Font::Small);
+  return n;
+}
+
+// Splits one verse line into 1..4 balanced parts that each fit `maxw` at `size`; false when it cannot.
+bool split_verse_line(deva::LineDrawer& ld, int size, const char* line, int maxw, VerseLayout* out, bool allow_wrap, bool need_balance) {
+  const char* st[kShlokaMaxChunks];
+  int ln[kShlokaMaxChunks], cw[kShlokaMaxChunks];
+  const int n = verse_chunks(line, st, ln, kShlokaMaxChunks);
+  char tmp[kQuoteLineCap];
+  const int gap = ld.width(" ", size);
+  int total = 0;
+  for (int i = 0; i < n; i++) {
+    snprintf(tmp, sizeof tmp, "%.*s", ln[i], st[i]);
+    cw[i] = ld.width(tmp, size);
+    total += cw[i] + (i ? gap : 0);
+  }
+  auto range = [&](int i, int j) {  // chunks [i, j)
+    int w = 0;
+    for (int k = i; k < j; k++) w += cw[k] + (k > i ? gap : 0);
+    return w;
+  };
+  auto emit = [&](int i, int j) {
+    const char* b = st[i];
+    const int bytes = (int)(st[j - 1] + ln[j - 1] - b);
+    snprintf(out->lines[out->n++], kQuoteLineCap, "%.*s", bytes, b);
+  };
+  if (n == 0) return true;
+  if (total <= maxw) {
+    if (out->n >= kShlokaMaxLines) return false;
+    emit(0, n);
+    return true;
+  }
+  if (!allow_wrap) return false;
+  for (int parts = 2; parts <= 4 && parts <= n; parts++) {
+    if (out->n + parts > kShlokaMaxLines) return false;
+    // best[k][j]: smallest widest part when the first j chunks are split into k parts
+    int best[5][kShlokaMaxChunks + 1], cut[5][kShlokaMaxChunks + 1];
+    for (int k = 0; k <= parts; k++)
+      for (int j = 0; j <= n; j++) best[k][j] = 1 << 30;
+    best[0][0] = 0;
+    for (int k = 1; k <= parts; k++)
+      for (int j = k; j <= n; j++)
+        for (int i = k - 1; i < j; i++) {
+          if (best[k - 1][i] >= (1 << 30)) continue;
+          const int w = range(i, j);
+          const int m = w > best[k - 1][i] ? w : best[k - 1][i];
+          if (m < best[k][j]) {
+            best[k][j] = m;
+            cut[k][j] = i;
+          }
+        }
+    if (best[parts][n] <= maxw) {
+      int at[5], j = n;
+      for (int k = parts; k >= 1; k--) {
+        at[k] = j;
+        j = cut[k][j];
+      }
+      if (need_balance) {  // an orphan word on a line of its own looks worse than a smaller size: the narrowest part must be 45 % of the widest
+        int lo = 1 << 30, hi = 0, i0 = 0;
+        for (int k = 1; k <= parts; k++) {
+          const int w = range(i0, at[k]);
+          if (w < lo) lo = w;
+          if (w > hi) hi = w;
+          i0 = at[k];
+        }
+        if (lo * 100 < hi * 45) return false;
+      }
+      int i = 0;
+      for (int k = 1; k <= parts; k++) {
+        emit(i, at[k]);
+        i = at[k];
+      }
+      out->wrapped = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+// Lays the verse out: sizes from the largest down; at each size the data lines are tried whole first, then balanced over more lines (so a
+// long half-verse is split at a word near its middle, normally the pada boundary, before the type shrinks); the first layout whose lines
+// all fit the width and whose height fits `avail_h` wins. At last the smallest size, marked !fits.
+void layout_verse(deva::LineDrawer& ld, const char* verse, int avail_h, VerseLayout* out) {
+  static const int kSizes[] = {56, 48, 40, 36, 32, 28, 26};
+  const int maxw = L::CONTENT_W - 8;
+  for (int strict = 1; strict >= 0; strict--) {  // first only well balanced wraps, then any wrap
+    for (int si = 0; si < 7; si++) {
+      const int size = kSizes[si];
+      for (int pass = 0; pass < (size > 40 ? 1 : 2); pass++) {  // the two biggest sizes are for short verses and never wrap
+        if (pass == 0 && !strict) continue;  // whole lines were already tried
+        out->n = 0;
+        out->wrapped = false;
+        bool ok = true;
+        const char* r = verse;
+        while (ok && *r) {
+          const char* e = strchr(r, '\n');
+          char one[kQuoteLineCap];
+          snprintf(one, sizeof one, "%.*s", e ? (int)(e - r) : (int)strlen(r), r);
+          ok = split_verse_line(ld, size, one, maxw, out, pass == 1, strict != 0);
+          if (!e) break;
+          r = e + 1;
+        }
+        const int step = ld.line_h(size);
+        if (ok && out->n * step <= avail_h) {
+          out->size = size;
+          out->step = step;
+          out->fits = true;
+          goto done;
+        }
+      }
+    }
+  }
+  {  // nothing fits: the smallest size, wrapped as far as it goes (never clipped sideways; may run into the meaning, which the test forbids)
+    out->size = 24;
+    out->n = 0;
+    out->wrapped = false;
+    const char* r = verse;
+    while (*r) {
+      const char* e = strchr(r, '\n');
+      char one[kQuoteLineCap];
+      snprintf(one, sizeof one, "%.*s", e ? (int)(e - r) : (int)strlen(r), r);
+      if (!split_verse_line(ld, 24, one, maxw, out, true, false) && out->n < kShlokaMaxLines)
+        snprintf(out->lines[out->n++], kQuoteLineCap, "%s", one);
+      if (!e) break;
+      r = e + 1;
+    }
+    out->step = ld.line_h(24);
+    out->fits = false;
+  }
+done:
+  out->width = 0;
+  for (int i = 0; i < out->n; i++) {
+    const int w = ld.width(out->lines[i], out->size);
+    if (w > out->width) out->width = w;
+  }
+}
+
+ShlokaStats g_shloka_stats;
+
+void render_shloka(Painter& p, const timeutil::Civil& cv, int pct, Q::Pause pause) {
+  Alt a(hal::display::fb());
+  const sys::shloka::Entry* e = sys::shloka::today(cv.year, cv.month, cv.day);
+  static const sys::shloka::Entry kNone = {"", "", "No verse today."};
+  if (!e) e = &kNone;
+  const int scene = sys::shloka::scene_for(cv.year, cv.month, cv.day, gfx::SHLOKA_SCENES);
+  gfx::Sbm art;
+  if (scene >= 0 && gfx::sbm_parse(gfx::SHLOKA_ART[scene].sbm, gfx::SHLOKA_ART[scene].len, &art))
+    gfx::sbm_draw(p.target(), kShlokaArtX, kShlokaArtY, art);
+
+  const int date_y = day_line(p, cv, pause, "");
+  const int region_top = kShlokaTop, region_bottom = date_y - kShlokaDateGap;
+
+  // source (one bold line) and meaning (serif 20, up to five lines, centred)
+  char src[kQuoteLineCap], sfit[kQuoteLineCap];
+  snprintf(src, sizeof src, "- %s", e->source);
+  Font sf = Font::BodyBold;
+  if (p.text_width(src, sf) > L::CONTENT_W) sf = Font::Body;
+  if (p.text_width(src, sf) > L::CONTENT_W) sf = Font::Small;
+  p.fit(src, sf, L::CONTENT_W, sfit, sizeof sfit);
+  const int src_h = p.line_h(sf);
+  char mlines[kShlokaMeaningLines][kQuoteLineCap];
+  bool mcut = false;
+  const int mn = alt_wrap(a, kSerif20, e->meaning, L::CONTENT_W - 8, kShlokaMeaningLines, mlines, &mcut);
+  const int mstep = a.line_h(kSerif20) - 2;
+  const int mh = mn * mstep;
+  const int fixed = kShlokaRuleGap + 2 + kShlokaRuleGap + src_h + (mn ? kShlokaSrcGap + mh : 0);
+
+  deva::LineDrawer ld;
+  const uint32_t psram0 = hal::power::psram_free();
+  VerseLayout vl;
+  const bool have_font = e->verse[0] && ld.open(true);
+  if (have_font) layout_verse(ld, e->verse, region_bottom - region_top - fixed, &vl);
+  const int vh = have_font ? vl.n * vl.step : 0;
+  const int group = vh + fixed;
+  int y = region_top + (region_bottom - region_top - group) / 2;
+  if (y < region_top) y = region_top;
+  if (have_font) {
+    for (int i = 0; i < vl.n; i++, y += vl.step) {
+      const int w = ld.width(vl.lines[i], vl.size);
+      ld.draw(p.target(), (L::SCREEN_W - w) / 2, y, vl.lines[i], vl.size);
+      ui::chrome::rec::emit_text(ui::chrome::rec::Align::Center, L::SCREEN_W / 2, ui::chrome::rec::Box{(L::SCREEN_W - w) / 2, y, w, vl.step, true},
+                                 vl.lines[i]);  // tests only
+    }
+    g_shloka_stats.arena_used = ld.arena_used();
+    g_shloka_stats.arena_size = ld.arena_size();
+    g_shloka_stats.shapes = ld.shapes();
+    g_shloka_stats.psram_peak = psram0 - hal::power::psram_free();
+    g_shloka_stats.size_px = vl.size;
+    g_shloka_stats.lines = vl.n;
+    ld.close();
+  }
+  y += kShlokaRuleGap;
+  p.target().hline(L::SCREEN_W / 2 - 24, y, 48, 2);
+  y += 2 + kShlokaRuleGap;
+  p.text_centered(L::SCREEN_W / 2, y, sfit, sf);
+  y += src_h + kShlokaSrcGap;
+  for (int i = 0; i < mn; i++, y += mstep) a.draw_centered(L::SCREEN_W / 2, y, mlines[i], kSerif20);
+
+  day_footer(p, pct, pause, "shloka");
 }
 
 int64_t page_clock_unset(Painter& p) {
@@ -1252,6 +1506,35 @@ ThoughtFit thought_fit(const char* text) {
   r.area = area_bottom - area_top;
   return r;
 }
+
+ShlokaFit shloka_fit(const char* verse, const char* meaning) {
+  Painter p(hal::display::fb());
+  Alt a(hal::display::fb());
+  ShlokaFit r;
+  const int date_y = content_bottom(p) - p.line_h(Font::Small);
+  const int region = date_y - kShlokaDateGap - kShlokaTop;
+  const int src_h = p.line_h(Font::BodyBold);
+  static char ml[kShlokaMeaningLines][kQuoteLineCap];  // ponytail: 1.3 KB of static RAM for a test hook only; upgrade path: heap in the test
+  bool mcut = false;
+  const int mn = alt_wrap(a, kSerif20, meaning, L::CONTENT_W - 8, kShlokaMeaningLines, ml, &mcut);
+  const int fixed = kShlokaRuleGap + 2 + kShlokaRuleGap + src_h + (mn ? kShlokaSrcGap + mn * (a.line_h(kSerif20) - 2) : 0);
+  deva::LineDrawer ld;
+  if (!ld.open(true)) return r;
+  static VerseLayout vl;  // ponytail: 1.6 KB of static RAM for a test hook only; upgrade path: heap in the test
+  layout_verse(ld, verse, region - fixed, &vl);
+  r.size_px = vl.size;
+  r.lines = vl.n;
+  r.height = vl.n * vl.step;
+  r.area = region - fixed;
+  r.width = vl.width;
+  r.max_width = L::CONTENT_W - 8;
+  r.wrapped = vl.wrapped;
+  r.fits = vl.fits;
+  r.meaning_lines = mn;
+  r.meaning_cut = mcut;
+  return r;
+}
+ShlokaStats shloka_stats() { return g_shloka_stats; }
 
 void prepare_for_sleep() {
   // Thought of the day: a Wi-Fi session that is still up at sleep time gives the page its one online quote of the day (never a session
@@ -1403,11 +1686,18 @@ void draw(const View& v, int64_t now) {
     render_thought(p, cv, b.ok ? (int)b.pct : -1, Q::thought_pause());
     return;
   }
+  if (Q::mode() == Q::Mode::Shloka && now > 0) {
+    const timeutil::Civil cv = timeutil::civil_from_unix(timeutil::local_time(shell::load_tz(), now));
+    const hal::power::Batt b = hal::power::battery();
+    render_shloka(p, cv, b.ok ? (int)b.pct : -1, Q::thought_pause());
+    return;
+  }
   int64_t updated = now;
   switch (Q::mode()) {
     case Q::Mode::Clock:
     case Q::Mode::Smart:
     case Q::Mode::Thought:
+    case Q::Mode::Shloka:
     case Q::Mode::TimeWeather: updated = page_clock_unset(p); break;
     case Q::Mode::Todo: updated = page_todo(p, now); break;
     case Q::Mode::Reminders: updated = page_reminders(p, now); break;

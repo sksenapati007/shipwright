@@ -186,6 +186,12 @@ void test_lock_screen_keys_validate() {
   TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(thought, strlen(thought), &p)));
   const char* thought_bad = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"thought-of-the-day\"}}";
   TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(thought_bad, strlen(thought_bad), &p))) != 0);
+  const char* shloka = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"shloka\",\"lock.every\":-1}}";
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(shloka, strlen(shloka), &p)));
+  for (const char* wrong : {"shlokas", "Shloka", "shloka-of-the-day", ""}) {
+    const std::string d = std::string("{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"") + wrong + "\"}}";
+    TEST_ASSERT_TRUE_MESSAGE(strcmp("ok", bk::err_name(bk::validate(d.c_str(), d.size(), &p))) != 0, wrong);
+  }
   const char* tw_bad = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"time-weather\"}}";
   TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(tw_bad, strlen(tw_bad), &p))) != 0);
 }

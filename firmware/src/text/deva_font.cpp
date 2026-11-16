@@ -199,6 +199,12 @@ bool Face::shape_uncached(uint32_t cp, Run* out) {
     cps[0] = cp;
     n = 1;
   }
+  return shape_run(cps, n, out);
+}
+
+bool Face::shape_run(const uint32_t* cps, int n, Run* out) {
+  *out = Run();
+  if (!ready_ || n <= 0 || n > 24) return false;
   Impl& m = *impl_;
   if (!m.blob) {
     warm_hb(m.data, m.len);
@@ -271,6 +277,26 @@ const freeink::font::GlyphBitmap* Face::rasterize(uint32_t cp, uint16_t sizePx) 
   const Run* rp = cached(cp);
   if (!rp) return nullptr;
   const Run run = *rp;  // the shape cache may be overwritten by nothing below, but keep the glyph list on the stack
+  return raster_run(run, key, slot, sizePx);
+}
+
+// A syllable given as plain Unicode (an atom's text plus marks the atoms cannot hold, e.g. a conjunct followed by anusvara). The shape is
+// not cached (callers keep the Run); the bitmap is, under a key made from the code points.
+bool Face::shape_seq(const uint32_t* cps, int n, Run* out) { return shape_run(cps, n, out); }
+
+const freeink::font::GlyphBitmap* Face::rasterize_seq(const uint32_t* cps, int n, uint16_t sizePx) {
+  if (!ready_ || n <= 0) return nullptr;
+  uint32_t h = 2166136261u;
+  for (int i = 0; i < n; i++) h = (h ^ cps[i]) * 16777619u;
+  const uint64_t key = (1ull << 63) | ((uint64_t)h << 16) | sizePx;
+  GlyphSlot& slot = glyphs_[(h * 31u + sizePx) % kGlyphSlots];
+  if (slot.key == key) return &slot.glyph;
+  Run run;
+  if (!shape_run(cps, n, &run)) return nullptr;
+  return raster_run(run, key, slot, sizePx);
+}
+
+const freeink::font::GlyphBitmap* Face::raster_run(const Run& run, uint64_t key, GlyphSlot& slot, uint16_t sizePx) {
   const float s = scale_for(sizePx);
   struct Box { int x0, y0, x1, y1, ix, iy; float fx, fy; };
   Box box[12];

@@ -45,6 +45,10 @@ class Face : public freeink::font::RasterFont {
     int32_t adv = 0;
   };
   bool shape(uint32_t cp, Run* out);
+  // Plain-Unicode syllable (at most 24 code points): the atoms cannot hold a mark after a three-consonant conjunct, so a caller that draws
+  // lines itself (text/deva_line.h) shapes the whole syllable with its mark here instead of letting the mark stand alone (a dotted circle).
+  bool shape_seq(const uint32_t* cps, int n, Run* out);
+  const freeink::font::GlyphBitmap* rasterize_seq(const uint32_t* cps, int n, uint16_t sizePx);
   uint32_t units_per_em() const { return upem_; }
   uint32_t shapes_done() const { return shapes_; }  // HarfBuzz calls so far (cache effectiveness)
 
@@ -61,6 +65,8 @@ class Face : public freeink::font::RasterFont {
   float scale_for(uint16_t sizePx) const;
   const Run* cached(uint32_t cp);
   bool shape_uncached(uint32_t cp, Run* out);
+  bool shape_run(const uint32_t* cps, int n, Run* out);
+  const freeink::font::GlyphBitmap* raster_run(const Run& run, uint64_t key, GlyphSlot& slot, uint16_t sizePx);
   void flush_glyphs();
 
   bool ready_ = false;

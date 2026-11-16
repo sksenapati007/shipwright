@@ -24,15 +24,16 @@
 
 namespace sys::quietwake {
 
-enum class Mode : uint8_t { Ship, Clock, Smart, TimeWeather, Thought, Todo, Reminders, GitHub, Weather, News, Book };
-constexpr int kModes = 11;
-const char* mode_key(Mode m);    // settings value: "ship", "clock", "smart", "timeweather", "thought", "todo", "reminders", "github", "weather", "news", "book"
-const char* mode_label(Mode m);  // "Ship art", "Clock", "Smart", "Time & weather", "Thought of the day", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
+enum class Mode : uint8_t { Ship, Clock, Smart, TimeWeather, Thought, Shloka, Todo, Reminders, GitHub, Weather, News, Book };
+constexpr int kModes = 12;
+const char* mode_key(Mode m);    // settings value: "ship", "clock", "smart", "timeweather", "thought", "shloka", "todo", "reminders", "github", "weather", "news", "book"
+const char* mode_label(Mode m);  // "Ship art", "Clock", "Smart", "Time & weather", "Thought of the day", "Shloka of the day", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
 Mode mode();                     // lock.mode; absent or unknown = Ship
 void set_mode(Mode m);           // memory only; the caller saves
 Mode next_mode(Mode m);          // the Settings row cycles through the list
 bool is_live(Mode m);            // GitHub, Weather, News (fetch over Wi-Fi in a quiet wake)
 bool is_clock_like(Mode m);      // Clock, Smart or Time & weather: the page shows the time, so it follows the Clock schedule (minute boundaries)
+bool is_daily(Mode m);           // Thought or Shloka: one quiet wake a day, after local midnight (thought_next_due), never a fetch by itself
 bool is_timed(Mode m);           // is_live() or is_clock_like(): the page has a timed quiet wake and an "Update every" row
 
 // ---- refresh interval ----
@@ -157,7 +158,9 @@ uint8_t timeweather_due(int64_t now);  // kSmartWeather or 0
 constexpr int kThoughtAfterMidnightS = 120;
 // UTC time of the next Thought wake after `now`: local midnight + kThoughtAfterMidnightS (UTC midnight when the hour hook is not set).
 int64_t thought_next_due(int64_t now);
-// Why the Thought page has no timed wake after this sleep; None when one is armed or the clock is not set. Mode Thought only.
+// Why the Thought page has no timed wake after this sleep; None when one is armed or the clock is not set. Modes Thought and Shloka
+// (Phase 9.9: the Shloka of the day page, sys/shloka + gfx/shloka_art, shares this schedule and these pause rules exactly; it never
+// needs the network at all).
 Pause thought_pause();
 // Local date of a UTC time as yyyymmdd (the quote's date key); 0 when `utc` <= 0. Uses Hooks::local_date when set, else the offset
 // worked out from the local_hour hook (exact for every zone from -10:00 to +13:45; UTC when no hook is set).

@@ -58,7 +58,7 @@ struct ModeDef {
   const char* key;
   const char* label;
 };
-const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"smart", "Smart"},    {"timeweather", "Time & weather"}, {"thought", "Thought of the day"}, {"todo", "Todo list"},
+const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"smart", "Smart"},    {"timeweather", "Time & weather"}, {"thought", "Thought of the day"}, {"shloka", "Shloka of the day"}, {"todo", "Todo list"},
                                {"reminders", "Reminders"}, {"github", "GitHub issues"}, {"weather", "Weather"},
                                {"news", "News headlines"}, {"book", "Current book"}};
 
@@ -77,6 +77,7 @@ void set_mode(Mode m) { sys::settings::set_str("lock.mode", mode_key(m)); }
 Mode next_mode(Mode m) { return (Mode)(((int)m + 1) % kModes); }
 bool is_live(Mode m) { return m == Mode::GitHub || m == Mode::Weather || m == Mode::News; }
 bool is_clock_like(Mode m) { return m == Mode::Clock || m == Mode::Smart || m == Mode::TimeWeather; }
+bool is_daily(Mode m) { return m == Mode::Thought || m == Mode::Shloka; }
 bool is_timed(Mode m) { return is_live(m) || is_clock_like(m); }
 
 int every_setting() {
@@ -373,7 +374,7 @@ bool battery_blocks_wakes() {
 bool arm_next(int64_t now) {
   const Mode m = mode();
   const int iv = interval_min(m);
-  const bool th = m == Mode::Thought;  // one wake per day, after local midnight
+  const bool th = is_daily(m);  // Thought and Shloka: one wake per day, after local midnight
   if ((iv <= 0 && !th) || !hal::clock::rtc_ok() || sys::safemode::active() || battery_blocks_wakes()) {
     hal::kv::del(kNs, "lk_next");
     return false;

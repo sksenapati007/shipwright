@@ -57,5 +57,25 @@ struct ThoughtFit {
 };
 ThoughtFit thought_fit(const char* text);
 
+// ---- Shloka of the day page (Phase 9.9 S1) ----
+// Mode Shloka draws a sacred-symbol scene, the day's Devanagari verse in large type, its source, the English meaning and the date (see
+// sys/shloka.h, text/deva_line.h, gfx/shloka_art.h). Exposed for tests: how `verse` ("line\nline") and `meaning` are laid out on that page
+// (Devanagari size in px, the verse lines after any balanced wrapping, the height they need against the height the page has for them,
+// the widest line against the width available, whether a line had to be wrapped, whether it all fits, the meaning's lines and whether it
+// had to be cut). `fits` false or `meaning_cut` true is a content bug the data test rejects.
+struct ShlokaFit {
+  int size_px = 0, lines = 0, height = 0, area = 0, width = 0, max_width = 0, meaning_lines = 0;
+  bool wrapped = false, fits = false, meaning_cut = false;
+};
+ShlokaFit shloka_fit(const char* verse, const char* meaning);
+// What drawing the most recent Shloka page cost (host measurement for the device estimate): shaping calls, the glyph arena's high water
+// and its size, the most PSRAM held at once (arena plus HarfBuzz), and the size and line count chosen.
+struct ShlokaStats {
+  size_t arena_used = 0, arena_size = 0;
+  uint32_t shapes = 0, psram_peak = 0;
+  int size_px = 0, lines = 0;
+};
+ShlokaStats shloka_stats();
+
 }  // namespace lockscreen
 }  // namespace apps
