@@ -1,3 +1,4 @@
+#include "ui/punct_fallback.h"
 #include "gfx/target.h"
 
 #include <string.h>
@@ -21,6 +22,14 @@ Target::Target(uint8_t* fb, ui::Orientation o) : t_(fb, NATIVE_W, NATIVE_H, NATI
   t_.setFont(0, ui::kJetBrains20Font);
   t_.setFont(1, ui::kJetBrains16Font);
   t_.setFont(2, ui::kJetBrains20BoldFont);
+  static ::ui::PunctFallback pfb;  // curly quotes, dashes, special spaces (ui/punct_fallback.h)
+  static bool init = false;
+  if (!init) {
+    init = true;
+    pfb.add(ui::kJetBrains20Font);
+    pfb.add(ui::kJetBrains16Font);
+  }
+  t_.setGlyphFallback(&pfb);
 }
 
 void Target::clear() { t_.fill(ui::Rect{0, 0, (int16_t)w_, (int16_t)h_}, ui::Paint::solid(ui::Color::White)); }

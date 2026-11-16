@@ -1,4 +1,5 @@
 #include <climits>
+#include "ui/punct_fallback.h"
 #include "ui/chrome.h"
 #include "input/keys.h"
 
@@ -52,6 +53,15 @@ Painter::Painter(uint8_t* fb, fu::Orientation o)
   dt_.setFont(3, fu::kJetBrains20BoldFont);
   dt_.setFont(4, fu::kJetBrains28Font);
   dt_.setFont(5, fu::kJetBrains28BoldFont);
+  static ::ui::PunctFallback pfb;  // curly quotes, dashes, special spaces: drawn from these fonts (punct_fallback.h)
+  static bool init = false;
+  if (!init) {
+    init = true;
+    pfb.add(fu::kJetBrains16Font);
+    pfb.add(fu::kJetBrains20Font);
+    pfb.add(fu::kJetBrains28Font);
+  }
+  dt_.setGlyphFallback(&pfb);
 }
 
 int Painter::text_width(const char* s, Font f) const {

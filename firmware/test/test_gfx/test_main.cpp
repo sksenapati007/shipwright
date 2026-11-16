@@ -13,6 +13,8 @@
 #include "gfx/png_out.h"
 #include "gfx/sbm.h"
 #include "gfx/target.h"
+#include "ui/chrome.h"
+#include "ui/punct_fallback.h"
 
 typedef std::vector<uint8_t> Bytes;
 using gfx::Ink;
@@ -261,6 +263,51 @@ void test_qr_limits() {
   TEST_ASSERT_EQUAL_INT(0, gfx::qr_draw(t, 0, 0, 20, "hi"));  // box smaller than 29 modules at 1 px
 }
 
+// Typographic punctuation (curly quotes, dashes, ellipsis, special spaces) draws exactly like its ASCII stand-in:
+// the UI fonts stop at U+017F, and without the fallback the SDK drew a missing-glyph box (owner report, session 1).
+static void draw_pair(bool chrome, int f, const char* typo, const char* ascii, uint8_t* a, uint8_t* b) {
+  for (int k = 0; k < 2; k++) {
+    memset(g_fb, 0xFF, sizeof g_fb);
+    if (chrome) {
+      ui::chrome::Painter p(g_fb);
+      p.text(10, 40, k ? ascii : typo, (ui::chrome::Font)f);
+    } else {
+      gfx::Target t(g_fb);
+      t.text(10, 40, k ? ascii : typo, (gfx::Font)f);
+    }
+    memcpy(k ? b : a, g_fb, sizeof g_fb);
+  }
+}
+void test_typographic_punctuation_draws_as_ascii() {
+  static uint8_t a[sizeof g_fb], b[sizeof g_fb];
+  const char* typo = "It’s “new” — India’s ‘best’…";  // UTF-8 source: curly quotes, em dash, ellipsis
+  const char* ascii = "It's \"new\" - India's 'best'...";
+  // Regular slots are pixel-exact. A bold slot gets the stand-in from its regular twin (the SDK passes only the line
+  // height, which bold and regular share), so for bold only the absence of the missing-glyph box is checked below.
+  for (int f : {0, 1}) {  // gfx::Font::Body, Small
+    draw_pair(false, f, typo, ascii, a, b);
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(b, a, sizeof g_fb, "gfx::Target: typographic text == ASCII text");
+  }
+  for (int f : {0, 2, 4}) {  // chrome Small, Body, Large
+    draw_pair(true, f, typo, ascii, a, b);
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(b, a, sizeof g_fb, "chrome::Painter: typographic text == ASCII text");
+  }
+  for (int f : {1, 3, 5}) {  // chrome bold slots: same ink count within a few pixels, i.e. no box
+    draw_pair(true, f, typo, ascii, a, b);
+    int ia = 0, ib = 0;
+    for (size_t i = 0; i < sizeof g_fb; i++) {
+      ia += __builtin_popcount((uint8_t)~a[i]);
+      ib += __builtin_popcount((uint8_t)~b[i]);
+    }
+    TEST_ASSERT_INT_WITHIN_MESSAGE(40, ib, ia, "bold: no missing-glyph boxes");
+  }
+  // Widths agree too (layout and centring use them).
+  gfx::Target t(g_fb);
+  TEST_ASSERT_EQUAL(t.text_width(ascii), t.text_width(typo));
+  TEST_ASSERT_EQUAL_STRING("EUR", ui::punct_standin(0x20AC));
+  TEST_ASSERT_NULL(ui::punct_standin(0x4E2D));  // a CJK letter has no stand-in: the box stays
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_corners_portrait);
@@ -273,5 +320,6 @@ int main(int, char**) {
   RUN_TEST(test_golden_text_sizes);
   RUN_TEST(test_qr_draw_and_limits);
   RUN_TEST(test_qr_limits);
+  RUN_TEST(test_typographic_punctuation_draws_as_ascii);
   return UNITY_END();
 }

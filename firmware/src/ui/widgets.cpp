@@ -1,4 +1,5 @@
 #include <climits>
+#include "ui/punct_fallback.h"
 #include "ui/widgets.h"
 
 #include <string.h>
@@ -210,6 +211,14 @@ Canvas::Canvas(uint8_t* fb) : fb_(fb), t_(fb, gfx::NATIVE_W, gfx::NATIVE_H, gfx:
   t_.setFont(fu::FONT_SLOT_SMALL, fu::kJetBrains16Font);
   t_.setFont(fu::FONT_SLOT_BODY, fu::kJetBrains20Font);
   t_.setFont(fu::FONT_SLOT_TITLE, fu::kJetBrains20BoldFont);
+  static ::ui::PunctFallback pfb;  // curly quotes, dashes, special spaces (punct_fallback.h)
+  static bool init = false;
+  if (!init) {
+    init = true;
+    pfb.add(fu::kJetBrains16Font);
+    pfb.add(fu::kJetBrains20Font);
+  }
+  t_.setGlyphFallback(&pfb);
   dev_.width = gfx::W;
   dev_.height = gfx::H;
   dev_.hasTouch = false;
