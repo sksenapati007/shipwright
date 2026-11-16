@@ -607,3 +607,9 @@ W1 Time & weather lock page (Settings > Lock screen > Show on lock screen > Time
 - [ ] Remove a ship file from /ships on the card. The ship must disappear from Frequent after the next Home entry.
 - [ ] Check that /data/usage.json is not in a settings backup file, and that its size stays small, under 3 KB.
 - [ ] After Settings > Reset, Frequent must be empty (/data/usage.json is deleted).
+
+## Phase 11 (Leak coverage: every screen and lock screen in test_leaks, fix leaks found, hourly memory log on the device; user-approved; no plan table: the task notes below are the spec)
+
+- [ ] After a few hours of normal use, open /log.txt on the card. Check there is about one 'mem: heap ... psram ... up N' line per awake hour, and that heap, psram and the largest blocks stay flat (no steady fall).
+- [ ] After a deep-sleep wake on the Clock lock screen (minute wakes), check /log.txt has at most one 'mem:' line per hour, not one per minute.
+- [ ] Optional: leave the device on one screen for a day, then compare the first and last 'mem:' lines (heap free and psram free) to see any slow drift.

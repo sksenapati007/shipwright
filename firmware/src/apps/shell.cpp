@@ -44,6 +44,7 @@
 #include "sys/backup.h"
 #include "sys/cardcheck.h"
 #include "sys/crash.h"
+#include "sys/memlog.h"
 #include "sys/quietwake.h"
 #include "sys/radio.h"
 #include "sys/reminders.h"
@@ -514,6 +515,7 @@ void reset() {
   g_qmode = sys::quietwake::Mode::Ship;
   g_qres = sys::quietwake::Result();
   sys::quietwake::reset();
+  sys::memlog::reset();
   sys::safemode::reset();
   sys::reset::clear_request();
   home_reset();
@@ -687,6 +689,7 @@ Flow boot() {
 Flow loop_once() {
   const uint32_t now = hal::clock::millis();
   sys::radio::tick();  // idle Wi-Fi is released 60 s after its last holder (plan 1.7)
+  sys::memlog::tick();  // one "mem:" line in /log.txt per awake hour, and at a wake after an hour (Phase 11)
   const uint8_t raw = hal::input::raw();
   if (g_quiet) {
     Flow qf;
