@@ -23,12 +23,14 @@
 #include "hal/host/hooks.h"
 #include "sys/quietwake.h"
 #include "sys/settings.h"
+#include "sys/usage.h"
 
 namespace apps::shell {
 int home_ship_count();
 int home_selected();
 int home_pin_count();
 int home_builtin_count();
+int home_frequent_count();
 int home_position_of(const char* label);
 const char* library_message();
 bool library_now_reading();
@@ -205,11 +207,237 @@ void test_pinning_a_connect_item_puts_it_on_home() {
   TEST_ASSERT_EQUAL(-1, sh::home_position_of("Pages"));
 }
 
+
+// ---------------------------------------------------------------- Frequent (Phase 10, H1)
+static bool usage_file_exists() { return hal::fs::exists(sys::usage::PATH); }
+static void seed(const char* id, int launches) {
+  for (int i = 0; i < launches; i++) TEST_ASSERT_TRUE(sys::usage::record_launch(id));
+}
+static void launch(const char* label) {  // the user opens an item from Home and comes back
+  next_to(label);
+  key(Key::Ok);
+  TEST_ASSERT_TRUE(sh::stack().top() != &sh::home_screen);
+  sh::pop();
+  TEST_ASSERT_TRUE(sh::stack().top() == &sh::home_screen);
+}
+static void add_ship(const char* file, const char* name) {
+  mkdir((g_tmp + "/sd/ships").c_str(), 0755);
+  FILE* f = fopen((g_tmp + "/sd/ships/" + file).c_str(), "wb");
+  TEST_ASSERT_NOT_NULL(f);
+  fprintf(f, "-- @ship %s\nreturn 1\n", name);
+  fclose(f);
+}
+
+void test_frequent_fresh_install_has_no_section() {
+  open_home();
+  TEST_ASSERT_EQUAL(0, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Now Reading"));
+  TEST_ASSERT_FALSE(usage_file_exists());  // browsing writes nothing
+  seed("Clock", 1);  // one launch is under the threshold
+  sh::reset();
+  open_home();
+  TEST_ASSERT_EQUAL(0, sh::home_frequent_count());
+}
+
+void test_launch_from_home_counts_once_and_moves_the_item_up_on_return() {
+  open_home();
+  launch("Timer");
+  sys::usage::Table t;
+  TEST_ASSERT_TRUE(sys::usage::load(t));
+  TEST_ASSERT_EQUAL(1, t.n);
+  TEST_ASSERT_EQUAL_STRING("Timer", t.e[0].id);
+  TEST_ASSERT_EQUAL_UINT32(1000, t.e[0].score);
+  TEST_ASSERT_EQUAL(0, sh::home_frequent_count());  // 1 launch: no section yet
+  launch("Timer");
+  TEST_ASSERT_TRUE(sys::usage::load(t));
+  TEST_ASSERT_EQUAL_UINT32(2000, t.e[0].score);
+  TEST_ASSERT_EQUAL(1, sh::home_frequent_count());  // recomputed on return from the app
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Timer"));
+  TEST_ASSERT_EQUAL(0, sh::home_selected());  // the selection follows the item that was open (now the first row)
+  draw();
+  const std::string before = [] {
+    std::string x;
+    sys::usage::Table u;
+    sys::usage::load(u);
+    return sys::usage::serialize(u);
+  }();
+  // Browsing never writes: delete the file, move around, pin and unpin, rescan; it stays absent.
+  hal::fs::remove(sys::usage::PATH);
+  for (int i = 0; i < 6; i++) key(Key::Next);
+  key(Key::Prev);
+  key(Key::Right);
+  key(Key::Right);
+  sh::home_refresh();
+  TEST_ASSERT_FALSE(usage_file_exists());
+  TEST_ASSERT_TRUE(before.size() > 0);
+}
+
+void test_os_initiated_opens_are_not_counted() {
+  open_home();
+  // An alarm dialog, a wake resume or the lock screen push their screens themselves, never through Home's Ok.
+  sh::push(&sh::settings_screen);
+  sh::pop();
+  sh::push(&sh::diagnostics_screen);
+  sh::pop();
+  TEST_ASSERT_FALSE(usage_file_exists());
+  // A wake restart (sh::reset, then Home again) counts nothing either.
+  sh::reset();
+  open_home();
+  TEST_ASSERT_FALSE(usage_file_exists());
+  // The Connect row only opens a list: not a launch. An item inside the list is.
+  next_to("Connect");
+  key(Key::Ok);
+  TEST_ASSERT_FALSE(usage_file_exists());
+  key(Key::Ok);  // News (needs the card, which is mounted here)
+  TEST_ASSERT_TRUE(usage_file_exists());
+  sys::usage::Table t;
+  TEST_ASSERT_TRUE(sys::usage::load(t));
+  TEST_ASSERT_EQUAL(1, t.n);
+  TEST_ASSERT_EQUAL_STRING("News", t.e[0].id);
+}
+
+void test_frequent_top_four_in_score_order_and_golden() {
+  seed("Clock", 3);
+  seed("Files", 2);
+  seed("Timer", 2);  // ties with Files: launched later, listed first
+  seed("Stats", 1);  // under the threshold
+  open_home();
+  TEST_ASSERT_EQUAL(3, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Clock"));
+  TEST_ASSERT_EQUAL(1, sh::home_position_of("Timer"));
+  TEST_ASSERT_EQUAL(2, sh::home_position_of("Files"));
+  TEST_ASSERT_EQUAL(0, sh::home_selected());  // selection starts on the first row
+  check_golden("home_frequent");
+  seed("Stats", 1);
+  seed("Library", 4);
+  seed("Weather", 5);
+  sh::reset();
+  open_home();
+  TEST_ASSERT_EQUAL(4, sh::home_frequent_count());  // at most four
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Weather"));
+  TEST_ASSERT_EQUAL(1, sh::home_position_of("Library"));
+  TEST_ASSERT_EQUAL(2, sh::home_position_of("Clock"));
+  TEST_ASSERT_TRUE(sh::home_position_of("Files") > 3);  // fifth: back in its normal group
+  check_golden("home_frequent_four");
+}
+
+void test_frequent_order_is_frozen_while_home_is_in_use() {
+  seed("Clock", 3);
+  seed("Timer", 2);
+  open_home();
+  TEST_ASSERT_EQUAL(2, sh::home_frequent_count());
+  // Usage changes behind Home's back (something else counted launches): nothing moves while the user browses.
+  seed("Files", 6);
+  for (int i = 0; i < 5; i++) {
+    key(Key::Next);
+    TEST_ASSERT_EQUAL(0, sh::home_position_of("Clock"));
+    TEST_ASSERT_EQUAL(1, sh::home_position_of("Timer"));
+    TEST_ASSERT_TRUE(sh::home_position_of("Files") > 1);
+  }
+  sh::home_refresh();  // a rescan (Dock install, upload) keeps the order too
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Clock"));
+  TEST_ASSERT_EQUAL(2, sh::home_frequent_count());
+  // Returning from an app recomputes.
+  sh::push(&sh::settings_screen);
+  sh::pop();
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Files"));
+  TEST_ASSERT_EQUAL(3, sh::home_frequent_count());
+}
+
+void test_pinned_items_are_not_in_frequent() {
+  seed("Clock", 3);
+  seed("Timer", 2);
+  sys::settings::set_str("home.pins", "Clock");
+  open_home();
+  TEST_ASSERT_EQUAL(1, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Timer"));  // Frequent above Pinned
+  TEST_ASSERT_EQUAL(1, sh::home_position_of("Clock"));
+  // Pinning a Frequent row moves it under Pinned at once; unpinning puts it back (the frozen list is not refilled).
+  key(Key::Right);
+  TEST_ASSERT_EQUAL(0, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(2, sh::home_pin_count());
+  key(Key::Right);  // selection followed Timer: unpin
+  TEST_ASSERT_EQUAL(1, sh::home_pin_count());
+  TEST_ASSERT_EQUAL(1, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Timer"));
+}
+
+void test_removed_ship_skips_frequent() {
+  add_ship("mine.lua", "Mine");
+  seed("mine.lua", 4);
+  seed("Clock", 2);
+  open_home();
+  TEST_ASSERT_EQUAL(2, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("mine.lua"));  // a ship row looks like any other
+  draw();
+  check_golden("home_frequent_ship");
+  TEST_ASSERT_EQUAL(0, unlink((g_tmp + "/sd/ships/mine.lua").c_str()));
+  sh::home_refresh();  // rescan while Home is up: the ship row is gone, the others do not move
+  TEST_ASSERT_EQUAL(1, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(-1, sh::home_position_of("mine.lua"));
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Clock"));
+  sh::reset();
+  open_home();  // and after a restart
+  TEST_ASSERT_EQUAL(1, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Clock"));
+}
+
+void test_frequent_setting_off_hides_the_section_and_row_toggles_it() {
+  seed("Clock", 3);
+  sh::push(&sh::settings_screen);
+  draw();
+  key(Key::Prev);  // the last Settings row is Frequent apps
+  draw();
+  check_golden("settings_frequent_row");
+  TEST_ASSERT_EQUAL(1, sys::settings::get_int("home.frequent", 1));  // default on
+  key(Key::Ok);
+  TEST_ASSERT_EQUAL(0, sys::settings::get_int("home.frequent", 1));
+  sh::pop();  // push() of Home is the root here; open it fresh
+  sh::reset();
+  open_home();
+  TEST_ASSERT_EQUAL(0, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Now Reading"));
+  TEST_ASSERT_TRUE(usage_file_exists());  // off hides the section; the counts stay
+  sh::push(&sh::settings_screen);
+  key(Key::Prev);
+  key(Key::Ok);
+  TEST_ASSERT_EQUAL(1, sys::settings::get_int("home.frequent", 1));
+  sh::pop();
+  TEST_ASSERT_EQUAL(1, sh::home_frequent_count());
+}
+
+void test_frequent_survives_a_reboot() {
+  open_home();
+  launch("Clock");
+  launch("Clock");
+  launch("Clock");
+  sh::reset();  // power cycle: only the card file is left
+  sys::settings::reset();
+  open_home();
+  TEST_ASSERT_EQUAL(1, sh::home_frequent_count());
+  TEST_ASSERT_EQUAL(0, sh::home_position_of("Clock"));
+}
+
+void test_corrupt_usage_file_is_ignored() {
+  mkdir((g_tmp + "/sd/data").c_str(), 0755);
+  FILE* f = fopen((g_tmp + "/sd/data/usage.json").c_str(), "wb");
+  TEST_ASSERT_NOT_NULL(f);
+  fputs("{\"v\":1,\"q\":3,\"e\":[[\"Clock\",3000,", f);  // cut off mid-write
+  fclose(f);
+  open_home();
+  TEST_ASSERT_EQUAL(0, sh::home_frequent_count());
+  launch("Clock");  // and the next launch starts a clean table
+  sys::usage::Table t;
+  TEST_ASSERT_TRUE(sys::usage::load(t));
+  TEST_ASSERT_EQUAL(1, t.n);
+}
+
 // ---------------------------------------------------------------- Quiet hours
 static void open_quiet_page() {
   sh::push(&sh::settings_screen);
   draw();
-  key(Key::Prev);  // the list wraps: the last row is Wi-Fi stays on (session 1)
+  key(Key::Prev);  // the list wraps: the last row is Frequent apps (Phase 10, H1)
+  key(Key::Prev);  // then Wi-Fi stays on (session 1)
   key(Key::Prev);  // then Update (Phase 9)
   key(Key::Prev);  // the one before it is Lock screen
   key(Key::Ok);
@@ -281,6 +509,16 @@ int main(int, char**) {
   RUN_TEST(test_news_and_pages_have_different_icons);
   RUN_TEST(test_connect_opens_its_own_list_and_back_returns);
   RUN_TEST(test_pinning_a_connect_item_puts_it_on_home);
+  RUN_TEST(test_frequent_fresh_install_has_no_section);
+  RUN_TEST(test_launch_from_home_counts_once_and_moves_the_item_up_on_return);
+  RUN_TEST(test_os_initiated_opens_are_not_counted);
+  RUN_TEST(test_frequent_top_four_in_score_order_and_golden);
+  RUN_TEST(test_frequent_order_is_frozen_while_home_is_in_use);
+  RUN_TEST(test_pinned_items_are_not_in_frequent);
+  RUN_TEST(test_removed_ship_skips_frequent);
+  RUN_TEST(test_frequent_setting_off_hides_the_section_and_row_toggles_it);
+  RUN_TEST(test_frequent_survives_a_reboot);
+  RUN_TEST(test_corrupt_usage_file_is_ignored);
   RUN_TEST(test_quiet_hours_page_toggle_and_defaults);
   RUN_TEST(test_quiet_time_pickers_step_and_save);
   return UNITY_END();

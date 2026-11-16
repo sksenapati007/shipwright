@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <new>
+
 #include "apps/browser.h"
 #include "apps/companion.h"
 #include "apps/connections.h"
@@ -32,6 +34,7 @@
 #include "lua/ship_screen.h"
 #include "sys/safemode.h"
 #include "sys/settings.h"
+#include "sys/usage.h"
 #include "version.h"
 
 #if __has_include("lua/builtin_ships.h")
@@ -48,6 +51,7 @@ const char* home_ship_path(int i);
 int home_selected();
 int home_pin_count();
 int home_builtin_count();
+int home_frequent_count();
 int home_position_of(const char* label);
 
 namespace {
@@ -62,11 +66,12 @@ struct Item {
 
 // Section headings. Unpinned built-ins are grouped by Item::sec, in table order; pinned entries come first under
 // "Pinned", ships last under "Ships". Items with sec kSecConnect (the connected apps) are not on Home: the one
-// "Connect" row opens their own list (a pinned one shows on Home under "Pinned").
-const char* const kSecName[] = {"Reading", "Tools", "Online", "System", "Ships", "Pinned"};
+// "Connect" row opens their own list (a pinned one shows on Home under "Pinned", an often-opened one under "Frequent").
+const char* const kSecName[] = {"Reading", "Tools", "Online", "System", "Ships", "Pinned", "Frequent"};
 constexpr int kSecShips = 4;
 constexpr int kSecPinned = 5;
-constexpr uint8_t kSecConnect = 6;
+constexpr int kSecFreq = 6;  // above Pinned: the most used items (usage.h), frozen while Home is in use
+constexpr uint8_t kSecConnect = 7;
 
 extern const ui::Screen connect_screen;
 
@@ -119,6 +124,13 @@ char g_pin[kMaxPins][kIdCap];
 int g_npin = 0;
 uint8_t g_ord[kMaxEntries];  // display order: entry index (< kBuiltin builtin, else ship + kBuiltin)
 int g_nord = 0;
+// Frequent (Phase 10): the ids of the top items, computed when Home is entered (never while browsing), shown first.
+constexpr int kMaxFreq = 4;
+char g_freq[kMaxFreq][kIdCap];
+int g_nfreq = 0;        // ids kept in g_freq
+int g_nfshown = 0;      // leading rows of g_ord that are Frequent (pinned or vanished ids are not shown)
+bool g_freq_pending = true;  // not computed yet (Home entered before the card was mounted)
+char g_lastsel[kIdCap];  // id of the selected row when Home was left: the selection follows it on return
 
 int total() { return kBuiltin + g_nships; }
 
@@ -189,9 +201,33 @@ void prune_pins() {
   g_npin = w;
 }
 
+// The top kMaxFreq items by decayed launch score (usage.h), minus pinned ones and ones that are gone (a removed ship, a
+// Connect row that is not an item). Ships must be scanned first. Setting home.frequent off: none.
+void compute_frequent() {
+  g_nfreq = 0;
+  if (!sys::settings::get_int("home.frequent", 1)) return;
+  sys::usage::Ranked* r = new (std::nothrow) sys::usage::Ranked[sys::usage::kMaxEntries];
+  if (!r) return;  // low heap: no Frequent section this time
+  const int n = sys::usage::load_ranked(r, sys::usage::kMaxEntries);
+  for (int i = 0; i < n && g_nfreq < kMaxFreq; i++) {
+    const int e = find_entry(r[i].id);
+    if (e < 0 || pin_index(e) >= 0) continue;
+    snprintf(g_freq[g_nfreq++], kIdCap, "%s", r[i].id);
+  }
+  delete[] r;
+}
+
 void build_order() {
   g_nord = 0;
   bool used[kMaxEntries] = {};
+  for (int i = 0; i < g_nfreq; i++) {  // frozen list: a pinned or removed entry drops out, the others keep their rows
+    const int e = find_entry(g_freq[i]);
+    if (e >= 0 && !used[e] && pin_index(e) < 0) {
+      used[e] = true;
+      g_ord[g_nord++] = (uint8_t)e;
+    }
+  }
+  g_nfshown = g_nord;
   for (int i = 0; i < g_npin; i++) {
     const int e = find_entry(g_pin[i]);
     if (e >= 0 && !used[e]) {
@@ -217,8 +253,9 @@ int sec_of(int e) {
 // The heading drawn above display position `pos` (first row of a group), else nullptr.
 const char* heading_at(int pos) {
   if (pos < 0 || pos >= g_nord) return nullptr;
-  const int s = sec_of(g_ord[pos]);
-  return pos == 0 || sec_of(g_ord[pos - 1]) != s ? kSecName[s] : nullptr;
+  const int s = pos < g_nfshown ? kSecFreq : sec_of(g_ord[pos]);
+  const int prev = pos == 0 ? -1 : pos - 1 < g_nfshown ? kSecFreq : sec_of(g_ord[pos - 1]);
+  return prev != s ? kSecName[s] : nullptr;
 }
 
 void scan_ships() {
@@ -248,11 +285,22 @@ void enter() {
   g_ships = (lua::ship_meta::Entry*)hal::power::psram_alloc(budget::LAUNCHER_MAX_SHIPS * sizeof(lua::ship_meta::Entry));
   scan_ships();  // no PSRAM: no ships listed, the built-ins still work
   load_pins();
+  g_freq_pending = true;
+  if (has_card()) {  // else home_refresh() computes it once the card is mounted
+    compute_frequent();
+    g_freq_pending = false;
+  }
   rebuild(-1);
+  if (g_lastsel[0]) {  // back from an app: the selection stays on the item that was open, wherever it moved to
+    const int e = find_entry(g_lastsel);
+    if (e >= 0) g_sel = pos_of(e);
+    g_lastsel[0] = 0;
+  }
   mark_dirty();
 }
 
 void leave() {
+  if (g_ready && g_ships && g_nord > 0 && g_sel < g_nord) snprintf(g_lastsel, kIdCap, "%s", id_of(g_ord[g_sel]));
   g_ready = false;
   if (g_ships) hal::power::psram_free_block(g_ships);
   g_ships = nullptr;
@@ -276,17 +324,28 @@ void toggle_pin() {
   mark_dirty();
 }
 
+// A launch the user made from Home or the Connect list: one card write, never for what the OS opens by itself (a wake
+// resume, an alarm, the lock screen push their screens directly). The Connect row only opens a list: not counted.
+void count_launch(int e) {
+  if (e < kBuiltin && kItems[e].screen == &connect_screen) return;
+  sys::usage::record_launch(id_of(e));
+}
+
 void open_selected() {
   if (g_nord == 0) return;
   const int e = g_ord[g_sel];
   if (e >= kBuiltin) {
     if (!sys::safemode::ships_enabled()) return;
     lua::ship_screen::set_ship(g_ships[e - kBuiltin].path);
+    count_launch(e);
     push(&lua::ship_screen::screen);
     return;
   }
   const Item& it = kItems[e];
-  if (it.screen && !(it.needs_card && !has_card())) push(it.screen);
+  if (it.screen && !(it.needs_card && !has_card())) {
+    count_launch(e);
+    push(it.screen);
+  }
 }
 
 void key(input::Key k, bool held) {
@@ -394,8 +453,12 @@ void connect_key(input::Key k, bool held) {
       return;
     }
     case input::Key::Ok: {
-      const Item& it = kItems[connect_entry(g_csel)];
-      if (it.screen && !(it.needs_card && !has_card())) push(it.screen);
+      const int ce = connect_entry(g_csel);
+      const Item& it = kItems[ce];
+      if (it.screen && !(it.needs_card && !has_card())) {
+        count_launch(ce);
+        push(it.screen);
+      }
       return;
     }
     default: return;
@@ -434,6 +497,7 @@ const char* home_ship_path(int i) { return i >= 0 && i < g_nships ? g_ships[i].p
 int home_selected() { return g_sel; }
 int home_pin_count() { return g_npin; }
 int home_builtin_count() { return kVisible; }
+int home_frequent_count() { return g_nfshown; }  // rows in the Frequent section
 // Display position (the number of Next presses from the top) of a built-in or ship file name; -1 when absent.
 int home_position_of(const char* label) {
   const int e = find_entry(label);
@@ -450,6 +514,15 @@ void home_refresh() {
   char saved[kIdCap] = "";
   if (id) snprintf(saved, sizeof saved, "%s", id);
   scan_ships();
+  if (g_freq_pending && has_card()) {  // the first refresh after the boot mount: Frequent now, selection on the first row
+    compute_frequent();
+    g_freq_pending = false;
+    rebuild(-1);
+    g_sel = 0;
+    g_top = 0;
+    mark_dirty();
+    return;
+  }
   rebuild(saved[0] ? find_entry(saved) : -1);
   mark_dirty();
 }
@@ -461,6 +534,9 @@ void home_reset() {
   g_ctop = 0;
   g_npin = 0;
   g_nord = 0;
+  g_nfreq = g_nfshown = 0;
+  g_freq_pending = true;
+  g_lastsel[0] = 0;
   g_nships = 0;
   g_ships = nullptr;  // a shell reset may follow a PSRAM reset: drop the pointer, never free it
   g_ready = false;

@@ -1018,7 +1018,7 @@ const ui::Screen lock_page_screen = {lock_enter, lock_key, nullptr, lock_draw, n
 constexpr int kIdleSteps[4] = {2, 5, 10, 30};  // minutes (plan 2.6)
 constexpr int kCleanSteps[4] = {4, 8, 16, 30};
 
-enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kTextSize, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kUpdate, kWifiOn, kRows };
+enum Row { kTime, kIdle, kUsb, kClean, kFast, kInvert, kLayout, kFont, kSpacing, kTextSize, kDiag, kCard, kCrash, kSafe, kReset, kAbout, kBackup, kConnections, kNewsFeeds, kLock, kUpdate, kWifiOn, kFrequent, kRows };  // kFrequent last: no earlier row moves
 
 char g_vals[1][48];
 ui::ListView g_list;  // selection only; the rows are drawn from a display list
@@ -1050,7 +1050,7 @@ int next_step(const int* steps, int n, int cur) {
 
 void row(void*, int i, ui::ListView::Row* out) {
   static const char* const labels[kRows] = {"Time", "Sleep after", "Stay awake on USB", "Full refresh every",
-                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Text size", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen", "Update", "Wi-Fi stays on"};
+                                            "Fast ink", "Invert colours", "Button layout", "Font", "Line spacing", "Text size", "Diagnostics", "Check card", "Crash reports", "Safe mode", "Reset", "About", "Backup & restore", "Connections", "News feeds", "Lock screen", "Update", "Wi-Fi stays on", "Frequent apps"};
   out->label = labels[i];
   char* v = g_vals[0];
   v[0] = 0;
@@ -1065,6 +1065,9 @@ void row(void*, int i, ui::ListView::Row* out) {
     case kUsb: snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_int("sleep.usb_awake", 1) ? "on" : "off"); break;
     case kWifiOn:
       snprintf(v, sizeof g_vals[0], "%s", sys::settings::get_int("wifi.stay_on", 1) ? "while screen on" : "60 s after use");
+      break;
+    case kFrequent:  // the usage counts (/data/usage.json) are deliberately not in a settings backup
+      snprintf(v, sizeof g_vals[0], "%s (counts are not backed up)", sys::settings::get_int("home.frequent", 1) ? "on" : "off");
       break;
     case kClean: snprintf(v, sizeof g_vals[0], "%d pages", (int)display_config().clean_every); break;
     case kFast: snprintf(v, sizeof g_vals[0], "%s, calibrate", sys::settings::get_bool("disp.fast") ? "on" : "off"); break;
@@ -1102,6 +1105,7 @@ void activate(int i) {
       sys::radio::set_stay_on(on);
       break;
     }
+    case kFrequent: sys::settings::set_int("home.frequent", sys::settings::get_int("home.frequent", 1) ? 0 : 1); break;
     case kClean:
       sys::settings::set_int("disp.clean_every", next_step(kCleanSteps, 4, display_config().clean_every));
       policy().set_config(display_config());  // applies without a reboot
@@ -1176,7 +1180,7 @@ void leave() { g_active = false; }
 void draw() {
   if (!g_active) return;
   using ui::chrome::Painter;
-  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "book", "gear", "folder", "info", "flag", "settings", "anchor", "folder", "github", "message", "moon", "download"};
+  static const char* const kIcons[kRows] = {"clock", "moon", "usb", "sun", "settings", "invert", "settings", "book", "library", "book", "gear", "folder", "info", "flag", "settings", "anchor", "folder", "github", "message", "moon", "download", nullptr, "heart"};
   Painter p(hal::display::fb());
   p.target().clear();
   sysui::top_bar(p, "Settings");
@@ -1186,7 +1190,7 @@ void draw() {
   // Scroll window in whole items (sections + rows): the first drawn row is the earliest one such that the selected row
   // still fits above the hint bar. A section heading goes with the first row under it.
   auto section_of = [](int i) -> const char* {
-    return i == kTime ? "General" : i == kFont ? "Reading" : i == kDiag ? "System" : nullptr;
+    return i == kTime ? "General" : i == kFont ? "Reading" : i == kDiag ? "System" : i == kFrequent ? "Home" : nullptr;
   };
   auto item_h = [&](int i) { return ui::layout::ROW2_H + (section_of(i) ? ui::layout::SECTION_H : 0); };
   const int sel = g_list.selected();

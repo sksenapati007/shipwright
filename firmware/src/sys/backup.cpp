@@ -56,6 +56,7 @@ const K kKeys[] = {
     {"reader.tilt", T::Bool, 0, 1, nullptr, false},
     {"dock_url", T::Str, 0, 200, nullptr, true},
     {"home.pins", T::Str, 0, 200, nullptr, false},
+    {"home.frequent", T::Bool, 0, 1, nullptr, false},  // the usage counts themselves (/data/usage.json) are never backed up
     {"browser.search", T::Str, 0, 200, nullptr, false},
     {"weather.units", T::Str, 0, 0, kUnits, false},
     {"weather.aqi", T::Str, 0, 0, kAqiScales, false},

@@ -268,6 +268,25 @@ void test_restore_round_trip_merges_and_leaves_secrets_alone() {
   TEST_ASSERT_EQUAL(600, sys::settings::get_int("sleep.idle_s"));
 }
 
+void test_home_frequent_setting_is_backed_up_and_usage_is_not() {
+  sys::settings::set_int("home.frequent", 0);
+  // Launch counts live in /data/usage.json (Phase 10, H1) and never reach a backup (privacy).
+  const char* usage = "{\"v\":1,\"q\":3,\"e\":[[\"SecretShip.lua\",3000,20000,3]]}";
+  TEST_ASSERT_TRUE(sys::fsutil::write_atomic("/data/usage.json", usage, strlen(usage)));
+  const std::string j = bk::build("20261113-1200");
+  TEST_ASSERT_NOT_NULL(strstr(j.c_str(), "\"home.frequent\":false"));
+  TEST_ASSERT_NULL(strstr(j.c_str(), "SecretShip"));
+  TEST_ASSERT_NULL(strstr(j.c_str(), "usage"));
+  sys::settings::reset();  // default on
+  TEST_ASSERT_EQUAL(1, sys::settings::get_int("home.frequent", 1));
+  bk::Parsed p;
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(j.data(), j.size(), &p)));
+  TEST_ASSERT_TRUE(bk::apply(p));
+  TEST_ASSERT_EQUAL(0, sys::settings::get_int("home.frequent", 1));
+  const char* bad = "{\"schema\":1,\"kind\":\"shipwright-settings\",\"settings\":{\"home.frequent\":3}}";
+  TEST_ASSERT_EQUAL_STRING("bad_value", bk::err_name(bk::validate(bad, strlen(bad), &p)));
+}
+
 // ---------------------------------------------------------------------------------------------- card files
 static const char* kHead = "{\"schema\":1,\"kind\":\"shipwright-settings\",";
 
@@ -664,6 +683,7 @@ int main(int, char**) {
   RUN_TEST(test_lock_screen_keys_validate);
   RUN_TEST(test_build_saves_whitelisted_settings_and_no_secrets);
   RUN_TEST(test_restore_round_trip_merges_and_leaves_secrets_alone);
+  RUN_TEST(test_home_frequent_setting_is_backed_up_and_usage_is_not);
   RUN_TEST(test_stamp_and_create_name);
   RUN_TEST(test_create_without_card_fails_cleanly);
   RUN_TEST(test_list_is_newest_first_capped_and_filtered);

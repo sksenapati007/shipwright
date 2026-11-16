@@ -839,7 +839,8 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   sh::push(&sh::settings_screen);
   sh::loop_once();
   // Settings list: the Lock screen row is the last one
-  sh::stack().key(Key::Prev, false);  // the list wraps: Prev from the first row is the last row (Wi-Fi stays on)
+  sh::stack().key(Key::Prev, false);  // the list wraps: Prev from the first row is the last row (Frequent apps, Phase 10)
+  sh::stack().key(Key::Prev, false);  // then Wi-Fi stays on
   sh::stack().key(Key::Prev, false);  // then Update (Phase 9)
   sh::stack().key(Key::Prev, false);  // the row before it: Lock screen
   sh::stack().key(Key::Ok, false);
@@ -1093,6 +1094,7 @@ void test_clock_mode_in_the_settings_page() {
   sh::boot();
   sh::push(&sh::settings_screen);
   sh::loop_once();
+  sh::stack().key(Key::Prev, false);  // Phase 10: one more row at the end of Settings (Frequent apps)
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
@@ -2013,6 +2015,7 @@ void test_smart_page_in_the_settings_page() {
   sh::boot();
   sh::push(&sh::settings_screen);
   sh::loop_once();
+  sh::stack().key(Key::Prev, false);  // Phase 10: one more row at the end of Settings (Frequent apps)
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
@@ -2724,6 +2727,7 @@ void test_tw_in_the_settings_page() {
   sh::boot();
   sh::push(&sh::settings_screen);
   sh::loop_once();
+  sh::stack().key(Key::Prev, false);  // Phase 10: one more row at the end of Settings (Frequent apps)
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
@@ -3345,6 +3349,7 @@ void test_thought_in_the_settings_page() {
   sh::boot();
   sh::push(&sh::settings_screen);
   sh::loop_once();
+  sh::stack().key(Key::Prev, false);  // Phase 10: one more row at the end of Settings (Frequent apps)
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
@@ -3864,6 +3869,7 @@ void test_shloka_in_the_settings_page() {
   sh::boot();
   sh::push(&sh::settings_screen);
   sh::loop_once();
+  sh::stack().key(Key::Prev, false);  // Phase 10: one more row at the end of Settings (Frequent apps)
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);
   sh::stack().key(Key::Prev, false);

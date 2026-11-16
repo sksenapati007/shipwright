@@ -598,3 +598,12 @@ W1 Time & weather lock page (Settings > Lock screen > Show on lock screen > Time
 - [ ] With the battery under 20 % and not charging, sleep on the Shloka page: the footer says 'paused . low battery' and the date line starts with 'As of'.
 - [ ] Verses marked '?' in firmware/assets/shlokas/shlokas.txt were not verified against a public edition: read them against a printed or online text and fix the file (then run scripts/gen_shlokas.py).
 - [ ] Harbor > Lock screen lists 'Shloka of the day' after 'Thought of the day'; sending it changes the device at its next start. Restoring a backup that has lock.mode 'shloka' keeps the setting.
+
+## Phase 10 (Smart Home: most used apps at the top; user-approved extra phase; no plan table: the task notes below are the spec)
+
+- [ ] Launch Timer 2 times from Home, then power cycle. Home must show a 'Frequent' section with Timer as the first row, and selection must start on that row.
+- [ ] Wake from sleep and resume the reader. Check that /data/usage.json did not change. Only launches from the Home screen count.
+- [ ] Turn Settings > Frequent apps off. The Frequent section must go away. Turn it on again and it must come back without new launches.
+- [ ] Remove a ship file from /ships on the card. The ship must disappear from Frequent after the next Home entry.
+- [ ] Check that /data/usage.json is not in a settings backup file, and that its size stays small, under 3 KB.
+- [ ] After Settings > Reset, Frequent must be empty (/data/usage.json is deleted).

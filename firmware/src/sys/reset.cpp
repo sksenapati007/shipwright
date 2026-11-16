@@ -6,6 +6,7 @@
 #include "hal/kv.h"
 #include "sys/secrets.h"
 #include "sys/settings.h"
+#include "sys/usage.h"
 
 namespace sys {
 namespace reset {
@@ -31,6 +32,9 @@ void perform(Kind k) {
     hal::fs::remove(sys::settings::PATH);
     char tmp[64];
     snprintf(tmp, sizeof tmp, "%s.tmp", sys::settings::PATH);
+    hal::fs::remove(tmp);
+    hal::fs::remove(sys::usage::PATH);  // launch counts: Frequent starts empty after a Reset
+    snprintf(tmp, sizeof tmp, "%s.tmp", sys::usage::PATH);
     hal::fs::remove(tmp);
   }
   sys::settings::reset();  // memory back to defaults so nothing re-saves the old values
