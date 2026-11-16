@@ -353,7 +353,7 @@ void draw(Painter& p, const Data& d, const Frame& f) {
     sysui::draw_icon_ink(t, L::RIGHT_X - tw - 8 - gfx::ICON_PX, ry, d.tod == R::kNight ? "moon" : "sun", false);
   }
 
-  if (f.hints) sysui::hint_bar(p, "menu", "browse", "settings", "read");
+  if (f.hints) sysui::hint_bar(p, "back", "browse", "settings", "read");  // hold Back: the book menu
 }
 
 }  // namespace nowreading

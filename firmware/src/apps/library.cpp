@@ -484,16 +484,19 @@ void leave() {
 // Now Reading keys, in the order of the hint bar: Menu (Back), Browse (Ok), Settings (Left), Read (Right). Holding Back
 // leaves to Home.
 void key_nr(input::Key k, bool held) {
+  // Back goes Home (owner, session 1: with Back = menu there was no way out but Power). Hold Back: the book's menu.
   if (held) {
-    if (k == input::Key::Back) pop();
+    if (k == input::Key::Back && g_nrd && g_open && g_open(g_nrd->book.path) &&
+        stack().top() == &book_reader::reader_screen)
+      book_reader::reader_screen.key(input::Key::Ok, false);
+    return;
+  }
+  if (k == input::Key::Back) {
+    pop();
     return;
   }
   if (!g_nrd) return;
   switch (k) {
-    case input::Key::Back:  // the reader's menu for this book
-      if (g_open && g_open(g_nrd->book.path) && stack().top() == &book_reader::reader_screen)
-        book_reader::reader_screen.key(input::Key::Ok, false);
-      return;
     case input::Key::Ok:  // the full list
       enter_list();
       return;

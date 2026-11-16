@@ -691,8 +691,8 @@ void test_nowreading_keys() {
   press(Key::Right);
   TEST_ASSERT_EQUAL_STRING("/books/cover_book.epub", g_opened.c_str());
   g_opened.clear();
-  // Menu (Back): opens the book too (the reader then opens its menu)
-  press(Key::Back);
+  // Menu (hold Back): opens the book too (the reader then opens its menu)
+  sh::library_screen.key(Key::Back, true);
   TEST_ASSERT_EQUAL_STRING("/books/cover_book.epub", g_opened.c_str());
   TEST_ASSERT_TRUE(sh::library_now_reading());
   // Browse (Ok): the full list, Back returns to Now Reading, holding Back leaves
@@ -707,17 +707,17 @@ void test_nowreading_keys() {
   TEST_ASSERT_TRUE(sh::stack().top() == &sh::settings_screen);
   sh::stack().pop();  // back to the library: enter() shows Now Reading again
   TEST_ASSERT_TRUE(sh::library_now_reading());
-  sh::library_screen.key(Key::Back, true);  // hold Back: Home
+  press(Key::Back);  // Back: Home (session 1: Back used to open the menu, with no way out)
   TEST_ASSERT_EQUAL(1, sh::stack().depth());
 }
 
-void test_nowreading_hint_bar_says_menu_browse_settings_read() {
+void test_nowreading_hint_bar_says_back_browse_settings_read() {
   mount_card();
   put_cover_book(40);
   nr_on();
   sh::library_screen.enter();
   ui::chrome::rec::set_hook([](const ui::chrome::rec::Event& e) {
-    static const char* const want[4] = {"menu", "browse", "settings", "read"};
+    static const char* const want[4] = {"back", "browse", "settings", "read"};
     if (e.kind == ui::chrome::rec::Kind::Hint) TEST_ASSERT_EQUAL_STRING(want[e.anchor], e.text);
   });
   sh::library_screen.draw();
@@ -750,6 +750,6 @@ int main() {
   RUN_TEST(test_nowreading_night_reader_golden);
   RUN_TEST(test_nowreading_not_used_without_a_book_or_when_the_file_is_gone);
   RUN_TEST(test_nowreading_keys);
-  RUN_TEST(test_nowreading_hint_bar_says_menu_browse_settings_read);
+  RUN_TEST(test_nowreading_hint_bar_says_back_browse_settings_read);
   return UNITY_END();
 }
