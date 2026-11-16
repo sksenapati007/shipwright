@@ -185,6 +185,19 @@ void test_lock_screen_keys_validate() {
   TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(tw_bad, strlen(tw_bad), &p))) != 0);
 }
 
+void test_weather_city_index_validates() {
+  bk::Parsed p;
+  const char* head = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"weather.cur\":";
+  for (const char* v : {"0", "2", "4"}) {
+    const std::string d = std::string(head) + v + "}}";
+    TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(d.c_str(), d.size(), &p)));
+  }
+  for (const char* v : {"5", "-1", "\"2\"", "true"}) {
+    const std::string d = std::string(head) + v + "}}";
+    TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(d.c_str(), d.size(), &p))) != 0);
+  }
+}
+
 void test_build_saves_whitelisted_settings_and_no_secrets() {
   seed_settings();
   sys::secrets::wifi_save("HomeNet", "hunter2hunter2");
@@ -544,6 +557,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_vectors_file_agrees_with_the_validator);
   RUN_TEST(test_harbor_keep_is_not_restorable_nor_exported);
+  RUN_TEST(test_weather_city_index_validates);
   RUN_TEST(test_lock_screen_keys_validate);
   RUN_TEST(test_build_saves_whitelisted_settings_and_no_secrets);
   RUN_TEST(test_restore_round_trip_merges_and_leaves_secrets_alone);

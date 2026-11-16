@@ -34,6 +34,7 @@ const RULES: Record<string, Rule> = {
   'weather.units': { t: 'enum', values: ['metric', 'us'] },
   'weather.aqi': { t: 'enum', values: ['us', 'in', 'eu'] },
   'weather.city': { t: 'str', max: 60 },
+  'weather.cur': { t: 'int', lo: 0, hi: 4 },
   'display.invert': { t: 'bool' },
   'keys.layout': { t: 'enum', values: ['default', 'swap_sides', 'left_handed'] },
   'reader.font': { t: 'enum', values: ['mono', 'serif'] },

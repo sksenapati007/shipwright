@@ -131,8 +131,17 @@ uint8_t smart_due(int64_t now);
 // weather (with its AQI) is the only network part. The TIME updates every interval with NO radio; the WEATHER is fetched on the
 // one wake per hour where timeweather_due() is non-zero (the forecast or the last try is at least kSmartWeatherEveryS old). No
 // Wi-Fi in quiet hours, low battery, safe mode, without a saved network or a clock.
+// Phase 9.7 (cities and moon): the weather block shows ONE city at a time and moves to the next every 15 minutes, on the minute
+// wake at the 15 minute boundary (index = (local minutes / 15) mod count, over the cities that have a saved forecast, so the page
+// is still a pure function of the saved inputs; the record sw.lk_base holds the city shown and its "n/N" marker). A rotation wake
+// reads the per-city caches and never starts Wi-Fi. The ONE due wake per hour fetches ALL cities (up to 5: one forecast request
+// and one air-quality request each, one Wi-Fi session, the current city first); a failed city keeps its old cache and does not
+// stop the others. The moon phase (sys/moon, from the date, no network) is drawn on this page and, in the label line, on Smart.
+// Quiet-hours and paused footers append the age of the weather shown ("quiet hours . weather 8 hours ago").
 // Battery estimate (the owner's explicit choice of 1 min): about the Clock page at 1 min (4.8 % per day with quiet hours 23:00
-// to 07:00) plus one Wi-Fi wake per waking hour (16 per day at about 10 s each), roughly 7 to 8 % per day. Measure on device.
+// to 07:00) plus one Wi-Fi wake per waking hour (16 per day). With 5 cities one wake makes 10 requests on one session, about
+// 25 s instead of 10 s, so roughly 8 to 10 % per day in total. The 15 minute city rotation adds no radio time and only a
+// partial refresh that the minute update would have made anyway. Measure on device.
 uint8_t timeweather_due(int64_t now);  // kSmartWeather or 0
 
 // ---- skip rules ----

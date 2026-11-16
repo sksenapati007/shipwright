@@ -9,6 +9,7 @@
 #include "hal/clock.h"
 #include "hal/fs.h"
 #include "hal/net.h"
+#include "net/cities.h"
 #include "net/http_util.h"
 #include "sys/fsutil.h"
 #include "sys/perf.h"
@@ -412,6 +413,15 @@ std::string search_url(const char* city) {
          "&count=1&language=en&format=json";
 }
 
+std::string search_many_url(const char* city, int count) {
+  if (count < 1) count = 1;
+  if (count > kMaxHits) count = kMaxHits;
+  char b[16];
+  snprintf(b, sizeof b, "%d", count);
+  return std::string("https://geocoding-api.open-meteo.com/v1/search?name=") + urlenc(city ? city : "") + "&count=" + b +
+         "&language=en&format=json";
+}
+
 bool parse_forecast(const char* json, size_t n, const Place& place, bool us, int64_t fetched, Weather& out) {
   sys::perf::Boost boost;
   J root;
@@ -478,6 +488,71 @@ bool parse_search(const char* json, size_t n, Place& out) {
   p.lon = lon;
   out = p;
   return true;
+}
+
+int parse_search_all(const char* json, size_t n, Hit* out, int max) {
+  sys::perf::Boost boost;
+  J root;
+  if (!out || max < 1 || !parse(json, n, root) || root.t != J::Obj) return 0;
+  const J* res = root.get("results");
+  if (!res || res->t != J::Arr) return 0;
+  int cnt = 0;
+  for (size_t i = 0; i < res->a.size() && cnt < max; i++) {
+    const J& r = res->a[i];
+    double lat, lon;
+    const J* name = r.get("name");
+    if (r.t != J::Obj || !name || name->t != J::Str || name->s.empty()) continue;
+    if (!num_of(r.get("latitude"), &lat) || !num_of(r.get("longitude"), &lon)) continue;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
+    Hit h;
+    copy_utf8(h.place.name, sizeof h.place.name, name->s);
+    h.place.lat = lat;
+    h.place.lon = lon;
+    std::string sub;
+    const J* a1 = r.get("admin1");
+    const J* co = r.get("country");
+    if (a1 && a1->t == J::Str) sub = a1->s;
+    if (co && co->t == J::Str && !co->s.empty()) sub += (sub.empty() ? "" : ", ") + co->s;
+    copy_utf8(h.sub, sizeof h.sub, sub);
+    out[cnt++] = h;
+  }
+  return cnt;
+}
+
+bool parse_cities_json(const char* json, size_t n, CityList& out) {
+  sys::perf::Boost boost;
+  J root;
+  if (!parse(json, n, root) || root.t != J::Obj) return false;
+  double v;
+  if (!num_of(root.get("v"), &v) || rnd(v) != 1) return false;
+  const J* arr = root.get("cities");
+  if (!arr || arr->t != J::Arr) return false;
+  CityList l;
+  for (size_t i = 0; i < arr->a.size() && l.n < kMaxCities; i++) {
+    const J& c = arr->a[i];
+    const J* name = c.get("name");
+    Place p;
+    if (c.t != J::Obj || !name || name->t != J::Str || name->s.empty()) continue;
+    if (!num_of(c.get("lat"), &p.lat) || !num_of(c.get("lon"), &p.lon)) continue;
+    if (p.lat < -90 || p.lat > 90 || p.lon < -180 || p.lon > 180) continue;
+    copy_utf8(p.name, sizeof p.name, name->s);
+    const J* q = c.get("q");
+    if (q && q->t == J::Str) copy_utf8(p.q, sizeof p.q, q->s);
+    l.c[l.n++] = p;
+  }
+  if (l.n == 0) return false;
+  out = l;
+  return true;
+}
+
+std::string cities_json(const CityList& l) {
+  std::string o = "{\"v\":1,\"cities\":[";
+  for (int i = 0; i < l.n; i++) {
+    char b[80];
+    snprintf(b, sizeof b, "\"lat\":%.4f,\"lon\":%.4f", l.c[i].lat, l.c[i].lon);
+    o += std::string(i ? "," : "") + "{\"name\":\"" + esc(l.c[i].name) + "\"," + b + ",\"q\":\"" + esc(l.c[i].q) + "\"}";
+  }
+  return o + "]}\n";
 }
 
 bool parse_weather_json(const char* json, size_t n, Weather& out) {
@@ -615,23 +690,14 @@ std::string place_json(const Place& p) {
   return "{\"v\":1,\"name\":\"" + esc(p.name) + "\"," + b + ",\"q\":\"" + esc(p.q) + "\"}\n";
 }
 
-bool load_weather(Weather& out) {
+bool load_weather_file(const char* path, Weather& out) {
   std::string raw;
-  if (!sys::fsutil::read_file(kWeatherPath, raw, kMaxDoc)) return false;
+  if (!sys::fsutil::read_file(path, raw, kMaxDoc)) return false;
   return parse_weather_json(raw.data(), raw.size(), out);
 }
-bool save_weather(const Weather& w) {
+bool save_weather_file(const char* path, const Weather& w) {
   const std::string j = weather_json(w);
-  return sys::fsutil::write_atomic(kWeatherPath, j.data(), j.size());
-}
-bool load_place(Place& out) {
-  std::string raw;
-  if (!sys::fsutil::read_file(kPlacePath, raw, 4096)) return false;
-  return parse_place_json(raw.data(), raw.size(), out);
-}
-bool save_place(const Place& p) {
-  const std::string j = place_json(p);
-  return sys::fsutil::write_atomic(kPlacePath, j.data(), j.size());
+  return sys::fsutil::write_atomic(path, j.data(), j.size());
 }
 
 bool stale(const Weather& w, int64_t now) {
@@ -652,8 +718,24 @@ Err search_city(const char* city, Place& out, int* http_status) {
     return parse(body.data(), body.size(), root) && root.t == J::Obj ? Err::NotFound : Err::BadJson;
   }
   copy_utf8(p.q, sizeof p.q, city);
-  if (!save_place(p)) return Err::Io;
   out = p;
+  return Err::Ok;
+}
+
+Err search_cities(const char* city, Hit* hits, int max, int* count, int* http_status) {
+  if (count) *count = 0;
+  if (!city || !city[0] || !hits || max < 1) return Err::NotFound;
+  if (max > kMaxHits) max = kMaxHits;
+  std::string body;
+  const Err e = get(search_many_url(city, max), body, http_status);
+  if (e != Err::Ok) return e;
+  const int n = parse_search_all(body.data(), body.size(), hits, max);
+  if (n == 0) {
+    sys::perf::Boost boost;
+    J root;
+    return parse(body.data(), body.size(), root) && root.t == J::Obj ? Err::NotFound : Err::BadJson;
+  }
+  if (count) *count = n;
   return Err::Ok;
 }
 
@@ -667,7 +749,7 @@ Err refresh(const Place& place, bool us, Weather& out, int* http_status) {
   // Air quality rides the same refresh but is fetched at most once an hour: a saved reading for this place that is younger
   // than that is carried over. It is optional: any failure leaves aq.have false ("AQI -").
   Weather prev;
-  if (now > 0 && load_weather(prev) && prev.aq.have && prev.aq.at > 0 && now >= prev.aq.at && now - prev.aq.at < airquality::kCacheS - airquality::kCacheSlackS &&
+  if (now > 0 && load_weather_for(place, prev) && prev.aq.have && prev.aq.at > 0 && now >= prev.aq.at && now - prev.aq.at < airquality::kCacheS - airquality::kCacheSlackS &&
       fabs(prev.place.lat - place.lat) < 0.01 && fabs(prev.place.lon - place.lon) < 0.01) {
     w.aq = prev.aq;
   } else if (airquality::fetch(place.lat, place.lon, w.aq)) {

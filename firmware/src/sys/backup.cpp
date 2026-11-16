@@ -59,6 +59,7 @@ const K kKeys[] = {
     {"weather.units", T::Str, 0, 0, kUnits, false},
     {"weather.aqi", T::Str, 0, 0, kAqiScales, false},
     {"weather.city", T::Str, 0, 60, nullptr, false},
+    {"weather.cur", T::Int, 0, 4, nullptr, false},
     {"lock.mode", T::Str, 0, 0, kLockModes, false},
     {"lock.every", T::Int, -1, 60, nullptr, false},  // -1 = the mode default, 0 = on wake only (ponytail: any value 0..60 accepted, quietwake maps others to default)
     {"lock.quiet", T::Bool, 0, 1, nullptr, false},

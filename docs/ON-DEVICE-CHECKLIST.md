@@ -562,3 +562,18 @@ W1 Time & weather lock page (Settings > Lock screen > Show on lock screen > Time
 - [ ] Update every "On wake": the page says "Updates on wake" and "Went to sleep at HH:MM". Battery under 20% (not charging): "Clock paused: low battery", no timer wake. Safe mode: "Clock paused: safe mode".
 - [ ] Battery over a day with 1 min updates and quiet hours on: expected 7 to 8 % per day (Clock page at 1 min is 4.8 %, plus about 16 hourly Wi-Fi wakes). Note the real number and compare with the estimate in `sys/quietwake.h`.
 - [ ] Harbor > Lock screen lists "Time & weather" after Smart and the Refresh list has 1, 5 and 15 min. Write the patch and confirm the device applies it at the next start.
+
+## Phase 9.7 multiple cities and moon
+
+- [ ] Weather app: Left/Right page between the 5 default cities and "n/N · name" is in the top bar. Prev/Next side keys still scroll days. The city on screen is remembered after leaving the app.
+- [ ] Hold OK opens the Cities menu (the short press only refreshes). Check the 600 ms hold feels right, and that "hold OK: menu" is readable in the status line.
+- [ ] Add city: type a name, Wi-Fi search, "Pick a city" list (name plus region and country), pick one, and its forecast downloads at once. It is refused at 5 cities with "Limit is 5 cities".
+- [ ] Remove city: confirm dialog (Cancel is the default); the last city cannot be removed; Move to first reorders and persists after a reboot.
+- [ ] Moon phase shown beside the sun and AQI lines (name, percent, icon) matches the real moon for today's date (lit side right when waxing).
+- [ ] Lock screen and quiet wake (Smart and Time & weather): the hourly wake fetches all cities, one forecast request and one air-quality request each (10 requests with 5 cities), on one Wi-Fi session. Check the wake time (about 25 s expected), the battery use per day (estimate 8 to 10 % per day with the 1 min page; measure over 2 days) and that the watchdog does not trip. A city whose request fails keeps its old data and the other cities still update (check the logs if one is slow).
+- [ ] Time & weather city rotation: with 2 or more cities that have a forecast, the weather block changes city every 15 minutes, on the minute update at :00, :15, :30 and :45 (the label shows the city name and "n/N" at the right edge). The change is a partial refresh with no flash and the power log shows no `"ok":1` line for it (no Wi-Fi). The Clean refresh still happens once per local hour. A city without data is skipped. With one city there is no marker.
+- [ ] Moon phase on the Time & weather page (icon, phase name and lit percent between the sun line and AQI) and on Smart (right end of the "Weather" label line). It matches the real moon for today. Nothing is clipped, with a long city name too (for example Bhubaneswar) on Smart.
+- [ ] Quiet hours and paused footers show the weather age ("quiet hours · weather 8 hours ago", "paused · 12% · weather 11 hours ago") on Smart and Time & weather.
+- [ ] Migration: on a card that has only the old place.json / weather.json (and no cities.json), the old place is city 0 and still shows its forecast. After the first refresh /data/cities.json and /data/wx/*.json exist.
+- [ ] Harbor "Sync weather" for a place that is in the device list shows on the device. For a place that is not in the list the device ignores it.
+- [ ] Static DRAM margin is 4084 bytes (gate needs 4000). Any later DRAM growth needs a matching cut.

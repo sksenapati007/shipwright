@@ -26,6 +26,7 @@
 #include "hal/wake.h"
 #include "net/feeds.h"
 #include "net/ntfy.h"
+#include "net/cities.h"
 #include "net/openmeteo.h"
 #include "sys/alarm.h"
 #include "sys/focuslog.h"
@@ -1825,10 +1826,14 @@ void test_smart_headline_ellipsis() {
 void test_smart_due_picks_the_parts_that_are_old_enough() {
   smart_mode();
   saved_wifi();
-  // No feeds.json: the News app's preset feeds apply, so news is due; no place: weather is not.
-  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartNews, Q::smart_due(T0), "no place: nothing to fetch for weather");
+  // No feeds.json: the News app's preset feeds apply, so news is due. There is always a city now (the built-in
+  // defaults), so with no forecast yet the weather is due too (Phase 9.7).
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartNews | Q::kSmartWeather, Q::smart_due(T0), "default city without a forecast: weather is due");
   put_headlines(T0 - 60);
-  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "no place and fresh news: nothing to fetch");
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartWeather, Q::smart_due(T0), "fresh news: only the weather is due");
+  hal::fs::unmount();
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::smart_due(T0), "card not mounted: the caches cannot be read, nothing is fetched");
+  TEST_ASSERT_TRUE(hal::fs::mount());
   put_place();
   TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartWeather, Q::smart_due(T0), "a place without a forecast: weather is due");
   put_weather_cache(T0 - 3000, true);
@@ -2165,7 +2170,10 @@ void test_tw_arm_next_every_minute_and_quiet_hours() {
 void test_tw_due_is_weather_only_and_hourly() {
   tw_mode();
   saved_wifi();
-  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0), "no place: nothing to fetch");
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartWeather, Q::timeweather_due(T0), "default city without a forecast: due");
+  hal::fs::unmount();
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0), "card not mounted: nothing to fetch");
+  TEST_ASSERT_TRUE(hal::fs::mount());
   put_place();
   TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartWeather, Q::timeweather_due(T0), "a place without a forecast: due");
   put_weather_cache(T0 - 50 * 60, true);
@@ -2223,6 +2231,58 @@ void test_tw_minute_wake_is_fast_and_never_starts_wifi() {
   const std::string pl = slurp("/data/power.jsonl");
   TEST_ASSERT_TRUE(pl.find("\"mode\":\"timeweather\"") != std::string::npos);
   TEST_ASSERT_TRUE(pl.find("\"off\":0") != std::string::npos);
+}
+
+// Phase 9.7: the due wake fetches EVERY city, one forecast request each, on the one Wi-Fi session; each lands in its own cache.
+void test_tw_hourly_wake_fetches_every_city_once() {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  net::openmeteo::CityList cl;
+  net::openmeteo::load_cities(cl);
+  TEST_ASSERT_EQUAL(5, cl.n);
+  TEST_ASSERT_TRUE(net::openmeteo::persist(cl));
+  net::openmeteo::Weather seed;  // the current city (Dubai) has a forecast that is 59:50 old: due at the 12:01 wake
+  {
+    seed.place = cl.c[0];
+    seed.fetched = T0 - 3590;
+    seed.n = 1;
+    snprintf(seed.days[0].d, sizeof seed.days[0].d, "2026-11-13");
+    TEST_ASSERT_TRUE(net::openmeteo::save_weather(seed));
+  }
+  for (int i = 0; i < cl.n; i++) fx_add(net::openmeteo::forecast_url(cl.c[i], false), kTwForecast);
+  fx_flush();
+  sh::boot();
+  go_to_sleep();
+  const int64_t w1 = Q::next_wake();
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  TEST_ASSERT_EQUAL((int)Q::kSmartWeather, (int)Q::timeweather_due(w1));
+  power_cycle_to_timer_wake(w1 - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  int forecasts[5] = {0, 0, 0, 0, 0}, total = 0;
+  for (const auto& c : H::net_calls()) {
+    if (c.url.find("/v1/forecast") == std::string::npos) continue;
+    total++;
+    for (int i = 0; i < cl.n; i++) {
+      char key[32];
+      snprintf(key, sizeof key, "latitude=%.4f", cl.c[i].lat);
+      if (c.url.find(key) != std::string::npos) forecasts[i]++;
+    }
+  }
+  TEST_ASSERT_EQUAL_MESSAGE(5, total, "one forecast request per city");
+  for (int i = 0; i < 5; i++) TEST_ASSERT_EQUAL(1, forecasts[i]);
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  for (int i = 0; i < cl.n; i++) {
+    net::openmeteo::Weather w;
+    TEST_ASSERT_TRUE(net::openmeteo::load_weather_for(cl.c[i], w));
+    TEST_ASSERT_TRUE_MESSAGE(w.fetched > T0, "each city has a fresh forecast");
+    TEST_ASSERT_EQUAL_STRING(cl.c[i].name, w.place.name);
+  }
+  TEST_ASSERT_EQUAL_MESSAGE(0, sys::radio::wifi_refs(), "the radio is released");
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  // and the lock screen shows the current city's data only (no Wi-Fi again for an hour)
+  TEST_ASSERT_EQUAL(0, (int)Q::timeweather_due(Q::next_wake()));
 }
 
 // The one wake per hour that is due: Wi-Fi once, weather fetched, partial refresh, then minute wakes again with no Wi-Fi.
@@ -2374,7 +2434,7 @@ void test_tw_baseline_clean_rules() {
   TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the local hour change is a Clean refresh");
 }
 void test_tw_corrupt_baseline_is_refused() {
-  const char* bad[] = {"garbage", "3,29576190,87,0,0,0,0,1794571200,1794569400", "3,-5,87,0,0,0,0,1794571200,1794569400,1", "FLIP"};
+  const char* bad[] = {"garbage", "4,29576190,87,0,0,0,0,1794571200,1794569400,0,1,1", "4,-5,87,0,0,0,0,1794571200,1794569400,0,1,1,1", "FLIP"};
   for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
     if (i) {
       tearDown();
@@ -2399,6 +2459,245 @@ void test_tw_corrupt_baseline_is_refused() {
     TEST_ASSERT_EQUAL(1, clean_shows());
   }
 }
+
+// ---------------------------------------------------------------- Phase 9.7 M2: city rotation, moon, weather age
+// A forecast cache for city i of the default list (its own cache file), `age_s` old, with a temperature that names the city.
+static net::openmeteo::CityList tw_cities(int with_cache, int64_t age_s = 1800) {
+  net::openmeteo::CityList cl;
+  net::openmeteo::load_cities(cl);
+  TEST_ASSERT_TRUE(net::openmeteo::persist(cl));
+  for (int i = 0; i < with_cache && i < cl.n; i++) {
+    net::openmeteo::Weather w;
+    w.place = cl.c[i];
+    w.fetched = T0 - age_s;
+    w.t = 20 + i;
+    w.now_code = 1;
+    w.n = 3;
+    const char* days[3] = {"2026-11-13", "2026-11-14", "2026-11-15"};
+    for (int k = 0; k < 3; k++) {
+      snprintf(w.days[k].d, sizeof w.days[k].d, "%s", days[k]);
+      w.days[k].code = 1;
+      w.days[k].hi = 30 + i;
+      w.days[k].lo = 20 + i;
+      w.days[k].pop = 10;
+      w.days[k].wind = 12;
+      w.days[k].sunrise = 6 * 60 + 30;
+      w.days[k].sunset = 17 * 60 + 40;
+    }
+    w.aq.have = true;
+    w.aq.at = w.fetched;
+    w.aq.us = 62;
+    w.aq.eu = 41;
+    TEST_ASSERT_TRUE(net::openmeteo::save_weather_file(net::openmeteo::cache_path(cl.c[i]).c_str(), w));
+  }
+  return cl;
+}
+// The city index and the "n of m" marker the Time & weather frame on the glass was drawn with (sw.lk_base, version 4).
+struct TwShown {
+  int ci, rn, rm;
+};
+static TwShown tw_shown() {
+  const std::string rec = kvget("lk_base");
+  long long lm, at, wf;
+  int ver, pct, h, pa, q, off, ci = -9, rn = -9, rm = -9;
+  TEST_ASSERT_EQUAL_MESSAGE(13, sscanf(rec.c_str(), "%d,%lld,%d,%d,%d,%d,%d,%lld,%lld,%d,%d,%d", &ver, &lm, &pct, &h, &pa, &q, &off, &at, &wf, &ci, &rn, &rm) + 1,
+                            rec.c_str());
+  return {ci, rn, rm};
+}
+static TwShown tw_draw_shown(int64_t at) {
+  ls::draw({false}, at);
+  ls::save_baseline();
+  return tw_shown();
+}
+
+void test_tw_city_rotation_order_and_timing() {
+  tw_mode();
+  tw_cities(3);  // Dubai, Delhi, Bhubaneswar have a forecast; Bengaluru and Ahmedabad have none: they are skipped
+  // The index is floor(local minutes / 15) mod 3 (local = UTC in this test): it changes at :00, :15, :30, :45 only.
+  const int64_t base = T0;  // 12:00
+  const int64_t lm0 = base / 60;
+  int prev = -1;
+  for (int q = 0; q < 8; q++) {
+    const int64_t t = base + (int64_t)q * 900;
+    const int want = (int)(((t / 60) / 15) % 3);
+    for (int off : {0, 7 * 60, 14 * 60 + 59}) {
+      const TwShown sh1 = tw_draw_shown(t + off);
+      TEST_ASSERT_EQUAL_MESSAGE(want, sh1.ci, "the city of the quarter hour");
+      TEST_ASSERT_EQUAL(want + 1, sh1.rn);
+      TEST_ASSERT_EQUAL(3, sh1.rm);
+    }
+    if (prev >= 0) TEST_ASSERT_EQUAL_MESSAGE((prev + 1) % 3, want, "next city every 15 minutes, in list order");
+    prev = want;
+  }
+  (void)lm0;
+  // one city with data: no rotation, no marker
+  tearDown();
+  setUp();
+  tw_mode();
+  tw_cities(1);
+  const TwShown one = tw_draw_shown(T0 + 15 * 60);
+  TEST_ASSERT_EQUAL(0, one.ci);
+  TEST_ASSERT_EQUAL(1, one.rm);
+  // no forecast anywhere: no city
+  tearDown();
+  setUp();
+  tw_mode();
+  tw_cities(0);
+  const TwShown none = tw_draw_shown(T0);
+  TEST_ASSERT_EQUAL(-1, none.ci);
+  TEST_ASSERT_EQUAL(0, none.rm);
+}
+void test_tw_rotation_frames_differ_and_show_marker() {
+  tw_mode();
+  tw_cities(3);
+  static uint8_t a[gfx::LOGICAL_STRIDE * gfx::H], b[gfx::LOGICAL_STRIDE * gfx::H], c[gfx::LOGICAL_STRIDE * gfx::H];
+  ls::draw({false}, T0 + 60);
+  tw_shot(a);
+  ls::draw({false}, T0 + 120);  // same quarter hour: only the minute differs
+  tw_shot(b);
+  ls::draw({false}, T0 + 900 + 60);  // the next city
+  tw_shot(c);
+  TEST_ASSERT_TRUE(memcmp(a, b, sizeof a) != 0);
+  int diff_ab = 0, diff_ac = 0;
+  for (size_t i = 0; i < sizeof a; i++) {
+    diff_ab += a[i] != b[i];
+    diff_ac += a[i] != c[i];
+  }
+  TEST_ASSERT_TRUE_MESSAGE(diff_ac > diff_ab, "a city change redraws much more than a minute change");
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_tw_city_a");
+  ls::draw({false}, T0 + 15 * 60 + 7 * 60);
+  check_golden("lock_tw_city_b");
+}
+void test_tw_moon_on_the_page() {
+  tw_mode();
+  tw_cities(1);
+  // 2026-11-24 12:00 is close to a full moon: the icon is a lit disc and the text says so
+  ls::draw({false}, T0 + 11 * 86400 + 7 * 60);
+  check_golden("lock_tw_fullmoon");
+  static uint8_t a[gfx::LOGICAL_STRIDE * gfx::H], b[gfx::LOGICAL_STRIDE * gfx::H];
+  tw_shot(a);
+  ls::draw({false}, T0 + 4 * 86400 + 7 * 60);  // 17 Nov: a thin crescent
+  tw_shot(b);
+  TEST_ASSERT_TRUE(memcmp(a, b, sizeof a) != 0);
+  check_golden("lock_tw_crescent");
+}
+void test_smart_moon_in_the_label_line() {
+  smart_full(1, 0);
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_smart_moon");
+}
+void test_tw_quiet_hours_footer_has_the_weather_age() {
+  setup_banks();
+  tw_mode();
+  put_place();
+  put_weather_cache(T0 - 8 * 3600, true);
+  sys::settings::set_bool("lock.quiet", true);
+  hal::clock::set(T0 + 11 * 3600 + 20 * 60);  // 23:20: the 1 min page drops to every 15 min
+  TEST_ASSERT_TRUE(Q::clock_quiet_fallback(T0 + 11 * 3600 + 20 * 60));
+  ls::draw({false}, T0 + 11 * 3600 + 20 * 60);
+  check_golden("lock_tw_quiet_footer");
+  static uint8_t a[gfx::LOGICAL_STRIDE * gfx::H], b[gfx::LOGICAL_STRIDE * gfx::H];
+  tw_shot(a);
+  put_weather_cache(T0 + 11 * 3600, true);  // fresh: the footer text changes
+  ls::draw({false}, T0 + 11 * 3600 + 20 * 60);
+  tw_shot(b);
+  TEST_ASSERT_TRUE(memcmp(a, b, sizeof a) != 0);
+  smart_full(1, 0);
+  Q::set_every(1);  // the 1 min Smart page falls back to 15 min in quiet hours
+  sys::settings::set_bool("lock.quiet", true);
+  put_weather_cache(T0 - 8 * 3600, true);
+  TEST_ASSERT_TRUE(Q::clock_quiet_fallback(T0 + 11 * 3600 + 20 * 60));
+  ls::draw({false}, T0 + 11 * 3600 + 20 * 60);
+  check_golden("lock_smart_quiet_footer");
+}
+void test_smart_footer_has_the_weather_age_when_weather_is_old() {
+  smart_mode();
+  put_place();
+  put_weather_cache(T0 - 20 * 3600, true);
+  put_headlines(T0 - 300);
+  put_notifications(0, 0);
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_smart_old_weather_footer");
+  static uint8_t a[gfx::LOGICAL_STRIDE * gfx::H], b[gfx::LOGICAL_STRIDE * gfx::H];
+  tw_shot(a);
+  put_weather_cache(T0 - 1800, true);  // fresh weather: no weather age in the footer
+  ls::draw({false}, T0 + 7 * 60);
+  tw_shot(b);
+  TEST_ASSERT_TRUE_MESSAGE(memcmp(a, b, sizeof a) != 0, "old weather changes the footer");
+}
+void test_tw_baseline_is_byte_equal_across_a_rotation_boundary_and_no_wifi() {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  tw_cities(3);
+  hal::clock::set(T0 + 13 * 60 + 5);  // 12:13:05: the boundary 12:15 lies two wakes ahead
+  sh::boot();
+  H::display_clear_calls();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL(1, clean_shows());
+  int last_city = tw_shown().ci;
+  int changes = 0;
+  for (int i = 0; i < 5; i++) {  // wakes at 12:14, 12:15, 12:16, 12:17, 12:18
+    const Bytes on_glass = glass();
+    const int64_t at = Q::next_wake();
+    TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::timeweather_due(at), "forecasts are fresh");
+    power_cycle_to_timer_wake(at - 3);
+    TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+    TEST_ASSERT_EQUAL(1, H::display_seed_calls());
+    TEST_ASSERT_TRUE_MESSAGE(Bytes(H::display_seeded_frame(), H::display_seeded_frame() + 48000) == on_glass,
+                             "the re-rendered baseline equals the frame on the glass, also when the next frame is another city");
+    TEST_ASSERT_TRUE(run_until_sleep(900));
+    TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "a rotation wake needs no Wi-Fi");
+    TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+    TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one refresh");
+    TEST_ASSERT_EQUAL_MESSAGE(0, clean_shows(), "a city change is a normal partial frame");
+    const int city = tw_shown().ci;
+    const int64_t shown_min = at / 60;
+    TEST_ASSERT_EQUAL((int)((shown_min / 15) % 3), city);
+    if (city != last_city) {
+      changes++;
+      TEST_ASSERT_EQUAL_MESSAGE(0, (int)(shown_min % 15), "the city changes at the quarter hour only");
+    }
+    last_city = city;
+  }
+  TEST_ASSERT_EQUAL_MESSAGE(1, changes, "exactly one rotation in the window");
+  // the next Clean is still the local hour change
+  TEST_ASSERT_FALSE(Q::clock_clean_due(Q::next_wake() - 3));
+}
+void test_tw_hourly_fetch_one_city_failing_keeps_its_old_cache() {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  net::openmeteo::CityList cl = tw_cities(5, 3590);  // all five have a 59:50 old forecast
+  for (int i = 0; i < cl.n; i++)
+    if (i != 2) fx_add(net::openmeteo::forecast_url(cl.c[i], false), kTwForecast);  // Bhubaneswar has no answer
+  fx_flush();
+  sh::boot();
+  go_to_sleep();
+  const int64_t w1 = Q::next_wake();
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  TEST_ASSERT_EQUAL((int)Q::kSmartWeather, (int)Q::timeweather_due(w1));
+  power_cycle_to_timer_wake(w1 - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  int total = 0;
+  for (const auto& c : H::net_calls())
+    if (c.url.find("/v1/forecast") != std::string::npos) total++;
+  TEST_ASSERT_EQUAL_MESSAGE(5, total, "one forecast request per city, the failure is not retried");
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  for (int i = 0; i < cl.n; i++) {
+    net::openmeteo::Weather w;
+    TEST_ASSERT_TRUE(net::openmeteo::load_weather_for(cl.c[i], w));
+    if (i == 2) TEST_ASSERT_EQUAL_MESSAGE(T0 - 3590, w.fetched, "the failed city keeps its old cache");
+    else TEST_ASSERT_TRUE_MESSAGE(w.fetched > T0, "the others were fetched");
+  }
+  TEST_ASSERT_FALSE_MESSAGE(Q::last_offline(), "one city answered: the wake counts as a fetch");
+  TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::timeweather_due(Q::next_wake()), "still exactly hourly: no retry on the next minute");
+}
+
 void test_tw_in_the_settings_page() {
   sh::boot();
   sh::push(&sh::settings_screen);
@@ -2523,7 +2822,16 @@ int main() {
   RUN_TEST(test_tw_failed_weather_fetch_is_not_retried_every_minute);
   RUN_TEST(test_tw_quiet_hours_wake_makes_no_wifi_and_is_every_15_minutes);
   RUN_TEST(test_tw_baseline_clean_rules);
+  RUN_TEST(test_tw_hourly_wake_fetches_every_city_once);
   RUN_TEST(test_tw_corrupt_baseline_is_refused);
+  RUN_TEST(test_tw_city_rotation_order_and_timing);
+  RUN_TEST(test_tw_rotation_frames_differ_and_show_marker);
+  RUN_TEST(test_tw_moon_on_the_page);
+  RUN_TEST(test_smart_moon_in_the_label_line);
+  RUN_TEST(test_tw_quiet_hours_footer_has_the_weather_age);
+  RUN_TEST(test_smart_footer_has_the_weather_age_when_weather_is_old);
+  RUN_TEST(test_tw_baseline_is_byte_equal_across_a_rotation_boundary_and_no_wifi);
+  RUN_TEST(test_tw_hourly_fetch_one_city_failing_keeps_its_old_cache);
   RUN_TEST(test_tw_in_the_settings_page);
   return UNITY_END();
 }

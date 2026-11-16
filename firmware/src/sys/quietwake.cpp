@@ -15,6 +15,7 @@
 #include "hal/wake.h"
 #include "net/feeds.h"
 #include "net/jsonfilter.h"
+#include "net/cities.h"
 #include "net/openmeteo.h"
 #include "sys/alarm.h"
 #include "sys/fsutil.h"
@@ -258,10 +259,10 @@ Skip skip_now(int64_t now) {
   return skip_reason(in);
 }
 namespace {
-// True when a place is set and the forecast (or the last try) is at least kSmartWeatherEveryS old.
+// True when the forecast of the CURRENT city (the one the lock screen shows) or the last try is at least kSmartWeatherEveryS
+// old. A due wake fetches every city (fetch_weather), so the others are never older than the current one by much.
 bool weather_part_due(int64_t now) {
-  net::openmeteo::Place pl;
-  if (!net::openmeteo::load_place(pl)) return false;
+  if (!hal::fs::mounted()) return false;  // the card is not mounted (a clock-only wake): the caches cannot be read, nothing is fetched
   net::openmeteo::Weather w;
   int64_t last = net::openmeteo::load_weather(w) ? w.fetched : 0;
   const int64_t tried = kv_i64("lk_tw");
@@ -525,13 +526,27 @@ bool fetch_github(int64_t now) {
   return ok;
 }
 
-bool fetch_weather() {
-  net::openmeteo::Place pl;
-  if (!net::openmeteo::load_place(pl)) return false;
+// Every city, one forecast request each (plus its air-quality request, at most hourly). True when the CURRENT city (the one
+// the lock screen shows) was fetched; the others are best effort, a dead one keeps its old cache and does not stop the rest.
+// any_city (Time & weather, which rotates through the cities): true when at least one city was fetched.
+bool fetch_weather(bool any_city = false) {
+  net::openmeteo::CityList cl;
+  net::openmeteo::load_cities(cl);
+  net::openmeteo::persist(cl);  // so each forecast lands in its own city cache
   char u[8];
   sys::settings::get_str("weather.units", u, sizeof u);
-  net::openmeteo::Weather w;
-  return net::openmeteo::refresh(pl, !strcmp(u, "us"), w) == net::openmeteo::Err::Ok;
+  const int cur = net::openmeteo::current_index(cl);
+  bool cur_ok = false, any_ok = false;
+  for (int k = 0; k < cl.n; k++) {
+    const int i = (cur + k) % cl.n;  // the current city first
+    if (k > 0 && cancelled()) break;  // a key press ends the wake: stop after the current city
+    sys::watchdog::feed();
+    net::openmeteo::Weather w;
+    const bool ok = net::openmeteo::refresh(cl.c[i], !strcmp(u, "us"), w) == net::openmeteo::Err::Ok;
+    if (i == cur) cur_ok = ok;
+    if (ok) any_ok = true;
+  }
+  return any_city ? any_ok : cur_ok;
 }
 
 bool fetch_news() {
@@ -585,7 +600,7 @@ Result refresh(Mode m, int64_t now) {
         case Mode::GitHub: ok = fetch_github(now); break;
         case Mode::Weather: ok = fetch_weather(); break;
         case Mode::News: ok = fetch_news(); break;
-        case Mode::TimeWeather: ok = (smart & kSmartWeather) && fetch_weather(); break;
+        case Mode::TimeWeather: ok = (smart & kSmartWeather) && fetch_weather(true); break;
         case Mode::Smart: {
           const bool w = (smart & kSmartWeather) && fetch_weather();
           sys::watchdog::feed();
