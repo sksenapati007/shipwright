@@ -132,7 +132,7 @@ def om():
     rng = random.Random(11)
     sky(g, 0.62, 0.12)
     stars(g, d, rng, 90, (10, 10, W - 11, H - 11))
-    c = (CX, 98)
+    c = (CX, H // 2)  # the sun disc sits on the frame centre (owner: it was 2 px high)
     R = 66
     # sun-burst: rays, then clean rings
     for i in range(48):
@@ -153,10 +153,12 @@ def om():
         p1 = (c[0] + (R + 20) * math.cos(a), c[1] + (R + 20) * math.sin(a))
         d.polygon(lens(p0, p1, 6, side=0), fill=WH, outline=K)
     f = ImageFont.truetype(str(FONT), 80)
-    d.text((c[0], c[1] + 2), "\u0950", font=f, fill=K, anchor="mm")
+    # Centre the glyph by its INK box, not its text box: the anchor 'mm' left the Om 14 px above the disc centre.
+    x0, y0, x1, y1 = d.textbbox((0, 0), "\u0950", font=f, anchor="lt")
+    d.text((c[0] - (x0 + x1) / 2, c[1] - (y0 + y1) / 2), "\u0950", font=f, fill=K, anchor="lt")
     for sx in (64, W - 64):
-        sparkle(d, sx, 98, 9)
-        circle(d, (sx, 98), 3, fill=K)
+        sparkle(d, sx, c[1], 9)
+        circle(d, (sx, c[1]), 3, fill=K)
     for sx, sy in ((34, 40), (W - 34, 40), (34, 160), (W - 34, 160)):
         sparkle(d, sx, sy, 6)
     frame(g, d)
