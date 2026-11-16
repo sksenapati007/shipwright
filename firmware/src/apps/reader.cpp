@@ -21,6 +21,8 @@
 #include "hal/fs.h"
 #include "hal/input.h"
 #include "hal/net.h"
+#include <new>
+
 #include "hal/power.h"
 #include "reader/notes.h"
 #include "reader/pager.h"
@@ -75,7 +77,20 @@ struct State {
   int n = 0;
 };
 
-Session g_s;
+// The session (about 1.9 KB) lives in PSRAM, created on first use: internal RAM is the scarce budget (size gate).
+Session& session_obj() {
+  static Session* p = nullptr;
+  if (!p) {
+#ifdef ARDUINO
+    void* m = hal::power::psram_alloc(sizeof(Session));
+    p = m ? new (m) Session() : new Session();
+#else
+    p = new Session();  // host: the test HAL frees every PSRAM block on reset, so keep this outside it
+#endif
+  }
+  return *p;
+}
+#define g_s (session_obj())
 State g_st;
 char g_path[sys::fsutil::PATH_MAX_LEN + 1] = "";  // the library refuses longer paths with a message
 Mode g_mode = Mode::Error;

@@ -9,6 +9,7 @@
 #include <string.h>
 #include <string>
 
+#include "hal/power.h"
 #include "apps/shell.h"
 #include "apps/sysui.h"
 #include "gfx/icons.h"
@@ -77,7 +78,17 @@ struct Cat {
 };
 
 Catalog g_cat;
-uint16_t g_order[net::dock::kMaxItems];  // item indices sorted by (tag, title)
+// Item indices sorted by (tag, title). 2 KB, kept in PSRAM (allocated with the first catalogue): internal RAM is the
+// scarce budget (size gate).
+uint16_t* g_order = nullptr;
+bool order_buf() {
+#ifdef ARDUINO
+  if (!g_order) g_order = static_cast<uint16_t*>(hal::power::psram_alloc(sizeof(uint16_t) * net::dock::kMaxItems));
+#else
+  if (!g_order) g_order = new uint16_t[net::dock::kMaxItems];  // host: the test HAL frees PSRAM blocks on reset
+#endif
+  return g_order != nullptr;
+}
 Cat g_cats[kMaxCats];
 int g_ncats = 0;
 Mode g_mode = kCats;
@@ -127,7 +138,7 @@ const char* item_icon(const Item& it) {
 }
 
 void rebuild() {
-  const int n = g_cat.n_items;
+  const int n = order_buf() ? g_cat.n_items : 0;  // no PSRAM block: show no rows rather than crash
   for (int i = 0; i < n; i++) g_order[i] = (uint16_t)i;
   std::sort(g_order, g_order + n, [](uint16_t a, uint16_t b) {
     const Item &x = g_cat.items[a], &y = g_cat.items[b];

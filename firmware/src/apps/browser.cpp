@@ -1,3 +1,6 @@
+#include <new>
+
+#include "hal/power.h"
 #include "apps/browser.h"
 
 #include <stdio.h>
@@ -68,7 +71,20 @@ struct Item {
 
 // ponytail: the index, bookmarks, link list and list rows are std::string/std::vector (default heap), a few tens of KB
 // at the caps above; upgrade path: fixed PSRAM arenas if the heap check in Diagnostics shows pressure while browsing.
-Session g_s;
+// The session (about 1.9 KB) lives in PSRAM, created on first use: internal RAM is the scarce budget (size gate).
+Session& session_obj() {
+  static Session* p = nullptr;
+  if (!p) {
+#ifdef ARDUINO
+    void* m = hal::power::psram_alloc(sizeof(Session));
+    p = m ? new (m) Session() : new Session();
+#else
+    p = new Session();  // host: the test HAL frees every PSRAM block on reset, so keep this outside it
+#endif
+  }
+  return *p;
+}
+#define g_s (session_obj())
 Mode g_mode = Mode::Home;
 Hist g_hist[HIST_MAX];
 int g_hist_n = 0;
