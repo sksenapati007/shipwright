@@ -2809,7 +2809,7 @@ void test_quotes_builtin_list_rules() {
     authors.insert(q.author);
   }
   TEST_ASSERT_EQUAL_MESSAGE(366, (int)texts.size(), "no repeated quote");
-  TEST_ASSERT_TRUE_MESSAGE(authors.size() >= 120, "many different voices");
+  TEST_ASSERT_TRUE_MESSAGE(authors.size() >= 100, "many different voices");  // 119 after the Wikiquote check (Nov 2026)
   SQ::Quote q;
   TEST_ASSERT_FALSE(SQ::builtin_at(-1, &q));
   TEST_ASSERT_FALSE(SQ::builtin_at(366, &q));
