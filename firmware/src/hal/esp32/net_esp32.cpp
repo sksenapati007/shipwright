@@ -10,6 +10,7 @@
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <esp_wifi.h>
 #include <esp_sntp.h>
 #include <string.h>
@@ -18,6 +19,7 @@
 #include <new>
 
 #include "hal/clock.h"
+#include "sys/log.h"
 #include "hal/net.h"
 #include "net/http_util.h"
 #include "sys/perf.h"
@@ -41,8 +43,36 @@ constexpr int kErrRead = -6;
 constexpr int kErrRedirect = -7;  // too many hops, bad Location or a TLS downgrade
 }  // namespace
 
+// Wi-Fi disconnects, recorded on the Wi-Fi event task and written to /log.txt from the main loop (joined() runs there
+// on every top-bar draw): SD access stays on one task. On-device session 1: the link dropped during GitHub fetches.
+volatile uint8_t g_drop_reason = 0;
+volatile uint32_t g_drop_ms = 0, g_drop_heap = 0, g_drop_largest = 0;
+volatile uint16_t g_drops = 0;
+uint16_t g_drops_logged = 0;
+bool g_handler = false;
+
+void on_wifi_event(arduino_event_id_t ev, arduino_event_info_t info) {
+  if (ev != ARDUINO_EVENT_WIFI_STA_DISCONNECTED) return;
+  g_drop_reason = info.wifi_sta_disconnected.reason;
+  g_drop_ms = millis();
+  g_drop_heap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+  g_drop_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+  g_drops = g_drops + 1;
+}
+
+void log_drops() {
+  if (g_drops == g_drops_logged) return;
+  g_drops_logged = g_drops;
+  SW_LOG("wifi: disconnected, reason %u, at %lu ms, internal heap %lu (largest %lu), drops %u", (unsigned)g_drop_reason,
+         (unsigned long)g_drop_ms, (unsigned long)g_drop_heap, (unsigned long)g_drop_largest, (unsigned)g_drops);
+}
+
 bool wifi_on() {
   if (g_on) return true;
+  if (!g_handler) {
+    g_handler = true;
+    WiFi.onEvent(on_wifi_event);
+  }
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false);
   if (!WiFi.mode(WIFI_STA)) return false;
@@ -54,6 +84,7 @@ bool wifi_on() {
 
 void wifi_off() {
   if (!g_on) return;
+  WiFi.setAutoReconnect(false);
   WiFi.disconnect(true, false);
   WiFi.mode(WIFI_OFF);
   g_on = false;
@@ -95,10 +126,17 @@ bool join(const char* ssid, const char* psk, uint32_t timeout_ms) {
     sys::watchdog::feed();  // the app task has a 30 s task watchdog
   }
   esp_wifi_set_ps(WIFI_PS_MIN_MODEM);  // modem sleep while connected (see the header comment)
+  // Once joined, let the driver heal a short drop (a missed beacon during a long TLS transfer) by itself. Before
+  // this, any drop was final until the next app joined again, and the Wi-Fi icon disappeared (session 1).
+  WiFi.setAutoReconnect(true);
+  SW_LOG("wifi: joined, rssi %d, internal heap %lu", (int)WiFi.RSSI(), (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
   return true;
 }
 
-bool joined() { return g_on && WiFi.status() == WL_CONNECTED; }
+bool joined() {
+  log_drops();
+  return g_on && WiFi.status() == WL_CONNECTED;
+}
 
 // True when both URLs name the same host (case-insensitive; port and userinfo included in the comparison).
 static bool same_origin_host(const char* a, const char* b) {
