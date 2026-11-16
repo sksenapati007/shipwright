@@ -195,6 +195,16 @@ Lessons:
 
 ## Decisions taken without you (autonomous run)
 
+- 2026-11-16: Content check of the built-in texts, offline against Wikimedia dumps of 2026-11-01 (the API rate-limited
+  this machine). English quotes vs enwikiquote: 284 of 519 confirmed on the author's page or a page of their work;
+  23 misattributed, 82 found only on unrelated pages and 130 not found were removed; 101 sourced quotes from the same
+  authors' pages were added (385 total, 366 used). Shlokas vs sawikisource: 106 of 126 appear letter for letter in a
+  public-domain edition (47 references also confirmed by the verse number); 20 were removed; 'Hitopadesha 2.?' became
+  'Hitopadesha 1.36'. The checkers are scripts/check_quotes_wikiquote*.py and scripts/check_shlokas_wikisource.py.
+- 2026-11-16: The Phase 9.9 workflow stalled after its implement step (the agent's final result came to the lead after
+  a correction message), so the lead ran the gate stage by hand: all checks green and an Opus review with no blocking
+  findings.
+
 - 2026-11-14: Opus review of the refresh/keys/reader change: no HIGH finding. Fixed: samples only around the shell's
   own redraw (not during "Working..."/search/quiet frames), samples dropped on a quiet-wake cancel, live key time
   clamped to the last sample, exact 10 ms sample steps, wait for a running sample callback on stop. Accepted risk:
