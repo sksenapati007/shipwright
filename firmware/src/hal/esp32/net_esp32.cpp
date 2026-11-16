@@ -187,9 +187,12 @@ int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
     if (h && (sec || plain)) {
       if (sec) sec->setCACertBundle(ca_bundle_start, (size_t)(ca_bundle_end - ca_bundle_start));
       sec ? h->begin(*sec, url) : h->begin(*plain, url);
-      if (sec) sec->setHandshakeTimeout(3);
-      h->setConnectTimeout(3000);
-      h->setTimeout(3000);
+      // 8 s each (was 3 s): a TLS handshake with a long chain (e.g. Wikipedia) at 240 MHz could pass 3 s and showed
+      // as "Network error" in the browser (on-device report). 8 + 8 + 8 s per hop stays under the 30 s task watchdog,
+      // which is fed before every hop.
+      if (sec) sec->setHandshakeTimeout(8);
+      h->setConnectTimeout(8000);
+      h->setTimeout(8000);
       h->useHTTP10(true);  // no chunked bodies: the stream is the body
       h->setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
       static const char* kCollect[] = {"Location"};
@@ -266,6 +269,22 @@ int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
         }
       }
       h->end();
+    }
+    if (result < 0) {
+      // Host only: a path or query can carry a token. The TLS error explains a handshake or certificate failure.
+      char host[64] = "";
+      const char* hs = strstr(url, "://");
+      if (hs) {
+        hs += 3;
+        size_t n = strcspn(hs, "/?#:");
+        if (n >= sizeof host) n = sizeof host - 1;
+        memcpy(host, hs, n);
+        host[n] = 0;
+      }
+      char tls_err[64] = "";
+      if (sec) sec->lastError(tls_err, sizeof tls_err);
+      SW_LOG("http: %s failed, error %d, hop %d, tls '%s', internal heap %lu", host, result, hops, tls_err,
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     }
     delete h;
     delete sec;

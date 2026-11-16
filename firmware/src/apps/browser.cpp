@@ -591,7 +591,14 @@ Fetch fetch(const char* url, char* why, size_t why_cap) {
     hal::fs::close(fc.f);
     hal::fs::remove(part);
     if (st < 0) {
-      snprintf(why, why_cap, "Network error");
+      // Say which step failed (codes from hal::net::http); details go to /log.txt.
+      const char* w = st == -2   ? "Could not connect (DNS or TLS)"
+                      : st == -3 ? "Page too large"
+                      : st == -6 ? "Read timed out"
+                      : st == -7 ? "Redirect refused"
+                      : st == -5 ? "Network busy, try again"
+                                 : "Network error";
+      snprintf(why, why_cap, "%s", w);
       return Fetch::Offline;
     }
     snprintf(why, why_cap, "HTTP %d", st);
