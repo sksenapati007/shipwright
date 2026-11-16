@@ -29,8 +29,10 @@ constexpr int BODY_H = BODY_BOTTOM - BODY_TOP;
 constexpr int MARGIN_X = 24;
 constexpr int MARGIN_TOP = 20;
 constexpr int MARGIN_BOTTOM = 12;
-constexpr int NUM_TEXT_SIZES = 4;
-constexpr uint16_t TEXT_SIZES_PX[NUM_TEXT_SIZES] = {16, 19, 22, 26};  // body size per "text size" setting (index 0..3)
+// Owner, session 1: 25 % larger than the first set (16/19/22/26) and a 5th step. Index 1 (Medium) stays the default.
+constexpr int NUM_TEXT_SIZES = 5;
+constexpr uint16_t TEXT_SIZES_PX[NUM_TEXT_SIZES] = {20, 24, 28, 34, 42};  // body size per "text size" setting (index 0..4)
+constexpr const char* TEXT_SIZE_NAMES[NUM_TEXT_SIZES] = {"Small", "Medium", "Large", "Extra large", "Huge"};
 constexpr int DEFAULT_TEXT_SIZE = 1;
 // Line-height multiplier (percent) for the "Roomy" spacing setting; "Normal" is 100 (the face's own line height).
 // ~1.9x the text size for both faces (Noto Serif 1.36 em, JetBrains Mono 1.32 em natural height).

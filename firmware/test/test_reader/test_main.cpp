@@ -417,7 +417,7 @@ void test_size_and_justify_keep_position() {
   tap(NEXT);
   tap(NEXT);
   const std::string word = first_word();
-  for (int size = 0; size < 4; size++) {
+  for (int size = 0; size < ::reader::NUM_TEXT_SIZES; size++) {
     tap(OK);
     tap(NEXT);
     tap(NEXT);
@@ -429,7 +429,7 @@ void test_size_and_justify_keep_position() {
     tap(BACK);
     TEST_ASSERT_TRUE_MESSAGE(page_text().find(word) != std::string::npos, "same text after a size change");
   }
-  TEST_ASSERT_EQUAL(1, br::session().size_index());  // 4 steps wrapped to where it started
+  TEST_ASSERT_EQUAL(1, br::session().size_index());  // NUM_TEXT_SIZES steps wrap to where it started
   TEST_ASSERT_EQUAL(1, sys::settings::get_int("text.size"));
   tap(OK);
   for (int i = 0; i < 5; i++) tap(NEXT);
@@ -499,6 +499,16 @@ void test_fresh_boot_reader_uses_the_face_settings_shows() {
   TEST_ASSERT_FALSE_MESSAGE(br::session().mono(), "reader face must match the Settings default (Serif)");
   TEST_ASSERT_FALSE_MESSAGE(br::session().roomy(), "reader spacing must match the Settings default (Normal)");
   check_golden("reader_page_default_serif_normal");
+}
+
+// Text size Huge (42 px, owner session 1): the page lays out and nothing is clipped (judge the golden by eye).
+void test_huge_text_size_page() {
+  hal::fs::remove(sys::settings::PATH);
+  boot_shell();
+  sys::settings::set_int("text.size", 4);
+  open_book("epub3_nav.epub");
+  TEST_ASSERT_EQUAL(4, br::session().size_index());
+  check_golden("reader_page_huge");
 }
 
 void test_relaunch_resumes_at_spine_and_char() {
@@ -912,6 +922,7 @@ int main(int, char**) {
   RUN_TEST(test_size_and_justify_keep_position);
   RUN_TEST(test_font_and_spacing_settings_apply_and_keep_position);
   RUN_TEST(test_fresh_boot_reader_uses_the_face_settings_shows);
+  RUN_TEST(test_huge_text_size_page);
   RUN_TEST(test_relaunch_resumes_at_spine_and_char);
   RUN_TEST(test_sleep_in_reader_wakes_back_into_the_book_at_the_saved_page);
   RUN_TEST(test_resume_with_a_missing_book_stays_on_home);

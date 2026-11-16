@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "reader/pager.h"
 #include "apps/settings.h"
 
 #include "apps/shell.h"
@@ -1035,10 +1036,10 @@ bool roomy() {
   return strcmp(v, "normal") != 0;  // default roomy
 }
 
-const char* const kTextSizeNames[4] = {"Small", "Medium", "Large", "Extra large"};  // as the reader menu names them
+const char* const* const kTextSizeNames = ::reader::TEXT_SIZE_NAMES;  // the reader menu's own names
 int text_size() {
   const int v = (int)sys::settings::get_int("text.size");
-  return v < 0 || v > 3 ? 1 : v;
+  return v < 0 || v >= ::reader::NUM_TEXT_SIZES ? 1 : v;
 }
 
 int next_step(const int* steps, int n, int cur) {
@@ -1124,7 +1125,7 @@ void activate(int i) {
     case kFont: sys::settings::set_str("reader.font", serif() ? "mono" : "serif"); break;
     case kSpacing: sys::settings::set_str("reader.spacing", roomy() ? "normal" : "roomy"); break;
     case kTextSize:  // the same key and range as the reader's own "Text size" menu row
-      sys::settings::set_int("text.size", (text_size() + 1) % 4);
+      sys::settings::set_int("text.size", (text_size() + 1) % ::reader::NUM_TEXT_SIZES);
       break;
     case kDiag: push(&diagnostics_screen); return;
     case kCard: push(&card_screen); return;

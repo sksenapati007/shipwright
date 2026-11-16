@@ -435,10 +435,10 @@ void test_settings_text_size_row_cycles_wraps_and_persists() {
   TEST_ASSERT_EQUAL(1, sys::settings::get_int("text.size"));  // default Medium
   open_settings();
   for (int i = 0; i < 9; i++) tap(hal::input::Next);  // Font, Line spacing, Text size
-  const int want[5] = {2, 3, 0, 1, 2};
-  for (int n = 0; n < 5; n++) {
+  const int want[6] = {2, 3, 4, 0, 1, 2};
+  for (int n = 0; n < 6; n++) {
     tap(hal::input::Ok);
-    TEST_ASSERT_EQUAL(want[n], sys::settings::get_int("text.size"));  // Large, Extra large, wraps to Small, Medium
+    TEST_ASSERT_EQUAL(want[n], sys::settings::get_int("text.size"));  // Large, Extra large, Huge, wraps to Small, Medium
   }
   sys::settings::reset();
   TEST_ASSERT_TRUE(sys::settings::load());

@@ -429,7 +429,7 @@ void build_acts() {
   g_acts[g_nacts++] = kClose;
 }
 
-const char* const kSizeNames[::reader::NUM_TEXT_SIZES] = {"Small", "Medium", "Large", "Extra large"};
+const char* const* const kSizeNames = ::reader::TEXT_SIZE_NAMES;
 
 // Tilt to turn (phase 9.3): the reader holds the IMU only while the option is on and a page is on screen.
 bool g_tilt_on = false;

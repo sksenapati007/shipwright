@@ -43,7 +43,7 @@ const K kKeys[] = {
     {"sleep.idle_s", T::Int, 30, 7200, nullptr, false},
     {"sleep.usb_awake", T::Bool, 0, 1, nullptr, false},
     {"wifi.stay_on", T::Bool, 0, 1, nullptr, false},
-    {"text.size", T::Int, 0, 3, nullptr, false},
+    {"text.size", T::Int, 0, 4, nullptr, false},  // 5 sizes (reader/pager.h)
     {"text.justify", T::Bool, 0, 1, nullptr, false},
     {"cal.week_start", T::Int, 0, 6, nullptr, false},
     {"clock.24h", T::Bool, 0, 1, nullptr, false},

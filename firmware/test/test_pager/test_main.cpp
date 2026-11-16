@@ -310,7 +310,7 @@ static int ink_in(int x0, int y0, int x1, int y1) {  // logical rect, black pixe
 }
 
 static const char* size_suffix(int s) {
-  static const char* sfx[4] = {"_s0", "", "_s2", "_s3"};
+  static const char* sfx[reader::NUM_TEXT_SIZES] = {"_s0", "", "_s2", "_s3", "_s4"};  // one entry per text size
   return sfx[s];
 }
 
@@ -713,7 +713,8 @@ void test_geometry() {
   TEST_ASSERT_EQUAL_INT(reader::HINT_H + reader::MARGIN_BOTTOM, lp.marginBottom);
   TEST_ASSERT_EQUAL_INT(800 - reader::TOP_H - reader::HINT_H, reader::BODY_H);
   TEST_ASSERT_EQUAL_INT(33, lp.baseSizePx);
-  TEST_ASSERT_EQUAL_INT(4, reader::NUM_TEXT_SIZES);
+  TEST_ASSERT_EQUAL_INT(5, reader::NUM_TEXT_SIZES);
+  TEST_ASSERT_EQUAL_INT(42, reader::TEXT_SIZES_PX[4]);  // Huge (owner, session 1)
 }
 
 int main(int, char**) {
