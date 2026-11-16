@@ -133,6 +133,18 @@ void test_credentials_not_sent_cross_host() {
   TEST_ASSERT_EQUAL_STRING("Content-Type: application/json", H::net_calls()[2].hdrs[0].c_str());
 }
 
+// A GET has no Content-Type in hdr[0]; a header in a later slot must still be sent (session 1 GitHub 422 bug).
+void test_headers_after_an_empty_slot_are_sent() {
+  load(R"j({"https://a.test/g":{"status":200,"file":"final.txt"}})j");
+  hal::net::Req r{};
+  r.url = "https://a.test/g";
+  r.method = "GET";
+  r.hdr[1] = "Authorization: Bearer SECRET";
+  TEST_ASSERT_EQUAL_INT(200, hal::net::http(r, sink, nullptr, 4096));
+  TEST_ASSERT_EQUAL_UINT(1, H::net_calls()[0].hdrs.size());
+  TEST_ASSERT_EQUAL_STRING("Authorization: Bearer SECRET", H::net_calls()[0].hdrs[0].c_str());
+}
+
 void test_joined_requires_radio_on() {
   H::net_assume_joined(true);
   TEST_ASSERT_TRUE(hal::net::joined());
@@ -149,6 +161,7 @@ int main() {
   RUN_TEST(test_downgrade_and_bad_location_refused);
   RUN_TEST(test_303_turns_post_into_get);
   RUN_TEST(test_credentials_not_sent_cross_host);
+  RUN_TEST(test_headers_after_an_empty_slot_are_sent);
   RUN_TEST(test_joined_requires_radio_on);
   return UNITY_END();
 }

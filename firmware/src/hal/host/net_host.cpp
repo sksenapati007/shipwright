@@ -153,8 +153,8 @@ int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
     {
       hal::host::NetCall nc{method, url, {}};
       const bool same = same_host(r.url, url);
-      for (int i = 0; i < 6 && r.hdr[i]; i++)
-        if (same || strncasecmp(r.hdr[i], "Content-Type:", 13) == 0) nc.hdrs.push_back(r.hdr[i]);
+      for (int i = 0; i < 6; i++)  // every slot: a GET has no Content-Type in hdr[0] but may carry Authorization in hdr[1]
+        if (r.hdr[i] && (same || strncasecmp(r.hdr[i], "Content-Type:", 13) == 0)) nc.hdrs.push_back(r.hdr[i]);
       g_calls.push_back(nc);
     }
     auto it = g_fx.find(url);

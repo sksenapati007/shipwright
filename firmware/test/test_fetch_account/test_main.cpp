@@ -240,6 +240,13 @@ void test_fetch_account_ok_with_pick_and_rows() {
   TEST_ASSERT_EQUAL(200, g_int("S3"));
   TEST_ASSERT_EQUAL_STRING("<nil>", g_str("E3").c_str());
   TEST_ASSERT_EQUAL(3, (int)hal::host::net_calls().size());
+  // On-device bug (session 1): a GET leaves hdr[0] empty, and the HTTP layer stopped at the first empty slot, so the
+  // token in hdr[1] never went out (GitHub then answered 422 to the anonymous @me search). Every call must carry it.
+  for (const auto& c : hal::host::net_calls()) {
+    bool auth = false;
+    for (const auto& h : c.hdrs) auth = auth || h.rfind("Authorization: ", 0) == 0;
+    TEST_ASSERT_TRUE_MESSAGE(auth, "the GET carries the account's Authorization header");
+  }
 }
 
 void test_fetch_account_option_must_be_a_string() {

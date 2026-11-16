@@ -159,7 +159,10 @@ int http(const Req& r, Sink sink, void* ctx, size_t max_bytes) {
       h->setUserAgent("Shipwright/1");
       h->addHeader("Accept-Encoding", "identity");
       const bool same_host = same_origin_host(r.url, url);
-      for (int i = 0; i < 6 && r.hdr[i]; i++) {
+      // Every slot is checked: a GET leaves hdr[0] (Content-Type) empty and puts Authorization in hdr[1]. Stopping
+      // at the first empty slot dropped the token (on-device: GitHub answered 422 to an anonymous @me search).
+      for (int i = 0; i < 6; i++) {
+        if (!r.hdr[i]) continue;
         const char* colon = strchr(r.hdr[i], ':');
         if (!colon) continue;
         // Security: Authorization and any other credential header go to the host that was asked for, never to the
