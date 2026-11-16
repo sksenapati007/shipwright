@@ -24,24 +24,26 @@
 
 namespace sys::quietwake {
 
-enum class Mode : uint8_t { Ship, Clock, Smart, Todo, Reminders, GitHub, Weather, News, Book };
-constexpr int kModes = 9;
-const char* mode_key(Mode m);    // settings value: "ship", "clock", "smart", "todo", "reminders", "github", "weather", "news", "book"
-const char* mode_label(Mode m);  // "Ship art", "Clock", "Smart", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
+enum class Mode : uint8_t { Ship, Clock, Smart, TimeWeather, Todo, Reminders, GitHub, Weather, News, Book };
+constexpr int kModes = 10;
+const char* mode_key(Mode m);    // settings value: "ship", "clock", "smart", "timeweather", "todo", "reminders", "github", "weather", "news", "book"
+const char* mode_label(Mode m);  // "Ship art", "Clock", "Smart", "Time & weather", "Todo list", "Reminders", "GitHub issues", "Weather", "News headlines", "Current book"
 Mode mode();                     // lock.mode; absent or unknown = Ship
 void set_mode(Mode m);           // memory only; the caller saves
 Mode next_mode(Mode m);          // the Settings row cycles through the list
 bool is_live(Mode m);            // GitHub, Weather, News (fetch over Wi-Fi in a quiet wake)
-bool is_clock_like(Mode m);      // Clock or Smart: the page shows the time, so it follows the Clock schedule (minute boundaries)
+bool is_clock_like(Mode m);      // Clock, Smart or Time & weather: the page shows the time, so it follows the Clock schedule (minute boundaries)
 bool is_timed(Mode m);           // is_live() or is_clock_like(): the page has a timed quiet wake and an "Update every" row
 
 // ---- refresh interval ----
 constexpr int kEveryDefault = -1;  // setting absent
+constexpr int kTimeWeatherDefaultMin = 1;  // Time & weather default: the owner asked for a minute clock (1, 5, 15 min or on wake)
 constexpr int kClockDefaultMin = 15;  // Clock default: 15 min keeps the battery estimate low (the 1 min choice stays available)
 int every_setting();               // -1 (default), 0 (on wake), 1, 5, 10, 15, 30, 60 (which ones a mode honours: interval_min)
 void set_every(int v);             // memory only
 int next_every(int cur);           // live pages: default -> 10 -> 30 -> 60 -> on wake -> default
-int next_every(Mode m, int cur);   // Clock: default (15 min) -> 1 -> 5 -> on wake -> default; other modes as above
+int next_every(Mode m, int cur);   // Clock, Smart: default (15 min) -> 1 -> 5 -> on wake -> default; Time & weather: default (1 min) -> 5 -> 15 -> on wake
+                                   // -> default; other modes as above
 const char* every_label(int v);    // "Default (30 min)" needs the mode, see every_text
 void every_text(Mode m, int setting, char* out, size_t cap);  // "Default, 30 min", "10 min", "On wake"
 // Minutes between quiet wakes for `m`: 0 when the mode is not timed or the setting is "on wake" (no timed wake). Clock: 15
@@ -111,11 +113,27 @@ const char* pause_text(Pause p);  // "Clock paused: low battery", "Updates on wa
 //    and the Companion chat rows share, plus reminders due and not dismissed), so it is as fresh as the last time the device
 //    was awake or a reminder fell due.
 constexpr int64_t kSmartWeatherEveryS = 3600;
+// The fetch ends (w.fetched) a few seconds after the minute wake that started it, so the wake one hour later finds the data this
+// much under an hour old. Due from this slack on: the period stays 60 min (less than one 1-min wake interval, so never 59).
+constexpr int64_t kSmartWeatherSlackS = 45;
 constexpr int64_t kSmartNewsEveryS = 1800;
 constexpr uint8_t kSmartWeather = 1, kSmartNews = 2;  // bits of smart_due()
 // Which network parts a Smart wake at `now` must refresh (0 = none: a clock-only wake). A part is due when it is configured
 // (a place for weather, feeds for news), the skip rules allow a fetch and its data / last try is old enough.
 uint8_t smart_due(int64_t now);
+
+// ---- the Time & weather page (Phase 9.6 W1, user-approved extra) ----
+// Settings > Lock screen > Time & weather: a large clock with weekday and date, then a large weather block (condition, temperature,
+// high / low, rain and wind, sunrise / sunset, AQI with its category, today plus the next two days; the saved forecast has no
+// hourly part). It is a Clock-like page: the Clock schedule, Fast partial minute updates from the saved baseline (Clean on the
+// first wake, each local hour and when the record is missing or invalid), the same quiet-hours fallback to 15 min and the same
+// paused texts. Differences from Smart: the default interval is 1 min (kTimeWeatherDefaultMin; choices 1, 5, 15, on wake) and
+// weather (with its AQI) is the only network part. The TIME updates every interval with NO radio; the WEATHER is fetched on the
+// one wake per hour where timeweather_due() is non-zero (the forecast or the last try is at least kSmartWeatherEveryS old). No
+// Wi-Fi in quiet hours, low battery, safe mode, without a saved network or a clock.
+// Battery estimate (the owner's explicit choice of 1 min): about the Clock page at 1 min (4.8 % per day with quiet hours 23:00
+// to 07:00) plus one Wi-Fi wake per waking hour (16 per day at about 10 s each), roughly 7 to 8 % per day. Measure on device.
+uint8_t timeweather_due(int64_t now);  // kSmartWeather or 0
 
 // ---- skip rules ----
 enum class Skip : uint8_t { None, LowBattery, SafeMode, QuietHours, NoWifi, NoClock };

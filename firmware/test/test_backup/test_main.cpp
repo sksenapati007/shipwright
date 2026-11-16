@@ -179,6 +179,10 @@ void test_lock_screen_keys_validate() {
   TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(bad, strlen(bad), &p))) != 0);
   const char* smart = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"smart\"}}";
   TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(smart, strlen(smart), &p)));
+  const char* tw = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"timeweather\",\"lock.every\":1}}";
+  TEST_ASSERT_EQUAL_STRING("ok", bk::err_name(bk::validate(tw, strlen(tw), &p)));
+  const char* tw_bad = "{\"kind\":\"shipwright-settings\",\"schema\":1,\"created\":\"20261113-1200\",\"settings\":{\"lock.mode\":\"time-weather\"}}";
+  TEST_ASSERT_TRUE(strcmp("ok", bk::err_name(bk::validate(tw_bad, strlen(tw_bad), &p))) != 0);
 }
 
 void test_build_saves_whitelisted_settings_and_no_secrets() {

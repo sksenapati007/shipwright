@@ -391,7 +391,7 @@ struct SmartExtra {
 };
 ClockFrame g_last_clock;
 SmartExtra g_last_extra;
-uint8_t g_last_kind = 0;  // what the last draw() produced: 0 other, 1 Clock frame, 2 Smart frame (clock was set)
+uint8_t g_last_kind = 0;  // what the last draw() produced: 0 other, 1 Clock frame, 2 Smart frame, 3 Time & weather frame (clock was set)
 
 void render_clock(Painter& p, const ClockFrame& f) {
   const timeutil::Civil cv = timeutil::civil_from_unix(f.local_min * 60);
@@ -530,7 +530,9 @@ void section_label(Painter& p, int y, const char* l, const char* detail) {
   p.text(L::MARGIN, y, fit, Font::SmallBold);
 }
 
-void render_smart(Painter& p, const ClockFrame& f, SmartExtra* ex) {
+// The clock block shared by the Smart and the Time & weather pages: big time (or the paused text), weekday and date (with the
+// badge when notif > 0), then a rule. Returns the y of the next block.
+int draw_clock_head(Painter& p, const ClockFrame& f, int notif) {
   const timeutil::Civil cv = timeutil::civil_from_unix(f.local_min * 60);
   const bool pm = cv.hour >= 12;
   char tm[8], d[96];
@@ -557,7 +559,7 @@ void render_smart(Painter& p, const ClockFrame& f, SmartExtra* ex) {
   y += block_h + 14;
   // weekday, date and the notification badge (nothing at all for a count of 0)
   {
-    const int avail = L::CONTENT_W - (ex->notif > 0 ? 130 : 0);
+    const int avail = L::CONTENT_W - (notif > 0 ? 130 : 0);
     const int mi = (cv.month - 1 + 12) % 12;
     snprintf(d, sizeof d, "%s, %d %s", kDayNames[cv.weekday % 7], cv.day, kMonthNames[mi]);
     if (p.text_width(d, Font::LargeBold) > avail) snprintf(d, sizeof d, "%s, %d %s", kDayNames[cv.weekday % 7], cv.day, kMonths[mi]);
@@ -565,11 +567,16 @@ void render_smart(Painter& p, const ClockFrame& f, SmartExtra* ex) {
     char fit[96];
     p.fit(d, Font::LargeBold, avail, fit, sizeof fit);
     p.text(L::MARGIN, y, fit, Font::LargeBold);
-    if (ex->notif > 0) draw_badge(p, L::RIGHT_X, y + (p.line_h(Font::LargeBold) - p.line_h(Font::BodyBold) - 6) / 2, ex->notif);
+    if (notif > 0) draw_badge(p, L::RIGHT_X, y + (p.line_h(Font::LargeBold) - p.line_h(Font::BodyBold) - 6) / 2, notif);
   }
   y += p.line_h(Font::LargeBold) + 16;
   p.target().hline(L::MARGIN, y, L::CONTENT_W, 2);
   y += 18;
+  return y;
+}
+
+void render_smart(Painter& p, const ClockFrame& f, SmartExtra* ex) {
+  int y = draw_clock_head(p, f, ex->notif);
 
   // weather and AQI
   net::openmeteo::Weather w;
@@ -671,6 +678,134 @@ void render_smart(Painter& p, const ClockFrame& f, SmartExtra* ex) {
   p.text_centered(L::SCREEN_W / 2, fy, fit, Font::Small);
 }
 
+// ---------------------------------------------------------------- time & weather (Phase 9.6 W1)
+// The Smart clock block, then a large weather block: icon and condition, the temperature in big digits, today's high / low, rain
+// chance and wind, sunrise / sunset (clock.24h), AQI with its category (weather.aqi scale) and today plus the next two days.
+// The saved forecast has no hourly part, no feels-like and no humidity, so those are not shown. Pure function of a ClockFrame,
+// a SmartExtra (at, wf) and weather.json, like the Smart frame.
+constexpr int kTwTempScale = 9;  // temperature digits about 63 px tall
+constexpr int kTwRowH = 66;      // one forecast row
+
+void render_timeweather(Painter& p, const ClockFrame& f, SmartExtra* ex) {
+  int y = draw_clock_head(p, f, 0);
+  net::openmeteo::Weather w;
+  const bool have_w = net::openmeteo::load_weather(w);
+  ex->wf = have_w ? (w.fetched > 0 ? w.fetched : 1) : 0;
+  section_label(p, y, "Weather", have_w ? w.place.name : "");
+  y += p.line_h(Font::SmallBold) + 12;
+  if (have_w) {
+    char u[8];
+    sys::settings::get_str("weather.units", u, sizeof u);
+    w = net::openmeteo::convert(w, !strcmp(u, "us"));
+    // Today is the forecast day equal to the local date of the frame. Days before it are old data (quiet hours, failed fetches).
+    char today[16];
+    {
+      const timeutil::Civil cv = timeutil::civil_from_unix(f.local_min * 60);
+      snprintf(today, sizeof today, "%04d-%02d-%02d", cv.year, cv.month, cv.day);
+    }
+    int k = 0;
+    while (k < w.n && strcmp(w.days[k].d, today) < 0) k++;
+    const bool has_today = k < w.n && !strcmp(w.days[k].d, today);
+    const int th = gfx::digits::height(kTwTempScale);
+    gfx::draw_icon(p.target(), L::MARGIN, y + (th - L::ICON_PX_2X) / 2, net::openmeteo::wmo_icon(w.now_code), 2);
+    const int tx = L::MARGIN + L::ICON_PX_2X + 16;
+    char t[16];
+    snprintf(t, sizeof t, "%d^", (int)(w.t + (w.t < 0 ? -0.5 : 0.5)));
+    const int tw = gfx::digits::draw(p.target(), tx, y, kTwTempScale, t);
+    p.text(tx + tw + 8, y + th - p.line_h(Font::LargeBold) - 2, w.us ? "F" : "C", Font::LargeBold);
+    if (has_today) {
+      char hl[40];
+      snprintf(hl, sizeof hl, "High %d\xC2\xB0", w.days[k].hi);
+      p.text_right(L::RIGHT_X, y + 4, hl, Font::LargeBold);
+      snprintf(hl, sizeof hl, "Low %d\xC2\xB0", w.days[k].lo);
+      p.text_right(L::RIGHT_X, y + 4 + p.line_h(Font::LargeBold) + 4, hl, Font::LargeBold);
+    }
+    y += th + 10;
+    char lbl[48];
+    p.fit(net::openmeteo::wmo_label(w.now_code), Font::LargeBold, L::CONTENT_W, lbl, sizeof lbl);
+    p.text(L::MARGIN, y, lbl, Font::LargeBold);
+    y += p.line_h(Font::LargeBold) + 6;
+    if (has_today) {
+      char rw[64], fit[64];
+      snprintf(rw, sizeof rw, "Rain %d%%%sWind %d %s", w.days[k].pop, kDot, w.days[k].wind, w.us ? "mph" : "km/h");
+      p.fit(rw, Font::Body, L::CONTENT_W, fit, sizeof fit);
+      p.text(L::MARGIN, y, fit, Font::Body);
+      y += p.line_h(Font::Body) + 8;
+      apps::suninfo::draw_line(p, L::MARGIN, y, w.days[k], Font::Body, 22);
+      y += p.line_h(Font::Body) + 8;
+    }
+    char key[8], aq[96], fit[96];
+    sys::settings::get_str("weather.aqi", key, sizeof key);
+    const net::airquality::Scale sc = net::airquality::scale_from_key(key);
+    if (w.aq.have && net::airquality::value(w.aq, sc) >= 0) net::airquality::format_line(w.aq, sc, aq, sizeof aq);
+    else snprintf(aq, sizeof aq, "AQI: no data");
+    p.fit(aq, Font::BodyBold, L::CONTENT_W, fit, sizeof fit);
+    p.text(L::MARGIN, y, fit, Font::BodyBold);
+    y += p.line_h(Font::BodyBold) + 14;
+    p.target().hline(L::MARGIN, y, L::CONTENT_W, 2);
+    y += 10;
+    const int bottom = content_bottom(p);
+    for (int i = k; i < w.n && i < k + 3; i++) {
+      if (y + kTwRowH > bottom) break;
+      const net::openmeteo::Day& d = w.days[i];
+      int yy = 0, mm = 0, dd = 0;
+      char lab[24] = "";
+      if (sscanf(d.d, "%d-%d-%d", &yy, &mm, &dd) == 3) {
+        static const int tt[12] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};  // weekday of a calendar date (Sakamoto)
+        const int ay = yy - (mm < 3);
+        const int wd = (ay + ay / 4 - ay / 100 + ay / 400 + tt[(mm + 11) % 12] + dd) % 7;
+        snprintf(lab, sizeof lab, "%s %d", i == k && has_today ? "Today" : kDays[wd], dd);
+      }
+      p.text(L::MARGIN, y + 14, lab, Font::BodyBold);
+      gfx::draw_icon(p.target(), L::MARGIN + 130, y + 9, net::openmeteo::wmo_icon(d.code), 2);
+      char hl[24];
+      snprintf(hl, sizeof hl, "%d / %d\xC2\xB0", d.hi, d.lo);
+      p.text_right(L::RIGHT_X, y + 14, hl, Font::BodyBold);
+      char dl[32];
+      p.fit(net::openmeteo::wmo_label(d.code), Font::Small, L::RIGHT_X - 100 - (L::MARGIN + 130 + L::ICON_PX_2X + 12), dl, sizeof dl);
+      p.text(L::MARGIN + 130 + L::ICON_PX_2X + 12, y + 18, dl, Font::Small);
+      y += kTwRowH;
+    }
+  } else {
+    p.text(L::MARGIN, y, "Weather: no data", Font::LargeBold);
+    y += p.line_h(Font::LargeBold) + 12;
+    p.text(L::MARGIN, y, "AQI: no data", Font::BodyBold);
+    y += p.line_h(Font::BodyBold) + 14;
+    wrap(p, L::MARGIN, y, L::CONTENT_W, "Pick a place in the Weather app. The first update comes with the next hourly wake.", Font::Body, 3);
+  }
+
+  // footer
+  char foot[96];
+  if (f.pause) {
+    if (f.pct >= 0) snprintf(foot, sizeof foot, "paused%s%d%%", kDot, f.pct);
+    else snprintf(foot, sizeof foot, "paused");
+  } else if (f.quiet15) {
+    snprintf(foot, sizeof foot, "quiet hours%severy 15 min", kDot);
+  } else {
+    char age[48];
+    if (ex->wf <= 1) snprintf(age, sizeof age, "weather not updated yet");
+    else {
+      char a[32];
+      timeutil::format_age(ex->at, ex->wf, a, sizeof a);
+      snprintf(age, sizeof age, "weather updated %s", a);
+    }
+    if (f.offline) snprintf(foot, sizeof foot, "%s%soffline", age, kDot);
+    else if (f.pct >= 0) snprintf(foot, sizeof foot, "%s%s%d%%", age, kDot, f.pct);
+    else snprintf(foot, sizeof foot, "%s", age);
+  }
+  const int fy = footer_y(p);
+  p.target().hline(L::MARGIN, fy - kFooterRuleGap, L::CONTENT_W, 1);
+  char fit[96];
+  p.fit(foot, Font::Small, L::CONTENT_W, fit, sizeof fit);
+  p.text_centered(L::SCREEN_W / 2, fy, fit, Font::Small);
+}
+
+SmartExtra gather_timeweather(int64_t now) {
+  SmartExtra e;
+  e.at = Q::clock_shown_time(now);
+  return e;
+}
+
 SmartExtra gather_smart(int64_t now) {
   SmartExtra e;
   e.at = Q::clock_shown_time(now);
@@ -687,6 +822,7 @@ int64_t page_clock_unset(Painter& p) {
 // ---- the saved record in NVS sw.lk_base, with a 16 bit checksum of the body:
 //   Clock: "1,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<check>"
 //   Smart: "2,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<utc_at>,<notif>,<weather_stamp>,<news_stamp>,<check>"
+//   Time & weather: "3,<local_min>,<pct>,<h24>,<pause>,<quiet15>,<offline>,<utc_at>,<weather_stamp>,<check>"
 constexpr const char* kBaseKey = "lk_base";
 uint32_t base_check(const char* body) {
   uint32_t h = 2166136261u;  // FNV-1a
@@ -696,6 +832,14 @@ uint32_t base_check(const char* body) {
 void base_body(const ClockFrame& f, char* out, size_t cap) {
   snprintf(out, cap, "1,%lld,%d,%d,%u,%d,%d", (long long)f.local_min, f.pct, f.h24 ? 1 : 0, (unsigned)f.pause, f.quiet15 ? 1 : 0,
            f.offline ? 1 : 0);
+}
+void tw_body(const ClockFrame& f, const SmartExtra& e, char* out, size_t cap) {
+  snprintf(out, cap, "3,%lld,%d,%d,%u,%d,%d,%lld,%lld", (long long)f.local_min, f.pct, f.h24 ? 1 : 0, (unsigned)f.pause,
+           f.quiet15 ? 1 : 0, f.offline ? 1 : 0, (long long)e.at, (long long)e.wf);
+}
+// The clock-like mode that a frame kind belongs to (0 = none).
+bool kind_matches(uint8_t kind, Q::Mode m) {
+  return (kind == 1 && m == Q::Mode::Clock) || (kind == 2 && m == Q::Mode::Smart) || (kind == 3 && m == Q::Mode::TimeWeather);
 }
 void smart_body(const ClockFrame& f, const SmartExtra& e, char* out, size_t cap) {
   snprintf(out, cap, "2,%lld,%d,%d,%u,%d,%d,%lld,%d,%lld,%lld", (long long)f.local_min, f.pct, f.h24 ? 1 : 0, (unsigned)f.pause,
@@ -735,12 +879,13 @@ void footer_text(int64_t now, int64_t updated, bool offline, char* out, size_t c
 
 void save_baseline() {
   const Q::Mode m = Q::mode();
-  if (!((g_last_kind == 1 && m == Q::Mode::Clock) || (g_last_kind == 2 && m == Q::Mode::Smart))) {
+  if (!kind_matches(g_last_kind, m)) {
     clear_baseline();
     return;
   }
   char body[160], rec[200];
   if (g_last_kind == 1) base_body(g_last_clock, body, sizeof body);
+  else if (g_last_kind == 3) tw_body(g_last_clock, g_last_extra, body, sizeof body);
   else smart_body(g_last_clock, g_last_extra, body, sizeof body);
   snprintf(rec, sizeof rec, "%s,%u", body, (unsigned)base_check(body));
   hal::kv::set("sw", kBaseKey, rec);
@@ -765,6 +910,10 @@ bool render_baseline() {
                &chk) != 12)
       return false;
     if (at <= 0 || notif < 0 || notif > 100000 || wf < 0 || nf < 0) return false;
+  } else if (ver == 3) {
+    if (Q::mode() != Q::Mode::TimeWeather) return false;
+    if (sscanf(rec, "%d,%lld,%d,%d,%d,%d,%d,%lld,%lld,%u", &ver, &lm, &pct, &h24, &pause, &q15, &off, &at, &wf, &chk) != 10) return false;
+    if (at <= 0 || wf < 0) return false;
   } else {
     return false;
   }
@@ -785,6 +934,7 @@ bool render_baseline() {
   e.nf = nf;
   char body[160];
   if (ver == 1) base_body(f, body, sizeof body);
+  else if (ver == 3) tw_body(f, e, body, sizeof body);
   else smart_body(f, e, body, sizeof body);
   if (base_check(body) != chk) return false;
   char again[200];
@@ -796,6 +946,10 @@ bool render_baseline() {
     render_clock(p, f);
     return true;
   }
+  if (ver == 3) {
+    render_timeweather(p, f, &e);
+    return e.wf == wf;  // the forecast must still be the one the frame on the glass was drawn from
+  }
   render_smart(p, f, &e);
   // The caches must still be the ones the frame on the glass was drawn from (a fetch or the user may have changed them).
   return e.wf == wf && e.nf == nf;
@@ -803,8 +957,7 @@ bool render_baseline() {
 
 bool redraw_if_paused(int64_t now) {
   const Q::Mode m = Q::mode();
-  if (!((g_last_kind == 1 && m == Q::Mode::Clock) || (g_last_kind == 2 && m == Q::Mode::Smart)) || g_last_clock.pause != 0 ||
-      Q::clock_pause() == Q::Pause::None)
+  if (!kind_matches(g_last_kind, m) || g_last_clock.pause != 0 || Q::clock_pause() == Q::Pause::None)
     return false;
   draw({g_last_clock.offline}, now);
   return true;
@@ -827,10 +980,18 @@ void draw(const View& v, int64_t now) {
     render_smart(p, g_last_clock, &g_last_extra);
     return;
   }
+  if (Q::mode() == Q::Mode::TimeWeather && now > 0) {
+    g_last_clock = gather_clock(now, v.offline);
+    g_last_extra = gather_timeweather(now);
+    g_last_kind = 3;
+    render_timeweather(p, g_last_clock, &g_last_extra);
+    return;
+  }
   int64_t updated = now;
   switch (Q::mode()) {
     case Q::Mode::Clock:
-    case Q::Mode::Smart: updated = page_clock_unset(p); break;
+    case Q::Mode::Smart:
+    case Q::Mode::TimeWeather: updated = page_clock_unset(p); break;
     case Q::Mode::Todo: updated = page_todo(p, now); break;
     case Q::Mode::Reminders: updated = page_reminders(p, now); break;
     case Q::Mode::GitHub: updated = page_github(p, now); break;

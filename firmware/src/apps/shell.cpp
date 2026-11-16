@@ -330,7 +330,9 @@ bool quiet_refresh() {
   if (g_qres.cancelled) return false;
   if (g_qres.fetched || (g_qres.live && g_qres.offline != g_qfirst_offline)) {
     apps::lockscreen::draw({g_qres.live && g_qres.offline}, now);
-    g_policy.show(hal::display::Mode::Clean);  // ponytail: Clean, as the first frame (no differential baseline to trust)
+    // Time & weather: the hourly weather change is a partial refresh too (the hourly Clean of the minute schedule removes ghosts).
+    // ponytail: the other pages stay Clean (no differential baseline to trust); upgrade path: the same for Smart.
+    g_policy.show(g_qmode == sys::quietwake::Mode::TimeWeather ? hal::display::Mode::Fast : hal::display::Mode::Clean);
   }
   return true;
 }

@@ -299,7 +299,7 @@ void tearDown() {
 void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL((int)Q::Mode::Ship, (int)Q::mode());  // default: the ship art
   Q::Mode m = Q::Mode::Ship;
-  const char* want[Q::kModes] = {"ship", "clock", "smart", "todo", "reminders", "github", "weather", "news", "book"};
+  const char* want[Q::kModes] = {"ship", "clock", "smart", "timeweather", "todo", "reminders", "github", "weather", "news", "book"};
   for (int i = 0; i < Q::kModes; i++) {
     TEST_ASSERT_EQUAL_STRING(want[i], Q::mode_key(m));
     Q::set_mode(m);
@@ -317,7 +317,12 @@ void test_modes_parse_cycle_and_unknown_is_ship() {
   TEST_ASSERT_EQUAL_STRING("Clock", Q::mode_label(Q::Mode::Clock));
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Clock, (int)Q::next_mode(Q::Mode::Ship), "Clock comes right after Ship art");
   TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::Smart, (int)Q::next_mode(Q::Mode::Clock), "Smart comes right after Clock");
-  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::Smart));
+  TEST_ASSERT_EQUAL_MESSAGE((int)Q::Mode::TimeWeather, (int)Q::next_mode(Q::Mode::Smart), "Time & weather comes right after Smart");
+  TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::next_mode(Q::Mode::TimeWeather));
+  TEST_ASSERT_EQUAL_STRING("Time & weather", Q::mode_label(Q::Mode::TimeWeather));
+  TEST_ASSERT_EQUAL_STRING("timeweather", Q::mode_key(Q::Mode::TimeWeather));
+  TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::TimeWeather), "Time & weather is clock-like: only the hourly wake uses the network");
+  TEST_ASSERT_TRUE(Q::is_timed(Q::Mode::TimeWeather) && Q::is_clock_like(Q::Mode::TimeWeather));
   TEST_ASSERT_EQUAL_STRING("Smart", Q::mode_label(Q::Mode::Smart));
   TEST_ASSERT_EQUAL_STRING("smart", Q::mode_key(Q::Mode::Smart));
   TEST_ASSERT_FALSE_MESSAGE(Q::is_live(Q::Mode::Smart), "Smart is clock-like: only some wakes use the network");
@@ -817,7 +822,7 @@ void test_settings_page_changes_mode_interval_and_quiet_hours() {
   sh::stack().key(Key::Ok, false);
   sh::loop_once();
   check_golden("lock_settings");
-  for (int i = 0; i < 3; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Todo list
+  for (int i = 0; i < 4; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather -> Todo list
   TEST_ASSERT_EQUAL((int)Q::Mode::Todo, (int)Q::mode());
   sh::stack().key(Key::Next, false);
   sh::stack().key(Key::Ok, false);  // not a live page: the interval row ignores Ok
@@ -1677,20 +1682,26 @@ void test_mode_changed_to_ship_before_the_wake_shows_the_sleep_screen() {
 
 
 // ================================================================ the Smart page (Phase 9.5 S1)
-static void put_weather_cache(int64_t fetched, bool with_aq) {
+static void put_weather_cache(int64_t fetched, bool with_aq, int skip_days = 0) {
   net::openmeteo::Weather w;
   snprintf(w.place.name, sizeof w.place.name, "Lisbon");
   w.fetched = fetched;
   w.us = false;
   w.t = 17.4;
   w.now_code = 2;
-  w.n = 3;
+  w.n = 3 - skip_days;
   const char* days[3] = {"2026-11-13", "2026-11-14", "2026-11-15"};
-  for (int i = 0; i < 3; i++) {
-    snprintf(w.days[i].d, sizeof w.days[i].d, "%s", days[i]);
-    w.days[i].code = 2;
-    w.days[i].hi = 18 - i;
-    w.days[i].lo = 11 + i;
+  for (int k = 0; k < w.n; k++) {
+    const int i = k + skip_days;  // the same values as the full forecast, minus the first skip_days days
+    net::openmeteo::Day& dd = w.days[k];
+    snprintf(dd.d, sizeof dd.d, "%s", days[i]);
+    dd.code = 2;
+    dd.hi = 18 - i;
+    dd.lo = 11 + i;
+    dd.pop = 10 + 30 * i;
+    dd.wind = 14 + 5 * i;
+    dd.sunrise = (int16_t)(6 * 60 + 58 + i);
+    dd.sunset = (int16_t)(17 * 60 + 21 - i);
   }
   if (with_aq) {
     w.aq.have = true;
@@ -2001,6 +2012,416 @@ void test_smart_paused_page_low_battery() {
   check_golden("lock_smart_paused");
 }
 
+// ================================================================ the Time & weather page (Phase 9.6 W1)
+static void tw_mode(int every = Q::kEveryDefault, bool h24 = false) {
+  use_mode(Q::Mode::TimeWeather);
+  Q::set_every(every);
+  sys::settings::set_bool("clock.24h", h24);
+  sys::settings::save();
+  Q::set_hooks({nullptr, clk_hook, nullptr});
+}
+static void tw_full() {
+  tw_mode();
+  put_place();
+  put_weather_cache(T0 - 1800, true);
+}
+static const char* kTwForecast =
+    "{\"latitude\":38.72,\"longitude\":-9.14,\"timezone\":\"Europe/Lisbon\","
+    "\"current\":{\"time\":\"2026-11-13T13:00\",\"interval\":900,\"temperature_2m\":19.2,\"weather_code\":1},"
+    "\"daily\":{\"time\":[\"2026-11-13\",\"2026-11-14\",\"2026-11-15\"],\"weather_code\":[1,61,3],"
+    "\"temperature_2m_max\":[20.6,17.2,16.4],\"temperature_2m_min\":[12.2,11.8,10.6],"
+    "\"precipitation_probability_max\":[10,90,20],\"wind_speed_10m_max\":[12.4,31.0,12.7],"
+    "\"sunrise\":[\"2026-11-13T06:58\",\"2026-11-14T06:59\",\"2026-11-15T07:00\"],"
+    "\"sunset\":[\"2026-11-13T17:21\",\"2026-11-14T17:20\",\"2026-11-15T17:19\"]}}";
+static void tw_fetch_fixture() {
+  net::openmeteo::Place pl;
+  TEST_ASSERT_TRUE(net::openmeteo::load_place(pl));
+  fx_add(net::openmeteo::forecast_url(pl, false), kTwForecast);
+  fx_flush();
+}
+static bool asked(const char* what) {
+  for (const auto& c : H::net_calls())
+    if (c.url.find(what) != std::string::npos) return true;
+  return false;
+}
+
+void test_tw_mode_interval_choices_default_one_minute() {
+  tw_mode();
+  TEST_ASSERT_EQUAL_MESSAGE(1, Q::interval_min(Q::Mode::TimeWeather), "default: every minute");
+  TEST_ASSERT_EQUAL(1, Q::interval_min(Q::Mode::TimeWeather, 1));
+  TEST_ASSERT_EQUAL(5, Q::interval_min(Q::Mode::TimeWeather, 5));
+  TEST_ASSERT_EQUAL(15, Q::interval_min(Q::Mode::TimeWeather, 15));
+  TEST_ASSERT_EQUAL(0, Q::interval_min(Q::Mode::TimeWeather, 0));
+  TEST_ASSERT_EQUAL_MESSAGE(1, Q::interval_min(Q::Mode::TimeWeather, 30), "a live-page value reads as the default");
+  TEST_ASSERT_EQUAL_MESSAGE(15, Q::interval_min(Q::Mode::Clock), "Clock keeps its 15 min default");
+  TEST_ASSERT_EQUAL(5, Q::next_every(Q::Mode::TimeWeather, Q::kEveryDefault));
+  TEST_ASSERT_EQUAL(5, Q::next_every(Q::Mode::TimeWeather, 1));
+  TEST_ASSERT_EQUAL(15, Q::next_every(Q::Mode::TimeWeather, 5));
+  TEST_ASSERT_EQUAL(0, Q::next_every(Q::Mode::TimeWeather, 15));
+  TEST_ASSERT_EQUAL(Q::kEveryDefault, Q::next_every(Q::Mode::TimeWeather, 0));
+  char t[40];
+  Q::every_text(Q::Mode::TimeWeather, Q::kEveryDefault, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("Default, 1 min", t);
+  Q::every_text(Q::Mode::TimeWeather, 1, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("1 min", t);
+  Q::every_text(Q::Mode::TimeWeather, 15, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("15 min", t);
+  Q::every_text(Q::Mode::TimeWeather, 0, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("On wake", t);
+  // the Clock and Smart rows still read as before
+  Q::every_text(Q::Mode::Smart, Q::kEveryDefault, t, sizeof t);
+  TEST_ASSERT_EQUAL_STRING("Default, 15 min", t);
+}
+void test_tw_page_full_data_12h() {
+  tw_full();
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_tw_full");
+}
+void test_tw_page_24h_and_offline() {
+  tw_full();
+  tw_mode(Q::kEveryDefault, true);
+  put_weather_cache(T0 - 3 * 3600, true);
+  ls::draw({true}, T0 + 2 * 3600 + 27 * 60);
+  check_golden("lock_tw_24h");
+}
+static void tw_shot(uint8_t* out) { gfx::to_logical(hal::display::fb(), out); }
+void test_tw_page_after_midnight_does_not_show_yesterday_as_today() {
+  // Quiet hours: no fetch since the evening, so the cache starts on 13 Nov. At 01:00 on the 14th, today is days[1].
+  tw_full();
+  ls::draw({false}, T0 + 13 * 3600);
+  static uint8_t a[gfx::LOGICAL_STRIDE * gfx::H], b[gfx::LOGICAL_STRIDE * gfx::H];
+  tw_shot(a);
+  check_golden("lock_tw_after_midnight");
+  // The same forecast without its stale first day must give the same page: High/Low, Rain/Wind, sun times and rows from the 14th.
+  put_weather_cache(T0 - 1800, true, 1);
+  ls::draw({false}, T0 + 13 * 3600);
+  tw_shot(b);
+  TEST_ASSERT_TRUE_MESSAGE(memcmp(a, b, sizeof a) == 0, "stale day 13 must be skipped; today is the 14th");
+  // And with the forecast on its own date, the page differs (day 13 is shown as Today).
+  put_weather_cache(T0 - 1800, true, 0);
+  ls::draw({false}, T0 + 7 * 60);
+  tw_shot(b);
+  TEST_ASSERT_TRUE(memcmp(a, b, sizeof a) != 0);
+}
+void test_tw_page_no_data() {
+  tw_mode();
+  ls::draw({false}, T0 + 7 * 60);
+  check_golden("lock_tw_nodata");
+}
+void test_tw_page_us_units_and_no_aq() {
+  tw_mode();
+  sys::settings::set_str("weather.units", "us");
+  put_place();
+  put_weather_cache(T0 - 600, false);
+  ls::draw({false}, T0);
+  check_golden("lock_tw_us_noaq");
+}
+void test_tw_paused_page_low_battery_and_on_wake() {
+  setup_banks();
+  tw_full();
+  H::power_set_battery({true, 12, 3500, false});
+  sh::boot();
+  hal::clock::set(T0 + 10 * 3600 + 42 * 60 + 5);
+  go_to_sleep();
+  TEST_ASSERT_FALSE(H::wake_armed());
+  TEST_ASSERT_EQUAL((int)Q::Pause::LowBattery, (int)Q::clock_pause());
+  check_golden("lock_tw_paused");
+  H::power_set_battery({true, 87, 4012, false});
+  Q::set_every(0);
+  TEST_ASSERT_EQUAL((int)Q::Pause::OnWake, (int)Q::clock_pause());
+  TEST_ASSERT_FALSE(Q::arm_next(T0 + 5));
+  sys::safemode::set_active(true);
+  Q::set_every(Q::kEveryDefault);
+  TEST_ASSERT_EQUAL((int)Q::Pause::SafeMode, (int)Q::clock_pause());
+  TEST_ASSERT_FALSE(Q::arm_next(T0 + 5));
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::timeweather_due(T0), "safe mode: no Wi-Fi");
+  sys::safemode::set_active(false);
+}
+void test_tw_arm_next_every_minute_and_quiet_hours() {
+  tw_mode();
+  put_place();
+  saved_wifi();
+  TEST_ASSERT_TRUE(Q::arm_next(T0 + 5));
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 60, Q::next_wake(), "default: the next minute boundary");
+  tw_mode(5);
+  TEST_ASSERT_TRUE(Q::arm_next(T0 + 5));
+  TEST_ASSERT_EQUAL(T0 + 300, Q::next_wake());
+  tw_mode(0);
+  TEST_ASSERT_FALSE_MESSAGE(Q::arm_next(T0 + 5), "on wake: no timer");
+  // quiet hours (default 23:00 to 07:00, the clock hook makes local = UTC): the minute interval drops to 15 min
+  tw_mode();
+  const int64_t night = T0 + 11 * 3600 + 20 * 60 + 5;  // 23:20:05
+  TEST_ASSERT_TRUE(Q::clock_quiet_fallback(night));
+  TEST_ASSERT_TRUE(Q::arm_next(night));
+  TEST_ASSERT_EQUAL(T0 + 11 * 3600 + 30 * 60, Q::next_wake());
+  sys::settings::set_bool("lock.quiet", false);
+  TEST_ASSERT_FALSE(Q::clock_quiet_fallback(night));
+  TEST_ASSERT_TRUE(Q::arm_next(night));
+  TEST_ASSERT_EQUAL(T0 + 11 * 3600 + 21 * 60, Q::next_wake());
+  H::power_set_battery({true, 10, 3400, false});
+  TEST_ASSERT_FALSE_MESSAGE(Q::arm_next(T0 + 5), "low battery: no timer");
+  TEST_ASSERT_EQUAL((int)Q::Pause::LowBattery, (int)Q::clock_pause());
+}
+void test_tw_due_is_weather_only_and_hourly() {
+  tw_mode();
+  saved_wifi();
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0), "no place: nothing to fetch");
+  put_place();
+  TEST_ASSERT_EQUAL_MESSAGE(Q::kSmartWeather, Q::timeweather_due(T0), "a place without a forecast: due");
+  put_weather_cache(T0 - 50 * 60, true);
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0), "a 50 minute old forecast is not due");
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::timeweather_due(T0 + 11 * 60));
+  setup_news();  // feeds configured and no headlines: Smart would fetch news, Time & weather never does
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::timeweather_due(T0 + 11 * 60));
+  hal::kv::set("sw", "lk_tw", std::to_string((long long)(T0 + 11 * 60 - 120)).c_str());
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0 + 11 * 60), "a recent failed try waits a full hour");
+}
+void test_tw_due_obeys_the_skip_rules() {
+  tw_mode();
+  put_place();
+  saved_wifi();
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::timeweather_due(T0));
+  H::power_set_battery({true, 10, 3400, false});
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0), "low battery");
+  H::power_set_battery({true, 87, 4012, false});
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0 + 11 * 3600 + 20 * 60), "quiet hours (23:20): no Wi-Fi");
+  sys::settings::set_bool("lock.quiet", false);
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::timeweather_due(T0 + 11 * 3600 + 20 * 60));
+  sys::secrets::wifi_forget("HomeNet");
+  TEST_ASSERT_EQUAL_MESSAGE(0, Q::timeweather_due(T0), "no saved Wi-Fi");
+}
+
+// A minute wake with a fresh forecast: Fast, seeded from the saved frame, no network at all.
+void test_tw_minute_wake_is_fast_and_never_starts_wifi() {
+  setup_banks();
+  saved_wifi();
+  tw_full();
+  sh::boot();
+  H::display_clear_calls();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the sleep-time draw is Clean");
+  TEST_ASSERT_TRUE(!kvget("lk_base").empty());
+  TEST_ASSERT_EQUAL(T0 + 60, Q::next_wake());
+  for (int i = 0; i < 3; i++) {
+    const Bytes on_glass = glass();
+    TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::timeweather_due(Q::next_wake()), "forecast fresh: nothing due");
+    power_cycle_to_timer_wake(Q::next_wake() - 3);
+    TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+    TEST_ASSERT_EQUAL(1, H::display_seed_calls());
+    TEST_ASSERT_TRUE_MESSAGE(Bytes(H::display_seeded_frame(), H::display_seeded_frame() + 48000) == on_glass,
+                             "the re-rendered baseline is byte-equal to the frame on the glass");
+    TEST_ASSERT_TRUE(run_until_sleep(900));
+    TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "a minute wake never starts Wi-Fi");
+    TEST_ASSERT_FALSE(sys::radio::wifi_up());
+    TEST_ASSERT_EQUAL(0, sys::radio::wifi_refs());
+    TEST_ASSERT_EQUAL_MESSAGE(1, shows(), "one refresh");
+    TEST_ASSERT_EQUAL_MESSAGE(0, clean_shows(), "no flash on a minute update");
+    TEST_ASSERT_TRUE(H::ota_marked_valid());
+    TEST_ASSERT_TRUE(H::wake_armed());
+    TEST_ASSERT_TRUE(!kvget("lk_base").empty());
+  }
+  const std::string pl = slurp("/data/power.jsonl");
+  TEST_ASSERT_TRUE(pl.find("\"mode\":\"timeweather\"") != std::string::npos);
+  TEST_ASSERT_TRUE(pl.find("\"off\":0") != std::string::npos);
+}
+
+// The one wake per hour that is due: Wi-Fi once, weather fetched, partial refresh, then minute wakes again with no Wi-Fi.
+void test_tw_hourly_weather_wake_uses_wifi_once() {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  put_place();
+  put_weather_cache(T0 - 3590, true);  // 59:50 old: not due at 12:00, due at the 12:01 wake
+  tw_fetch_fixture();
+  sh::boot();
+  go_to_sleep();
+  const int64_t w1 = Q::next_wake();
+  TEST_ASSERT_EQUAL(T0 + 60, w1);
+  TEST_ASSERT_TRUE(hal::fs::mount());  // the sleep sequence unmounted the card
+  TEST_ASSERT_EQUAL((int)Q::kSmartWeather, (int)Q::timeweather_due(w1));
+  const std::string rec_dbg = kvget("lk_base");
+  power_cycle_to_timer_wake(w1 - 3);
+  TEST_ASSERT_EQUAL((int)apps::Flow::Run, (int)sh::boot());
+  TEST_ASSERT_EQUAL_MESSAGE(1, H::display_seed_calls(), rec_dbg.c_str());
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "S5: no network work while the boot is unconfirmed");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE_MESSAGE(asked("open-meteo"), "the weather wake fetched the forecast");
+  int forecast_calls = 0;
+  for (const auto& c : H::net_calls())
+    if (c.url.find("open-meteo") != std::string::npos) forecast_calls++;
+  TEST_ASSERT_TRUE_MESSAGE(forecast_calls >= 1, "Wi-Fi was used on the due wake");
+  TEST_ASSERT_EQUAL_MESSAGE(0, sys::radio::wifi_refs(), "the radio is released");
+  TEST_ASSERT_FALSE(sys::radio::wifi_up());
+  const std::string pl = slurp("/data/power.jsonl");
+  const std::string kb = kvget("lk_base");
+  TEST_ASSERT_TRUE(hal::fs::mount());  // the sleep sequence unmounted the card
+  net::openmeteo::Weather w;
+  TEST_ASSERT_TRUE(net::openmeteo::load_weather(w));
+  TEST_ASSERT_TRUE_MESSAGE(w.fetched > T0, "a new forecast was saved");
+  TEST_ASSERT_EQUAL_MESSAGE(2, shows(), "the minute frame, then one more because the weather changed");
+  TEST_ASSERT_EQUAL_MESSAGE(0, clean_shows(), "both refreshes are partial");
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+  TEST_ASSERT_TRUE(H::wake_armed());
+  TEST_ASSERT_TRUE(!kb.empty());
+  TEST_ASSERT_TRUE(pl.find("\"mode\":\"timeweather\"") != std::string::npos);
+  TEST_ASSERT_TRUE(pl.find("\"ok\":1") != std::string::npos);
+  // the following minute wakes (nothing due for an hour) never start Wi-Fi
+  const size_t calls_after_weather = H::net_calls().size();
+  for (int i = 0; i < 3; i++) {
+    TEST_ASSERT_EQUAL(0, (int)Q::timeweather_due(Q::next_wake()));
+    power_cycle_to_timer_wake(Q::next_wake() - 3);
+    sh::boot();
+    TEST_ASSERT_TRUE(run_until_sleep(900));
+    TEST_ASSERT_EQUAL_MESSAGE(calls_after_weather, H::net_calls().size(), "no Wi-Fi on the minute wakes after the weather wake");
+  }
+  // an hour after the fetch the next weather wake is due again
+  TEST_ASSERT_TRUE(hal::fs::mount());
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::timeweather_due(w.fetched + 3000), "50 minutes after the fetch: not due");
+  TEST_ASSERT_EQUAL(Q::kSmartWeather, Q::timeweather_due(w.fetched + 3600));
+}
+// The fetch ends a few seconds after the wake that started it: the period must still be 60 min (not one wake longer).
+static void tw_hourly_period_check(int step_min) {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  put_place();
+  put_weather_cache(T0 - 7200, true);
+  std::vector<int64_t> fetches;
+  for (int64_t t = T0; t <= T0 + 5 * 3600; t += (int64_t)step_min * 60) {
+    if (Q::timeweather_due(t) == 0) continue;
+    fetches.push_back(t);
+    hal::kv::set("sw", "lk_tw", std::to_string((long long)t).c_str());  // refresh() stores the wake time first
+    put_weather_cache(t + 10, true);                                    // and the forecast is saved ~10 s later
+    net::openmeteo::Weather w;
+    TEST_ASSERT_TRUE(net::openmeteo::load_weather(w));
+    TEST_ASSERT_EQUAL(t + 10, w.fetched);
+  }
+  TEST_ASSERT_TRUE_MESSAGE(fetches.size() >= 5, "about one fetch an hour");
+  for (size_t i = 1; i < fetches.size(); i++)
+    TEST_ASSERT_EQUAL_MESSAGE(3600, fetches[i] - fetches[i - 1], "exactly one hour between weather wakes");
+}
+void test_tw_weather_period_is_exactly_an_hour_1_min() { tw_hourly_period_check(1); }
+void test_tw_weather_period_is_at_most_an_hour_5_min() { tw_hourly_period_check(5); }
+void test_tw_weather_period_is_at_most_an_hour_15_min() { tw_hourly_period_check(15); }
+void test_tw_failed_weather_fetch_is_not_retried_every_minute() {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  put_place();
+  put_weather_cache(T0 - 7200, true);  // due, and no fixture: the fetch fails
+  arm_wake_now();
+  H::wake_set_timer_wake(true);
+  sh::boot();
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_FALSE(H::net_calls().empty());
+  TEST_ASSERT_TRUE_MESSAGE(Q::last_offline(), "the footer says offline");
+  TEST_ASSERT_EQUAL_MESSAGE(0, (int)Q::timeweather_due((int64_t)hal::clock::now() + 120), "the next minute's wake has no fetch");
+  TEST_ASSERT_TRUE(H::wake_armed());
+  TEST_ASSERT_TRUE(H::ota_marked_valid());
+}
+void test_tw_quiet_hours_wake_makes_no_wifi_and_is_every_15_minutes() {
+  setup_banks();
+  saved_wifi();
+  tw_mode();
+  put_place();
+  put_weather_cache(T0 - 7200, true);  // due, but it is night
+  hal::clock::set(T0 + 11 * 3600 + 20 * 60);  // 23:20
+  sh::boot();
+  go_to_sleep();
+  TEST_ASSERT_EQUAL_MESSAGE(T0 + 11 * 3600 + 30 * 60, Q::next_wake(), "quiet hours: the clock updates every 15 min");
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  sh::boot();
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_TRUE_MESSAGE(H::net_calls().empty(), "no Wi-Fi during quiet hours");
+  TEST_ASSERT_TRUE(H::wake_armed());
+}
+void test_tw_baseline_clean_rules() {
+  // missing record
+  int64_t w;
+  setup_banks();
+  tw_full();
+  sh::boot();
+  go_to_sleep();
+  w = Q::next_wake();
+  hal::kv::del("sw", "lk_base");
+  wake_expect_clean(w);
+  // the forecast changed behind the frame on the glass
+  tearDown();
+  setUp();
+  setup_banks();
+  tw_full();
+  sh::boot();
+  go_to_sleep();
+  hal::fs::mount();
+  put_weather_cache(T0 - 100, true);
+  power_cycle_to_timer_wake(Q::next_wake() - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL_MESSAGE(0, H::display_seed_calls(), "a stale forecast stamp is not trusted");
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL(1, clean_shows());
+  // the hour change is Clean (the minute frame of the previous step left a record; make it a good one)
+  tearDown();
+  setUp();
+  setup_banks();
+  tw_full();
+  sh::boot();
+  go_to_sleep();
+  hal::kv::set("sw", "lk_next", std::to_string((long long)(T0 + 3600)).c_str());
+  power_cycle_to_timer_wake(T0 + 3600 - 3);
+  sh::boot();
+  TEST_ASSERT_EQUAL(0, H::display_seed_calls());
+  TEST_ASSERT_TRUE(run_until_sleep(900));
+  TEST_ASSERT_EQUAL_MESSAGE(1, clean_shows(), "the local hour change is a Clean refresh");
+}
+void test_tw_corrupt_baseline_is_refused() {
+  const char* bad[] = {"garbage", "3,29576190,87,0,0,0,0,1794571200,1794569400", "3,-5,87,0,0,0,0,1794571200,1794569400,1", "FLIP"};
+  for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+    if (i) {
+      tearDown();
+      setUp();
+    }
+    setup_banks();
+    tw_full();
+    sh::boot();
+    go_to_sleep();
+    std::string rec = kvget("lk_base");
+    TEST_ASSERT_TRUE(!rec.empty());
+    if (strcmp(bad[i], "FLIP") == 0) {
+      rec[rec.size() - 1] = rec[rec.size() - 1] == '9' ? '8' : '9';  // checksum no longer matches
+      hal::kv::set("sw", "lk_base", rec.c_str());
+    } else {
+      hal::kv::set("sw", "lk_base", bad[i]);
+    }
+    power_cycle_to_timer_wake(Q::next_wake() - 3);
+    sh::boot();
+    TEST_ASSERT_EQUAL_MESSAGE(0, H::display_seed_calls(), "a corrupt record is not trusted");
+    TEST_ASSERT_TRUE(run_until_sleep(900));
+    TEST_ASSERT_EQUAL(1, clean_shows());
+  }
+}
+void test_tw_in_the_settings_page() {
+  sh::boot();
+  sh::push(&sh::settings_screen);
+  sh::loop_once();
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Prev, false);
+  sh::stack().key(Key::Ok, false);
+  sh::loop_once();
+  for (int i = 0; i < 3; i++) sh::stack().key(Key::Ok, false);  // Ship art -> Clock -> Smart -> Time & weather
+  TEST_ASSERT_EQUAL((int)Q::Mode::TimeWeather, (int)Q::mode());
+  sh::stack().key(Key::Next, false);
+  sh::stack().key(Key::Ok, false);  // Default (1 min) -> 5 min
+  TEST_ASSERT_EQUAL(5, Q::every_setting());
+  sh::stack().key(Key::Ok, false);  // -> 15 min
+  sh::stack().key(Key::Ok, false);  // -> on wake
+  TEST_ASSERT_EQUAL(0, Q::every_setting());
+  sh::stack().key(Key::Ok, false);  // -> default
+  TEST_ASSERT_EQUAL(Q::kEveryDefault, Q::every_setting());
+  sh::loop_once();
+  check_golden("lock_settings_tw");
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_modes_parse_cycle_and_unknown_is_ship);
@@ -2084,5 +2505,25 @@ int main() {
   RUN_TEST(test_smart_failed_fetch_is_not_retried_every_minute);
   RUN_TEST(test_smart_page_in_the_settings_page);
   RUN_TEST(test_smart_paused_page_low_battery);
+  RUN_TEST(test_tw_mode_interval_choices_default_one_minute);
+  RUN_TEST(test_tw_page_full_data_12h);
+  RUN_TEST(test_tw_page_24h_and_offline);
+  RUN_TEST(test_tw_page_no_data);
+  RUN_TEST(test_tw_page_us_units_and_no_aq);
+  RUN_TEST(test_tw_page_after_midnight_does_not_show_yesterday_as_today);
+  RUN_TEST(test_tw_paused_page_low_battery_and_on_wake);
+  RUN_TEST(test_tw_arm_next_every_minute_and_quiet_hours);
+  RUN_TEST(test_tw_due_is_weather_only_and_hourly);
+  RUN_TEST(test_tw_due_obeys_the_skip_rules);
+  RUN_TEST(test_tw_minute_wake_is_fast_and_never_starts_wifi);
+  RUN_TEST(test_tw_hourly_weather_wake_uses_wifi_once);
+  RUN_TEST(test_tw_weather_period_is_exactly_an_hour_1_min);
+  RUN_TEST(test_tw_weather_period_is_at_most_an_hour_5_min);
+  RUN_TEST(test_tw_weather_period_is_at_most_an_hour_15_min);
+  RUN_TEST(test_tw_failed_weather_fetch_is_not_retried_every_minute);
+  RUN_TEST(test_tw_quiet_hours_wake_makes_no_wifi_and_is_every_15_minutes);
+  RUN_TEST(test_tw_baseline_clean_rules);
+  RUN_TEST(test_tw_corrupt_baseline_is_refused);
+  RUN_TEST(test_tw_in_the_settings_page);
   return UNITY_END();
 }

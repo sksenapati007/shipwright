@@ -16,6 +16,7 @@ namespace airquality {
 
 constexpr int kMaxAqi = 999;           // US / European values from the API or a file are clamped to 0..kMaxAqi
 constexpr int64_t kCacheS = 3600;      // AQI is fetched at most once an hour (openmeteo::refresh reuses a younger reading)
+constexpr int64_t kCacheSlackS = 45;  // a reading this much under kCacheS still counts as due: the hourly wake comes a few seconds before the last one finished
 constexpr size_t kMaxDoc = 8 * 1024;  // an air-quality response (about 600 bytes) bigger than this is refused
 
 enum class Scale : uint8_t { Us, Indian, European };

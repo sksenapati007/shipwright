@@ -667,7 +667,7 @@ Err refresh(const Place& place, bool us, Weather& out, int* http_status) {
   // Air quality rides the same refresh but is fetched at most once an hour: a saved reading for this place that is younger
   // than that is carried over. It is optional: any failure leaves aq.have false ("AQI -").
   Weather prev;
-  if (now > 0 && load_weather(prev) && prev.aq.have && prev.aq.at > 0 && now >= prev.aq.at && now - prev.aq.at < airquality::kCacheS &&
+  if (now > 0 && load_weather(prev) && prev.aq.have && prev.aq.at > 0 && now >= prev.aq.at && now - prev.aq.at < airquality::kCacheS - airquality::kCacheSlackS &&
       fabs(prev.place.lat - place.lat) < 0.01 && fabs(prev.place.lon - place.lon) < 0.01) {
     w.aq = prev.aq;
   } else if (airquality::fetch(place.lat, place.lon, w.aq)) {

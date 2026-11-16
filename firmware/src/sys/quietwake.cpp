@@ -55,7 +55,7 @@ struct ModeDef {
   const char* key;
   const char* label;
 };
-const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"smart", "Smart"},    {"todo", "Todo list"},
+const ModeDef kDefs[kModes] = {{"ship", "Ship art"},       {"clock", "Clock"},     {"smart", "Smart"},    {"timeweather", "Time & weather"}, {"todo", "Todo list"},
                                {"reminders", "Reminders"}, {"github", "GitHub issues"}, {"weather", "Weather"},
                                {"news", "News headlines"}, {"book", "Current book"}};
 
@@ -73,7 +73,7 @@ Mode mode() {
 void set_mode(Mode m) { sys::settings::set_str("lock.mode", mode_key(m)); }
 Mode next_mode(Mode m) { return (Mode)(((int)m + 1) % kModes); }
 bool is_live(Mode m) { return m == Mode::GitHub || m == Mode::Weather || m == Mode::News; }
-bool is_clock_like(Mode m) { return m == Mode::Clock || m == Mode::Smart; }
+bool is_clock_like(Mode m) { return m == Mode::Clock || m == Mode::Smart || m == Mode::TimeWeather; }
 bool is_timed(Mode m) { return is_live(m) || is_clock_like(m); }
 
 int every_setting() {
@@ -94,6 +94,15 @@ int next_every(int cur) {
 }
 int next_every(Mode m, int cur) {
   if (!is_clock_like(m)) return next_every(cur);
+  if (m == Mode::TimeWeather) {  // default (1 min) -> 5 -> 15 -> on wake -> default; an explicit 1 steps on like the default
+    switch (cur) {
+      case kEveryDefault:
+      case 1: return 5;
+      case 5: return 15;
+      case 15: return 0;
+      default: return kEveryDefault;
+    }
+  }
   switch (cur) {
     case kEveryDefault:
     case 15: return 1;  // 15 is the default: an explicit 15 steps on like it
@@ -115,6 +124,7 @@ const char* every_label(int v) {
   }
 }
 int interval_min(Mode m, int setting) {
+  if (m == Mode::TimeWeather) return setting == 0 ? 0 : (setting == 5 || setting == 15) ? setting : kTimeWeatherDefaultMin;
   if (is_clock_like(m)) return setting == 0 ? 0 : (setting == 1 || setting == 5) ? setting : kClockDefaultMin;
   if (!is_live(m)) return 0;
   if (setting == 0 || setting == 10 || setting == 30 || setting == 60) return setting;  // 0 = on wake: no timed wake
@@ -124,8 +134,9 @@ int interval_min(Mode m) { return interval_min(m, every_setting()); }
 void every_text(Mode m, int setting, char* out, size_t cap) {
   if (is_clock_like(m)) {
     const int iv = interval_min(m, setting);
+    const int def = m == Mode::TimeWeather ? kTimeWeatherDefaultMin : kClockDefaultMin;
     if (iv == 0) snprintf(out, cap, "On wake");
-    else if (iv == kClockDefaultMin && setting != kClockDefaultMin) snprintf(out, cap, "Default, %d min", iv);
+    else if (iv == def && setting != def) snprintf(out, cap, "Default, %d min", iv);
     else snprintf(out, cap, "%d min", iv);
     return;
   }
@@ -163,18 +174,25 @@ int local_minute_of_day(int64_t utc) {
 }
 
 // ---------------------------------------------------------------- the Clock page
+namespace {
+// The clock-like mode whose interval the Clock schedule follows: the configured one, or Clock when the mode is not clock-like.
+Mode sched_mode() {
+  const Mode m = mode();
+  return is_clock_like(m) ? m : Mode::Clock;
+}
+}  // namespace
 int clock_interval_at(int64_t at) {
-  const int iv = interval_min(Mode::Clock);
+  const int iv = interval_min(sched_mode());
   if (iv > 0 && iv < 15 && quiet_hours_enabled() && in_quiet_window(local_minute_of_day(at))) return 15;
   return iv;
 }
 bool clock_quiet_fallback(int64_t now) {
-  const int iv = interval_min(Mode::Clock);
+  const int iv = interval_min(sched_mode());
   return iv > 0 && iv < 15 && quiet_hours_enabled() && in_quiet_window(local_minute_of_day(now));
 }
 int64_t clock_next_due(int64_t now) {
   const int64_t floor_t = now + kClockMinDelayS;
-  int iv = interval_min(Mode::Clock);
+  int iv = interval_min(sched_mode());
   if (iv <= 0) return 0;
   int64_t due = (floor_t + (int64_t)iv * 60 - 1) / ((int64_t)iv * 60) * ((int64_t)iv * 60);
   // The boundary may fall inside quiet hours although `now` does not (or the other way round): decide at the boundary.
@@ -199,7 +217,7 @@ bool clock_clean_due(int64_t now) { return local_hour_start(now) != kv_i64("lk_c
 void clock_mark_clean(int64_t now) { kv_put_i64("lk_cl", local_hour_start(now)); }
 
 Pause clock_pause() {
-  if (interval_min(Mode::Clock) <= 0) return Pause::OnWake;
+  if (interval_min(sched_mode()) <= 0) return Pause::OnWake;
   if (!hal::clock::rtc_ok()) return Pause::None;
   if (sys::safemode::active()) return Pause::SafeMode;
   if (battery_blocks_wakes()) return Pause::LowBattery;
@@ -239,17 +257,26 @@ Skip skip_now(int64_t now) {
   in.clock_ok = hal::clock::rtc_ok();
   return skip_reason(in);
 }
+namespace {
+// True when a place is set and the forecast (or the last try) is at least kSmartWeatherEveryS old.
+bool weather_part_due(int64_t now) {
+  net::openmeteo::Place pl;
+  if (!net::openmeteo::load_place(pl)) return false;
+  net::openmeteo::Weather w;
+  int64_t last = net::openmeteo::load_weather(w) ? w.fetched : 0;
+  const int64_t tried = kv_i64("lk_tw");
+  if (tried > last) last = tried;
+  return last <= 0 || now - last >= kSmartWeatherEveryS - kSmartWeatherSlackS || last > now + 300;
+}
+}  // namespace
+uint8_t timeweather_due(int64_t now) {
+  if (now <= 0 || skip_now(now) != Skip::None) return 0;
+  return weather_part_due(now) ? kSmartWeather : 0;
+}
 uint8_t smart_due(int64_t now) {
   if (now <= 0 || skip_now(now) != Skip::None) return 0;
   uint8_t due = 0;
-  net::openmeteo::Place pl;
-  if (net::openmeteo::load_place(pl)) {
-    net::openmeteo::Weather w;
-    int64_t last = net::openmeteo::load_weather(w) ? w.fetched : 0;
-    const int64_t tried = kv_i64("lk_tw");
-    if (tried > last) last = tried;
-    if (last <= 0 || now - last >= kSmartWeatherEveryS || last > now + 300) due |= kSmartWeather;
-  }
+  if (weather_part_due(now)) due |= kSmartWeather;
   net::feeds::Feed feeds[net::feeds::kMaxFeeds];  // ponytail: 10 feeds on the stack (about 4 KB), upgrade path: a count-only reader
   if (net::feeds::load_feeds(feeds, net::feeds::kMaxFeeds) > 0) {
     net::feeds::Headline h[1];
@@ -529,8 +556,8 @@ Result refresh(Mode m, int64_t now) {
   r.skip = skip_now(now);
   if (now > 0) kv_put_i64("lk_try", now);
   uint8_t smart = 0;
-  if (m == Mode::Smart) {
-    smart = smart_due(now);  // 0 on a clock-only wake: no radio, nothing but the redraw
+  if (m == Mode::Smart || m == Mode::TimeWeather) {
+    smart = m == Mode::Smart ? smart_due(now) : timeweather_due(now);  // 0 on a clock-only wake: no radio, nothing but the redraw
     r.live = smart != 0;
     if (smart & kSmartWeather) kv_put_i64("lk_tw", now);  // a failed try waits a full period too
     if (smart & kSmartNews) kv_put_i64("lk_tn", now);
@@ -558,6 +585,7 @@ Result refresh(Mode m, int64_t now) {
         case Mode::GitHub: ok = fetch_github(now); break;
         case Mode::Weather: ok = fetch_weather(); break;
         case Mode::News: ok = fetch_news(); break;
+        case Mode::TimeWeather: ok = (smart & kSmartWeather) && fetch_weather(); break;
         case Mode::Smart: {
           const bool w = (smart & kSmartWeather) && fetch_weather();
           sys::watchdog::feed();
