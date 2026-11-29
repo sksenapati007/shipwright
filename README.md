@@ -159,7 +159,12 @@ The API is in `drydock/skill/reference/ship-api.md`.
 
 ## Licences and credits
 
-Shipwright is MIT licensed (see `LICENSE`). Third-party parts and their licences are listed in `NOTICE`:
+Shipwright is licensed under the [GNU AGPL v3.0](LICENSE) (AGPL-3.0-only). You can read, run, study, modify and share it. If you
+share a modified version, or run one as a service other people use over a network, you must publish your full source under the
+same licence. By opening a pull request you agree that your contribution is licensed under AGPL-3.0-only. Versions published
+before this change remain available under the MIT License.
+
+Third-party parts keep their own licences, listed in `NOTICE`:
 
 - FreeInk SDK (MIT) and small excerpts from CrossPoint Reader (MIT)
 - Lua 5.4 (MIT), HarfBuzz (MIT), qrcodegen (MIT), a public-domain SHA-256, IANA tz data (public domain)

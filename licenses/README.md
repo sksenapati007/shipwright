@@ -1,6 +1,6 @@
 # Third-party licences
 
-Shipwright itself is MIT licensed (`LICENSE` at the repository root). `NOTICE` lists every third-party part, its
+Shipwright itself is licensed under AGPL-3.0-only (`LICENSE` at the repository root). `NOTICE` lists every third-party part, its
 version and source. The licence texts are here or next to the part:
 
 | Part | Licence | Text |

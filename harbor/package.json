@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Harbor: offline PWA that syncs books, ships and settings to a Shipwright OS device over Web Bluetooth.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
